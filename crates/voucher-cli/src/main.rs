@@ -59,7 +59,8 @@ fn usage() -> &'static str {
   w2-create-dry-run
                 离线干跑：--db 只接受「不存在或 0 字节」的路径（新建库并建表）；
                 既有非空库默认直接 exit 2，确需试跑须显式 --allow-existing-db，
-                此时只读自检（不建表、缺表即 exit 1），再调 W2 预检判断这批新单
+                此时只读自检（不建表、缺表即 exit 1；库必须是已关闭的
+                DELETE 日志模式副本，WAL 库会被拒绝），再调 W2 预检判断这批新单
                 「会被接受还是被哪道守卫拒绝」；不发任何远端请求、
                 不写 wps_links/幂等表/同步表（C5 写入阻断不变）
                 每条记录可选 required_refs（sheet_id + business_key）、required_ref_ids
@@ -1326,9 +1327,7 @@ fn dry_run_gate(code: Option<&str>) -> Option<&'static str> {
 /// 然后调 [`voucher_core::services::wps_create::WpsCreateFlow::dry_run`]——
 /// 它在内部只走 `W2Sync::preflight`，不发网、不写业务表。C5 写入阻断不变。
 fn w2_create_dry_run(args: &[String]) -> ExitCode {
-    use voucher_core::services::wps::{WpsClient, WpsStore};
-    use voucher_core::services::wps_create::WpsCreateFlow;
-    use voucher_core::services::wps_w2::W2Config;
+    use voucher_core::services::wps::WpsStore;
 
     let (Some(db), Some(input)) = (arg_value(args, "--db"), arg_value(args, "--input")) else {
         return fail(2, "w2-create-dry-run 需要 --db 与 --input");
@@ -1365,25 +1364,48 @@ fn w2_create_dry_run(args: &[String]) -> ExitCode {
             ),
         );
     }
+    if existing_non_empty {
+        // 挂账 #77：既有库一律只读打开——不建目录、不切 WAL、不在目标库旁留 -wal/-shm。
+        // 只读入口在 core（命令层不许碰连接池），缺表只报错，绝不自动补建。
+        let readonly = match voucher_core::services::wps::WpsReadOnlyStore::open(&db_path) {
+            Ok(store) => store,
+            Err(err) => return fail(1, format!("只读打开既有库失败：{err}")),
+        };
+        if let Err(err) = readonly.ensure_schema() {
+            return fail(1, format!("既有库缺少 WPS 同步表：{err}；干跑不会自动建表"));
+        }
+        return run_dry_run(&readonly.store(), sheet_id, &requests);
+    }
+
+    // 新建库分支保持原样：建目录 + 建库 + 迁移。
     let conn = match voucher_core::db::connection::open(&db_path) {
         Ok(conn) => conn,
         Err(err) => return fail(1, format!("打开数据库失败：{err}")),
     };
     let database = voucher_core::Database::new(conn);
-    if existing_non_empty {
-        // 既有库的结构由使用者负责：只读自检，缺表就报错，绝不自动补建。
-        let store = WpsStore::from_db(&database);
-        if let Err(err) = store.ensure_schema() {
-            return fail(1, format!("既有库缺少 WPS 同步表：{err}；干跑不会自动建表"));
-        }
-    } else if let Err(err) = database.with_conn(voucher_core::db::schema::init) {
+    if let Err(err) = database.with_conn(voucher_core::db::schema::init) {
         return fail(1, format!("初始化数据库结构失败：{err}"));
     }
-    let store = WpsStore::from_db(&database);
-    let client = WpsClient::new(OfflineDryRunTransport, "offline-dry-run");
-    let flow = WpsCreateFlow::new(&client, &store);
+    run_dry_run(&WpsStore::from_db(&database), sheet_id, &requests)
+}
 
-    let dry_run = match flow.dry_run(&W2Config::mock_write(), &requests) {
+/// 用给定的 store 跑一次干跑，打印单行 JSON。
+///
+/// store 可能来自新建库（读写连接）或既有库（只读连接）；函数本身不发网络、
+/// 不写业务表，预检结论与拒绝码都由 `WpsCreateFlow::dry_run` 决定。
+fn run_dry_run(
+    store: &voucher_core::services::wps::WpsStore<'_>,
+    sheet_id: i64,
+    requests: &[voucher_core::services::wps_w2::W2CreateRequest],
+) -> ExitCode {
+    use voucher_core::services::wps::WpsClient;
+    use voucher_core::services::wps_create::WpsCreateFlow;
+    use voucher_core::services::wps_w2::W2Config;
+
+    let client = WpsClient::new(OfflineDryRunTransport, "offline-dry-run");
+    let flow = WpsCreateFlow::new(&client, store);
+
+    let dry_run = match flow.dry_run(&W2Config::mock_write(), requests) {
         Ok(dry_run) => dry_run,
         Err(err) => return fail(1, format!("干跑预检失败：{err}")),
     };

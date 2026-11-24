@@ -13,6 +13,8 @@
 use std::collections::HashSet;
 #[cfg(test)]
 use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1095,6 +1097,132 @@ impl<'a> WpsStore<'a> {
     }
 }
 
+/// SQLite 主库文件头的前 16 字节。
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+/// 既有库的只读句柄：只给干跑/预检这类「看一眼就走」的路径用。
+///
+/// 命令层（`crates/voucher-cli`）受越层门禁约束，不得直接碰 `Database`/`rusqlite`，
+/// 所以只读打开与把关都收在这里：CLI 只拿 [`WpsStore`] 去查询。
+///
+/// 只接受「一份静止的回滚日志库」：
+/// - 先 `canonicalize`，让后续的边车检查与打开都对准真实文件（符号链接不漏判）；
+/// - 库头必须是 SQLite 魔数，且 journal 模式不是 WAL——WAL 的只读连接仍会补
+///   `-shm`，快照还会随写入方变化，只适合对「复制到独立目录、已关闭、已转成
+///   DELETE 模式」的副本试跑；
+/// - 主库旁不能有未合并的 `-wal`/`-journal`，否则快照不完整。
+///
+/// 写语句在这种连接上会被 SQLite 直接拒绝，因此若意外走到写路径，会拿到错误
+/// 而不是静默降级。
+pub struct WpsReadOnlyStore {
+    db: Database,
+}
+
+impl WpsReadOnlyStore {
+    /// 只读打开既有库；库不存在、非 SQLite 文件、WAL 模式、或存在未合并的
+    /// `-wal`/`-journal` 都会报错（见 [`WpsReadOnlyStore::require_quiescent`]）。
+    pub fn open(path: &Path) -> Result<Self> {
+        let real = std::fs::canonicalize(path).map_err(|err| {
+            CoreError::Invalid(format!(
+                "WPS_E_DB_PATH: 无法定位只读库 {}：{err}；只读预检要求路径已存在",
+                path.display()
+            ))
+        })?;
+        Self::require_quiescent(&real)?;
+        Ok(Self {
+            db: Database::new(crate::db::connection::open_read_only(&real)?),
+        })
+    }
+
+    /// 与 [`WpsStore::ensure_schema`] 同口径：缺表只报错，绝不自动补建。
+    pub fn ensure_schema(&self) -> Result<()> {
+        self.store().ensure_schema()
+    }
+
+    /// 借出一条只读的 [`WpsStore`]：既有查询入口全部可用，写入口由连接层挡住。
+    pub fn store(&self) -> WpsStore<'_> {
+        WpsStore::from_db(&self.db)
+    }
+
+    /// 打开前的一次性把关：文件头（魔数 + journal 模式）与边车状态。
+    ///
+    /// journal 模式是权威信号：WAL 库一律拒绝，文案指向「独立、已关闭、已转成
+    /// DELETE 模式的副本」，并明确劝阻对生产原库执行 PRAGMA。
+    fn require_quiescent(path: &Path) -> Result<()> {
+        let mut header = [0_u8; 20];
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|err| {
+                CoreError::Invalid(format!(
+                    "WPS_E_DB_UNREADABLE: 打不开只读库 {}：{err}",
+                    path.display()
+                ))
+            })?;
+        // 必须读满 20 字节：不足就是截断文件，不能当「不是 WAL」放行。
+        file.read_exact(&mut header).map_err(|err| {
+            CoreError::Invalid(format!(
+                "WPS_E_DB_UNREADABLE: {} 不足 20 字节或读取失败（{err}），不是完整的 SQLite 主库文件",
+                path.display()
+            ))
+        })?;
+        if &header[..16] != SQLITE_MAGIC.as_slice() {
+            return Err(CoreError::Invalid(format!(
+                "WPS_E_DB_HEADER: {} 的文件头不是 SQLite 魔数，拒绝当作数据库只读打开",
+                path.display()
+            )));
+        }
+        if header[18] == 2 && header[19] == 2 {
+            return Err(CoreError::Invalid(format!(
+                "WPS_E_DB_WAL: {} 是 WAL 日志模式：只读连接仍会补 -shm，且快照随写入方变化。\
+                 请通过 SQLite 备份生成一致的独立副本，对副本执行\
+                 PRAGMA journal_mode=DELETE 并关闭连接，再让只读预检指向这份副本；\
+                 不要对生产原库执行该 PRAGMA。",
+                path.display()
+            )));
+        }
+        if let Some(suffix) = pending_journal(path)? {
+            return Err(CoreError::Invalid(format!(
+                "WPS_E_DB_PENDING_JOURNAL: {} 存在未合并的 {suffix}：只读预检不会替它做恢复。\
+                 请让写入方正常关闭（完成 checkpoint）后重试，或对独立、静止的副本操作；\
+                 不要对生产原库做恢复/回滚。",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `path` 的边车文件路径（`-wal` / `-shm` / `-journal`）。
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+/// 存在且有内容的 `-wal` / `-journal`：意味着只读快照可能不完整。
+///
+/// journal 模式已是权威判据（WAL 在 `require_quiescent` 里先被拒），这里只需
+/// 确认没有未合并的尾部；只有 `NotFound` 才算「没有边车」，权限不足、I/O 错误
+/// 等一律上抛——读不到元数据就无法确认快照完整。
+fn pending_journal(path: &Path) -> Result<Option<&'static str>> {
+    for suffix in ["-wal", "-journal"] {
+        match std::fs::metadata(sidecar(path, suffix)) {
+            Ok(meta) if meta.len() > 0 => return Ok(Some(suffix)),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(CoreError::Invalid(format!(
+                    "WPS_E_DB_SIDECAR: 读取 {}{suffix} 元数据失败：{err}；\
+                     无法确认只读快照完整，拒绝对该库做只读预检",
+                    path.display()
+                )))
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// 回填 `wps_links` 的最小能力（写入路径的可注入缝）。
 ///
 /// 抽 trait 的**唯一**目的是让「回填失败」这条分支能在测试里稳定触发：
@@ -1961,5 +2089,177 @@ mod tests {
         let mock = MockTransport::new("sess-1", vec![]);
         let client = WpsClient::new(mock, "file-1").with_allowed_files(["file-1"]);
         client.initialize().expect("allowed file");
+    }
+}
+
+#[cfg(test)]
+mod read_only_store_tests {
+    use super::*;
+    use crate::db::{connection::open, schema};
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("读目录")
+            .map(|entry| {
+                entry
+                    .expect("目录项")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// 建一份已关闭的库，并切到指定 journal 模式。
+    fn seed(path: &Path, journal_mode: &str) {
+        let conn = open(path).expect("建库");
+        let mode: String = conn
+            .query_row(
+                &format!("PRAGMA journal_mode = {journal_mode}"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("切 journal 模式");
+        assert_eq!(mode.to_lowercase(), journal_mode.to_lowercase());
+        schema::init(&conn).expect("建表");
+    }
+
+    fn open_error(path: &Path) -> String {
+        match WpsReadOnlyStore::open(path) {
+            Ok(_) => panic!("应被拒绝但成功打开了：{}", path.display()),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    fn table_count(store: &WpsReadOnlyStore) -> i64 {
+        store
+            .db
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("查询表数量")
+    }
+
+    /// 生产库是 WAL 模式：只读连接仍会补 -shm、快照随写入方变化，必须拒绝。
+    #[test]
+    fn read_only_store_refuses_a_wal_database() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("voucher.db");
+        seed(&path, "WAL");
+        assert_eq!(file_names(dir.path()), vec!["voucher.db".to_string()]);
+
+        let message = open_error(&path);
+        assert!(
+            message.contains("WPS_E_DB_WAL") && message.contains("DELETE"),
+            "错误应给出可执行的替代方案：{message}"
+        );
+        assert!(
+            message.contains("副本") && message.contains("不要对生产原库"),
+            "文案应指向独立副本并劝阻动原库：{message}"
+        );
+        assert_eq!(
+            file_names(dir.path()),
+            vec!["voucher.db".to_string()],
+            "拒绝分支不得新建 -wal / -shm"
+        );
+    }
+
+    /// 回滚日志库：只读打开即可，且不产生任何边车文件。
+    #[test]
+    fn read_only_store_accepts_a_delete_journal_database_without_sidecars() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("copy.db");
+        seed(&path, "DELETE");
+        let before = std::fs::metadata(&path).expect("元数据");
+
+        let store = WpsReadOnlyStore::open(&path).expect("只读打开回滚日志库");
+        assert!(table_count(&store) > 0, "应能读到既有表结构");
+        assert!(store.ensure_schema().is_ok(), "既有库结构应通过自检");
+        drop(store);
+
+        assert_eq!(
+            file_names(dir.path()),
+            vec!["copy.db".to_string()],
+            "只读打开不得新建任何边车文件"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).expect("元数据").len(),
+            before.len(),
+            "库文件大小不得变化"
+        );
+    }
+
+    /// 非 SQLite 文件（或文件头被破坏）必须在打开前拒绝。
+    #[test]
+    fn read_only_store_rejects_a_file_without_the_sqlite_magic() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("not-a-db.db");
+        std::fs::write(&path, [7_u8; 128]).expect("写伪库文件");
+
+        let message = open_error(&path);
+        assert!(
+            message.contains("WPS_E_DB_HEADER"),
+            "错误码应明确：{message}"
+        );
+        assert_eq!(
+            file_names(dir.path()),
+            vec!["not-a-db.db".to_string()],
+            "拒绝分支不得新建任何文件"
+        );
+    }
+
+    /// 存在未合并事务（非空 `-journal`）时不能假装快照完整。
+    #[test]
+    fn read_only_store_refuses_a_hot_journal() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("copy.db");
+        seed(&path, "DELETE");
+        std::fs::write(sidecar(&path, "-journal"), b"pending").expect("伪造热日志");
+
+        let message = open_error(&path);
+        assert!(
+            message.contains("WPS_E_DB_PENDING_JOURNAL"),
+            "错误码应明确：{message}"
+        );
+        assert_eq!(
+            file_names(dir.path()),
+            vec!["copy.db".to_string(), "copy.db-journal".to_string()],
+            "报错分支不得新建任何文件"
+        );
+    }
+
+    /// 符号链接必须先解析：边车文件躺在真实主库旁边，按链接名找会漏判。
+    #[test]
+    fn read_only_store_follows_symlinks_before_checking_sidecars() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let real = dir.path().join("real.db");
+        seed(&real, "DELETE");
+        let links = dir.path().join("links");
+        std::fs::create_dir(&links).expect("建链接目录");
+        let link = links.join("alias.db");
+        symlink(&real, &link).expect("建符号链接");
+
+        let store = WpsReadOnlyStore::open(&link).expect("解析链接后只读打开");
+        assert!(table_count(&store) > 0, "应能读到真实库的表结构");
+        drop(store);
+
+        assert_eq!(
+            file_names(dir.path()),
+            vec!["links".to_string(), "real.db".to_string()],
+            "真实库旁不得出现边车文件"
+        );
+        assert_eq!(
+            file_names(&links),
+            vec!["alias.db".to_string()],
+            "链接目录里只应有链接本身"
+        );
     }
 }

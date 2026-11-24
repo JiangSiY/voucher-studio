@@ -68,6 +68,28 @@ fn code_of(out: &Output) -> String {
 }
 
 #[test]
+fn both_p2_commands_refuse_the_business_database_path() {
+    let dir = temp_dir("business-state");
+    let path = dir.join("voucher.db");
+    let endpoint = "https://p2-local.test:8443/mcp";
+    for (command, authorization) in [
+        ("wps-p2-read", grant(&dir, endpoint, "dbsheet_replica_001")),
+        ("wps-p2-scan", scan_grant(&dir, endpoint)),
+    ] {
+        let out = run(&[
+            command,
+            "--grant",
+            authorization.to_str().unwrap(),
+            "--state",
+            path.to_str().unwrap(),
+        ]);
+        assert_eq!(out.status.code(), Some(1), "{command}: {out:?}");
+        assert_eq!(code_of(&out), "P2_E_STATE", "{command}");
+        assert!(!path.exists(), "{command} must not create voucher.db");
+    }
+}
+
+#[test]
 fn check_accepts_valid_grant_and_writes_no_state() {
     let dir = temp_dir("check-ok");
     let grant = grant(

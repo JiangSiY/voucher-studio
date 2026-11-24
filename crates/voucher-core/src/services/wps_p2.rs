@@ -1030,13 +1030,83 @@ pub struct SqliteP2State {
 }
 
 impl SqliteP2State {
+    fn has_foreign_schema(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE NOT (\
+             (type = 'table' AND name = 'p2_consumed') OR \
+             (type = 'index' AND tbl_name = 'p2_consumed' AND sql IS NULL)))",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     /// 打开（或创建）状态库；失败一律视为「不可用」，入口此后不发网。
     pub fn open(path: &std::path::Path) -> Result<Self, P2Error> {
-        let conn = rusqlite::Connection::open(path)
+        use std::io::Read;
+        use std::path::Path;
+
+        let isolated = || P2Error::State("--state 须使用独立的 P2 状态库，不可指向业务库".into());
+        // 先解析别名，再检查边车。状态库使用 SQLite 默认的回滚日志模式。
+        let resolved = match path.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+            Err(_) => return Err(isolated()),
+        };
+        if resolved.file_name() == Some(std::ffi::OsStr::new("voucher.db")) {
+            return Err(isolated());
+        }
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = resolved.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match std::fs::symlink_metadata(Path::new(&sidecar)) {
+                Ok(_) => return Err(isolated()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(isolated()),
+            }
+        }
+        match std::fs::File::open(&resolved) {
+            Ok(file) => {
+                // WAL 格式即使暂时没有边车，SQLite 打开时也可能创建它们。
+                let mut header = Vec::new();
+                file.take(20)
+                    .read_to_end(&mut header)
+                    .map_err(|_| isolated())?;
+                if !header.is_empty()
+                    && (header.len() != 20
+                        || &header[..16] != b"SQLite format 3\0"
+                        || header[18..20] != [1, 1])
+                {
+                    return Err(isolated());
+                }
+                if !header.is_empty() {
+                    let reader = rusqlite::Connection::open_with_flags(
+                        &resolved,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .map_err(|_| isolated())?;
+                    reader
+                        .busy_timeout(Duration::from_secs(2))
+                        .map_err(|_| isolated())?;
+                    if Self::has_foreign_schema(&reader).map_err(|_| isolated())? {
+                        return Err(isolated());
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(isolated()),
+        }
+        let mut conn = rusqlite::Connection::open(&resolved)
             .map_err(|_| P2Error::State("执行状态库不可用".into()))?;
         conn.busy_timeout(Duration::from_secs(2))
             .map_err(|_| P2Error::State("执行状态库不可用".into()))?;
-        conn.execute_batch(
+        // 在同一连接的写事务内完成判定与初始化，避免并发进程在中间改变库结构。
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| P2Error::State("执行状态库不可用".into()))?;
+        if Self::has_foreign_schema(&tx).map_err(|_| isolated())? {
+            return Err(isolated());
+        }
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS p2_consumed(\
                  grant_id TEXT PRIMARY KEY,\
                  claimed_at TEXT NOT NULL,\
@@ -1045,6 +1115,8 @@ impl SqliteP2State {
              )",
         )
         .map_err(|_| P2Error::State("执行状态库初始化失败".into()))?;
+        tx.commit()
+            .map_err(|_| P2Error::State("执行状态库初始化失败".into()))?;
         Ok(Self {
             conn: std::sync::Mutex::new(conn),
         })
@@ -3416,6 +3488,44 @@ mod tests {
         ) -> Result<Value, P2Error> {
             Err(P2Error::Protocol("synthetic call failure".into()))
         }
+    }
+
+    #[test]
+    fn p2_rejects_renamed_business_db_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("apparently-isolated.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE vouchers (id INTEGER PRIMARY KEY); INSERT INTO vouchers VALUES (1);",
+        )
+        .unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
+        let err = SqliteP2State::open(&path)
+            .err()
+            .expect("business DB refused");
+        assert_eq!(err.code(), "P2_E_STATE");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn p2_rejects_wal_format_database_without_creating_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wal-format.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE vouchers (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
+        let err = SqliteP2State::open(&path)
+            .err()
+            .expect("WAL database refused");
+        assert_eq!(err.code(), "P2_E_STATE");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
