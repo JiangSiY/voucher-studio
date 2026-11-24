@@ -199,7 +199,7 @@ voucher-cli w2-create-dry-run --db <sqlite 路径> --input <输入.json> [--allo
 | 参数 | 必填 | 语义 |
 |---|---|---|
 | `--db <file>` | 是 | 本地 SQLite。**默认只接受「不存在或 0 字节」的路径**：不存在则新建并跑既有迁移；已存在且非空 → exit 2，且**根本不打开该文件**（路径判定前置，因为 `open` 本身会改写 journal 模式）。预检读 `wps_record_index`、`wps_master`、09 单号索引、`wps_idempotency_keys` 与冷却键 `wps.rate_limit_until` |
-| `--allow-existing-db` | 否 | 显式放行既有库：允许 open，但**跳过** `schema::init`，改以 `WpsStore::ensure_schema()` 只查 `sqlite_master`/`wps_state`；缺表即 exit 1（不自动建表），齐全则只读试跑 |
+| `--allow-existing-db` | 否 | 用于独立、已关闭的 DELETE 日志模式副本。SQLite 以只读模式打开并检查既有表。WAL 模式、非空日志和缺表均退出 1 |
 | `--input <file>` | 是 | 单表一批新单，UTF-8 JSON（§8.3）；解析在打开数据库之前完成，形状错即退出 2、不建库 |
 | `--mode` / `--json` / 传输参数 | — | **均不支持**：配置写死 `mock_write()`，输出固定单行 JSON。不要按「有 `--json` 开关」去写脚本 |
 
@@ -301,7 +301,7 @@ voucher-cli w2-create-dry-run --db <sqlite 路径> --input <输入.json> [--allo
 
 ### 8.9 使用纪律
 
-- 只在临时或 Mock SQLite、合成数据下运行。生产库保护已补（2026-11-24 t14）：默认拒绝既有非空库且不打开它；`--allow-existing-db` 只放行 open、不建表。故「指向生产库」的误用不再可能悄悄发生，但仍**不得**主动把 `--db` 指向生产库。
+- 使用临时 SQLite 和合成数据。试跑既有库时，将 `--db` 指向独立、已关闭的 DELETE 日志模式副本，并加 `--allow-existing-db`。默认拒绝既有非空库。
 - 只在离线路径使用；不得为它增加端点/token/传输参数，也不得把 `OfflineDryRunTransport` 换成真实传输。
 - 输出仅用于开发自检与走查；**不得**写入验收证据当作「写入已验证」，也不得据此改签任何 S0/G1 结论。
 - 用例数不以本文为准：命令本体见 `docs/开发日志.md` 第一百四十五笔；输入契约扩展（引用门/目标门）与 CLI 库路径守卫见第一百四十六笔。
@@ -317,7 +317,7 @@ voucher-cli w2-create-dry-run --db <sqlite 路径> --input <输入.json> [--allo
 | 05 表（只查重） | `sheet_id 5` | `accepted=false`、`rejected`、`WPS_E_DEDUPE_ONLY`（「表 5 首批仅全表查重，不生成业务行」） | `0` |
 | 非法 JSON | `not-json` | stderr「输入不是合法 JSON」 | `2` |
 
-2026-11-24 第二轮实测（`/tmp/w2dry2/`，同上离线条件，补 §8.3 三键与库路径守卫）：
+2026-11-24 第二轮历史实测（`/tmp/w2dry2/`，当时仍使用旧开库逻辑）。既有库的当前规则见 §8.2。
 
 | 场景 | 输入要点 | 结果 | 退出码 |
 |---|---|---|---|
