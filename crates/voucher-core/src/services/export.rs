@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::repos::{
-    attachment_repo, enhance_hit_repo, export_repo, snapshot_repo, voucher_repo,
-};
+use crate::db::repos::{attachment_repo, export_repo, snapshot_repo, voucher_repo};
 use crate::models::{Attachment, EnhanceSource, ExportBatch, ExportFormat, Voucher, VoucherStatus};
 use crate::services::pdf::{self, DailyInput, PdfCard, PdfImage, PdfOptions};
 use crate::{CoreContext, CoreError, Result};
@@ -413,24 +411,6 @@ fn record_batch(
         }
         Ok(batch)
     })?;
-
-    // D-5 增强版命中埋点（D-6 收紧口径）：只有增强版实际进了 PDF 的附件
-    // （扫描件 + enhanced_path 存在 + 文件在盘）才算一次 Export 命中，
-    // 与 pdf_image_abs 的取图规则完全一致，避免命中率虚高。
-    if format == ExportFormat::Pdf {
-        for (_v, atts) in items {
-            for a in atts
-                .iter()
-                .filter(|a| a.is_image() && uses_enhanced_in_pdf(ctx, a))
-            {
-                if let Err(e) = ctx.db.with_conn(|conn| {
-                    enhance_hit_repo::record(conn, a.id, enhance_hit_repo::HitSource::Export)
-                }) {
-                    log::warn!("记录 enhance_hits(Export) 失败（不影响导出）: {e}");
-                }
-            }
-        }
-    }
 
     Ok(batch)
 }
