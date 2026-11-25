@@ -15,7 +15,6 @@ import { useSettingsDraft } from "../stores/settingsDraft";
 import GeneralTab from "../components/settings/GeneralTab.vue";
 import NamingTab from "../components/settings/NamingTab.vue";
 import OcrTab from "../components/settings/OcrTab.vue";
-import EnhanceTab from "../components/settings/EnhanceTab.vue";
 import SecretsTab from "../components/settings/SecretsTab.vue";
 import BackupTab from "../components/settings/BackupTab.vue";
 
@@ -26,7 +25,6 @@ const tabs = [
   { key: "general", label: "通用" },
   { key: "naming", label: "凭证参数" },
   { key: "ocr", label: "OCR" },
-  { key: "enhance", label: "扫描矫正" },
   { key: "secrets", label: "密钥管理" },
   { key: "backup", label: "备份与同步" },
 ] as const;
@@ -84,7 +82,6 @@ onMounted(load);
     <GeneralTab v-show="tab === 'general'" />
     <NamingTab v-show="tab === 'naming'" />
     <OcrTab v-show="tab === 'ocr'" />
-    <EnhanceTab v-show="tab === 'enhance'" />
     <SecretsTab v-show="tab === 'secrets'" />
     <BackupTab v-show="tab === 'backup'" />
 

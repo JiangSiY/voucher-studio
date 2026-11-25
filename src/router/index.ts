@@ -3,8 +3,9 @@ import AppShell from "../layouts/AppShell.vue";
 import { useSessionStore } from "../stores/session";
 
 /**
- * v0.27 工作台重构后的路由表：
- * - 四个固定页签：/workbench、/data、/reconcile、/accounting；
+ * 路由表：
+ * - 五个固定页签：/workbench、/data、/reconcile、/accounting、/master-data
+ *   （批一新增主数据页：七类单据的「对方」「项目」都要引用它）；
  * - 辅助功能全部改 URL 驱动的弹层（?modal=settings|backup|export|duplicates|help）；
  * - 旧路由全部做重定向，书签/深链不断。
  */
@@ -45,6 +46,12 @@ export const router = createRouter({
           name: "accounting",
           component: () => import("../pages/AccountingPage.vue"),
           meta: { title: "会计投影" },
+        },
+        {
+          path: "master-data",
+          name: "masterData",
+          component: () => import("../pages/MasterDataPage.vue"),
+          meta: { title: "主数据" },
         },
 
         // ===== 旧路由 → 新位置（2026-11-18 工作台重构） =====

@@ -54,6 +54,13 @@ const commands: Command[] = [
     run: () => router.push("/accounting"),
   },
   {
+    key: "nav:master-data",
+    label: "前往 主数据",
+    hint: "往来对象（客户/供应商）与项目档案",
+    icon: "list",
+    run: () => router.push("/master-data"),
+  },
+  {
     key: "nav:new",
     label: "新建条目",
     hint: "字段 + 必填凭证",

@@ -32,10 +32,28 @@ function extractClientInvokeNames(): string[] {
 }
 
 /**
- * 服务端只有这三个命令不面向浏览器：`capabilities` 由 center-server 自己拼、
- * `wps_p2_scan` / `wps_p2_status` 只给 CLI 与扫描任务用（前端没有入口）。
+ * 服务端有、浏览器不调的命令（反向差集白名单）。三类：
+ * 1. `capabilities` 由 center-server 自己拼；`wps_p2_scan` / `wps_p2_status` 只给 CLI 与扫描任务用；
+ * 2. `archive_rename_preview`：存量迁移干跑，只有 CLI 用，没有界面入口；
+ * 3. 扫描增强的 9 条命令：前端入口（设置→扫描矫正、查看器命中埋点）已在批一随
+ *    「扫描增强退场」删除，后端命令保留到批二一并下线——这里登记为过渡态。
  */
-const SERVER_ONLY = ["capabilities", "wps_p2_scan", "wps_p2_status"];
+const SERVER_ONLY = [
+  "capabilities",
+  "wps_p2_scan",
+  "wps_p2_status",
+  "archive_rename_preview",
+  // 批二下线（前端入口已无）
+  "re_enhance_all",
+  "enhance_status",
+  "clear_enhance_cache",
+  "enhance_status_v2",
+  "clear_enhance_cache_v2",
+  "delete_enhanced_one",
+  "recent_enhanced",
+  "enhance_hit_trend",
+  "record_viewer_hit",
+];
 
 function extractServerCommands(): string[] {
   const libSrc = readFileSync(

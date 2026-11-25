@@ -12,8 +12,10 @@ import VoucherEditor from "../components/voucher/VoucherEditor.vue";
 import { assetUrl } from "../api/asset";
 import {
   api,
+  type BizDetail,
   type DevW2Outcome,
   type DevW2Result,
+  type DocKindList,
   type ImportBatch,
   type Voucher,
   type VoucherDetail,
@@ -23,6 +25,13 @@ import {
   type VoucherThumb,
   type WpsSyncStatus,
 } from "../api/client";
+import {
+  columnType,
+  formatDate,
+  formatMoney,
+  requiredColumns,
+  UNCLASSIFIED_LABEL,
+} from "../composables/docKind";
 import { toast, toastError } from "../stores/toast";
 import { useModalRoute } from "../composables/useModalRoute";
 import NewRecordDialog from "../components/dialogs/NewRecordDialog.vue";
@@ -42,6 +51,44 @@ const views: { key: View; label: string }[] = [
   { key: "month", label: "本月" },
   { key: "batches", label: "导入批次" },
 ];
+
+/**
+ * 未按 doc_kind 筛选时的列（与重构前的 10 列完全一致）。
+ * 按 doc_kind 筛选后改用服务端下发的 `displayColumns`（唯一真源在 Rust），
+ * 两套列都走同一个渲染器——按列声明类型选渲染，不按值猜。
+ */
+const LEGACY_COLUMNS = [
+  "编号",
+  "日期",
+  "客户",
+  "摘要",
+  "类别",
+  "金额",
+  "凭证",
+  "状态",
+  "入账",
+] as const;
+
+/** 「未分类」chip 的哨兵值（与真实 doc_kind code 不会冲突） */
+const NONE_KIND = "__none";
+
+/** 窄屏隐藏的列（保持重构前的取舍，另加七类单据专有列） */
+const HIDE_SM = new Set([
+  "编号",
+  "摘要",
+  "类别",
+  "凭证",
+  "入账",
+  "项目",
+  "电表",
+  "月度",
+  "账户",
+  "方向",
+  "票据类型",
+  "合同期限",
+  "发票号",
+  "税额",
+]);
 
 const statusLabel: Record<VoucherStatus, string> = {
   draft: "草稿",
@@ -67,6 +114,14 @@ const batchId = ref<number | null>(null);
 const expanded = ref<number | null>(null);
 const details = reactive<Record<number, VoucherDetail>>({});
 const detailBusy = ref(0);
+// 七类单据（doc_kind）：展示名/显示列的唯一真源是服务端 `doc_kind_list`，
+// 前端只读声明，**不再抄一份**列清单（方案 §3.3）。
+const docKindList = ref<DocKindList | null>(null);
+/** "" = 全部；`NONE_KIND` = 未分类；其余 = doc_kind code（服务端筛选） */
+const activeDocKind = ref<string>("");
+/** 行级台账字段缓存（列清单含 biz 字段时按页预取；仅内存态，切页即失效无妨） */
+const bizMap = reactive<Record<number, BizDetail>>({});
+
 const { open } = useModalRoute();
 const router = useRouter();
 const newOpen = ref(route.query.new === "1");
@@ -184,6 +239,11 @@ function monthRange(): { from: string; to: string } {
 
 const query = computed<VoucherQuery>(() => {
   const base: VoucherQuery = { page: page.value, pageSize, sort: "date_desc" };
+  // doc_kind 筛选由**服务端**做（`VoucherQuery.docKinds`）：不在前端过滤当前页、
+  // 不自算条数——`total` 与列表都取服务端返回值（t31 契约，见方案 §4.4）。
+  if (activeDocKind.value !== "") {
+    base.docKinds = [activeDocKind.value === NONE_KIND ? "" : activeDocKind.value];
+  }
   const q = route.query;
   if (typeof q.ocr === "string" && q.ocr) base.ocrStatus = q.ocr;
   if (q.amountEmpty === "1") base.amountEmpty = true;
@@ -224,6 +284,7 @@ async function load() {
     meta.value = res.meta ?? {};
     total.value = res.total;
     await ensureFocus();
+    void ensureBizRows(res.items);
   } catch (e) {
     error.value = String(e);
     toastError(e);
@@ -273,7 +334,7 @@ function viewRows(): Voucher[] {
 const rows = computed(() => viewRows());
 
 function metaOf(id: number): VoucherRowMeta {
-  return meta.value[id] ?? { booked: false, batchId: null, attachmentRequired: true };
+  return meta.value[id] ?? { booked: false, batchId: null, attachmentRequired: true, docKind: "" };
 }
 
 /**
@@ -300,8 +361,141 @@ async function toggleBooked(r: Voucher) {
 }
 
 function amountText(cents: number | null): string {
-  if (cents === null) return "—";
-  return `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
+  return formatMoney(cents);
+}
+
+/** 读一次七类声明（失败静默：页面退回「未分类」兜底与既有列，不阻塞列表） */
+async function loadDocKindList() {
+  const call = api.docKindList;
+  if (typeof call !== "function") return;
+  try {
+    docKindList.value = await call();
+  } catch {
+    docKindList.value = null;
+  }
+}
+
+/** chip 列表：全部 / 七类（服务端顺序）/ 未分类 */
+const docKindChips = computed<{ key: string; label: string }[]>(() => [
+  { key: "", label: "全部类" },
+  ...(docKindList.value?.kinds ?? []).map((k) => ({ key: k.code, label: k.display })),
+  { key: NONE_KIND, label: UNCLASSIFIED_LABEL },
+]);
+
+/**
+ * 当前列清单：未按 doc_kind 筛选 → 重构前的 10 列；筛选后 → 服务端 `displayColumns`。
+ * 服务端没给（或该 code 没有声明）时回退到既有列，绝不渲染空表头。
+ */
+const columns = computed<string[]>(() => {
+  const code = activeDocKind.value;
+  if (code === "" || code === NONE_KIND) return [...LEGACY_COLUMNS];
+  const hit = docKindList.value?.displayColumns?.find((d) => d.code === code);
+  const cols = hit?.columns ?? [];
+  return cols.length ? cols : [...LEGACY_COLUMNS];
+});
+
+/**
+ * 当前类的必填列（帮用户看出「这一类的哪些列不能空」）。真源仍是后端：
+ * `doc_kind_list.requiredFields` + 显示列声明；真的拦截靠 `BizDetail.missing`。
+ */
+const requiredCols = computed<Set<string>>(() => {
+  const code = activeDocKind.value;
+  if (code === "" || code === NONE_KIND) return new Set<string>();
+  const hit = docKindList.value?.requiredFields?.find((r) => r.code === code);
+  return new Set(requiredColumns(hit?.fields ?? []));
+});
+
+/** 是否有列需要行级台账字段（有就按页预取，没有就不发请求） */
+const needsBizFields = computed(() =>
+  columns.value.some((c) =>
+    ["项目", "电表", "月度", "账户", "方向", "票据类型", "合同期限", "发票号", "税额"].includes(c),
+  ),
+);
+
+function setDocKind(key: string) {
+  activeDocKind.value = key;
+  page.value = 1;
+  expanded.value = null;
+}
+
+/**
+ * 按页预取行级台账字段（`get_biz_fields`）。
+ *
+ * 为什么是 N 次而不是一条批量命令：列表契约目前只下发 `docKind`（t31），
+ * doc_kind 专有列（项目/电表/月度/账户/方向/票据类型/发票号）的值仍在 `BizDetail` 里。
+ * 这里的 N ≤ pageSize(50) 且只在本机 localhost 服务端、只在筛选态触发；等后端出批量
+ * 命令（建议 `biz_fields_batch`）后删掉这段即可。失败按「未填」渲染，不影响列表。
+ */
+async function ensureBizRows(list: Voucher[]) {
+  if (!needsBizFields.value) return;
+  const queue = list.filter((r) => !bizMap[r.id]).map((r) => r.id);
+  if (!queue.length) return;
+  const run = async () => {
+    for (;;) {
+      const id = queue.shift();
+      if (id === undefined) return;
+      try {
+        bizMap[id] = await api.getBizFields(id);
+      } catch {
+        // 单行读失败只让这一行的 biz 列为「—」，不拖垮整页
+      }
+    }
+  };
+  // 并发 6：本机服务端够快，又不至于一次打出 50 个连接
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, run));
+}
+
+function cellText(r: Voucher, col: string): string {
+  const biz = bizMap[r.id]?.fields;
+  switch (col) {
+    case "编号":
+      return r.voucherNo || "—";
+    case "客户":
+    case "对方":
+      return r.counterparty || "—";
+    case "摘要":
+      return r.description || "—";
+    case "类别":
+      return categoryOf(r);
+    case "项目":
+      return biz?.projectName || "—";
+    case "电表":
+      return biz?.meterNo || "—";
+    case "月度":
+      return biz?.meterMonth || "—";
+    case "账户":
+      return biz?.account || "—";
+    case "发票号":
+      return biz?.invoiceNo || "—";
+    // 合同期限 / 税额：列表契约（Voucher + RowMeta + biz 字段）尚未下发这两列的数据源，
+    // 按「—」渲染而不是猜一个值（列声明照常显示，缺数据不藏列）。
+    case "合同期限":
+    case "税额":
+      return "—";
+    default:
+      return "—";
+  }
+}
+
+function cellEnum(r: Voucher, col: string): string {
+  const biz = bizMap[r.id]?.fields;
+  if (col === "状态") return statusLabel[r.status];
+  if (col === "方向") return biz?.flowDir || "—";
+  if (col === "票据类型") return biz?.ticketType || "—";
+  return "—";
+}
+
+function cellMoney(r: Voucher, col: string): number | null {
+  if (col === "金额" || col === "价税合计") return r.amountCents;
+  // 税额：列表未下发（同 cellText 的说明）
+  return null;
+}
+
+function cellClass(col: string): Record<string, boolean> {
+  return {
+    "data-amount": columnType(col) === "money",
+    "col-hide-sm": HIDE_SM.has(col),
+  };
 }
 
 function categoryOf(v: Voucher): string {
@@ -417,6 +611,8 @@ watch(
 
 onMounted(() => {
   void load();
+  // 七类单据声明（列清单/展示名的唯一真源）：失败静默，列表照常用既有列
+  void loadDocKindList();
   // 同步状态只查一次（只读本地库）；查询失败由 loadWpsSyncStatus 内部降级，不影响列表。
   void loadWpsSyncStatus();
 });
@@ -426,6 +622,20 @@ watch(query, load);
 <template>
   <div class="page page--wide">
     <div class="data-toolbar">
+      <div class="data-chips" role="group" aria-label="单据类型" data-kind-chips>
+        <button
+          v-for="k in docKindChips"
+          :key="k.key"
+          class="chip chip-kind"
+          :class="{ 'is-active': activeDocKind === k.key }"
+          type="button"
+          :aria-pressed="activeDocKind === k.key"
+          @click="setDocKind(k.key)"
+        >
+          {{ k.label }}
+        </button>
+      </div>
+
       <div class="data-chips" role="group" aria-label="视图">
         <button
           v-for="v in views"
@@ -644,15 +854,15 @@ watch(query, load);
         <thead>
           <tr>
             <th class="data-check" scope="col"><span class="sr-only">选择</span></th>
-            <th class="col-hide-sm" scope="col">编号</th>
-            <th scope="col">日期</th>
-            <th scope="col">客户</th>
-            <th class="col-hide-sm" scope="col">摘要</th>
-            <th class="col-hide-sm" scope="col">类别</th>
-            <th class="data-amount" scope="col">金额</th>
-            <th class="col-hide-sm" scope="col">凭证</th>
-            <th scope="col">状态</th>
-            <th class="col-hide-sm" scope="col">入账</th>
+            <th
+              v-for="col in columns"
+              :key="col"
+              :class="cellClass(col)"
+              :data-col="col"
+              scope="col"
+            >
+              {{ col }}<span v-if="requiredCols.has(col)" class="col-req" title="该类必填">*</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -668,48 +878,64 @@ watch(query, load);
               <td class="data-check" @click.stop>
                 <input type="checkbox" :aria-label="`选择 ${r.voucherNo}`" />
               </td>
-              <td class="data-no col-hide-sm">{{ r.voucherNo }}</td>
-              <td>{{ r.voucherDate }}</td>
-              <td>{{ r.counterparty || "—" }}</td>
-              <td class="data-desc col-hide-sm">{{ r.description || "—" }}</td>
-              <td class="col-hide-sm">{{ categoryOf(r) }}</td>
-              <td class="data-amount">{{ amountText(r.amountCents) }}</td>
-              <td class="col-hide-sm">
-                <img
-                  v-if="thumbUrl(r.id)"
-                  :src="thumbUrl(r.id)"
-                  class="data-thumb-img"
-                  alt=""
-                  loading="lazy"
-                />
-                <span
-                  v-else-if="metaOf(r.id).attachmentRequired"
-                  class="data-thumb data-thumb--missing"
-                  >缺</span
-                >
-                <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
-              </td>
-              <td>
-                <span class="data-status" :data-status="r.status">{{ statusLabel[r.status] }}</span>
-              </td>
-              <td class="col-hide-sm">
-                <button
-                  class="data-booked is-action"
-                  type="button"
-                  :class="{ 'is-on': metaOf(r.id).booked }"
-                  :disabled="bookedBusy.has(r.id)"
-                  :aria-label="metaOf(r.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'"
-                  :title="metaOf(r.id).booked ? '点击取消已入账' : '点击标记已入账'"
-                  @click.stop="toggleBooked(r)"
-                  @keydown.enter.stop
-                  @keydown.space.stop
-                >
-                  {{ metaOf(r.id).booked ? "已入" : "未入" }}
-                </button>
+              <td v-for="col in columns" :key="col" :class="cellClass(col)" :data-col="col">
+                <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
+                <template v-if="columnType(col) === 'image'">
+                  <img
+                    v-if="thumbUrl(r.id)"
+                    :src="thumbUrl(r.id)"
+                    class="data-thumb-img"
+                    alt=""
+                    loading="lazy"
+                  />
+                  <span
+                    v-else-if="metaOf(r.id).attachmentRequired"
+                    class="data-thumb data-thumb--missing"
+                    >缺</span
+                  >
+                  <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
+                </template>
+                <!-- 布尔（入账）：按钮，行内点击不展开 -->
+                <template v-else-if="columnType(col) === 'bool'">
+                  <button
+                    class="data-booked is-action"
+                    type="button"
+                    :class="{ 'is-on': metaOf(r.id).booked }"
+                    :disabled="bookedBusy.has(r.id)"
+                    :aria-label="
+                      metaOf(r.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'
+                    "
+                    :title="metaOf(r.id).booked ? '点击取消已入账' : '点击标记已入账'"
+                    @click.stop="toggleBooked(r)"
+                    @keydown.enter.stop
+                    @keydown.space.stop
+                  >
+                    {{ metaOf(r.id).booked ? "已入" : "未入" }}
+                  </button>
+                </template>
+                <!-- 枚举（状态/方向/票据类型）：徽标 -->
+                <template v-else-if="columnType(col) === 'enum'">
+                  <span v-if="col === '状态'" class="data-status" :data-status="r.status">{{
+                    cellEnum(r, col)
+                  }}</span>
+                  <span v-else class="tag tag-muted" :data-kind-value="cellEnum(r, col)">{{
+                    cellEnum(r, col)
+                  }}</span>
+                </template>
+                <!-- 金额：右对齐千分位 -->
+                <template v-else-if="columnType(col) === 'money'">
+                  {{ amountText(cellMoney(r, col)) }}
+                </template>
+                <!-- 日期：本地化 -->
+                <template v-else-if="columnType(col) === 'date'">
+                  {{ formatDate(r.voucherDate) }}
+                </template>
+                <!-- 文本（未知列名也落这里，不崩） -->
+                <template v-else>{{ cellText(r, col) }}</template>
               </td>
             </tr>
             <tr v-if="expanded === r.id" class="data-expand">
-              <td colspan="10">
+              <td :colspan="columns.length + 1">
                 <div v-if="details[r.id]" class="data-expand-inner">
                   <VoucherEditor
                     :voucher="details[r.id].voucher"
@@ -723,7 +949,7 @@ watch(query, load);
             </tr>
           </template>
           <tr v-if="!rows.length && !loading">
-            <td colspan="10">
+            <td :colspan="columns.length + 1">
               <p class="wb-empty">
                 {{
                   error || (activeView === "legacy" ? "没有历史未补凭证。" : "当前视图没有条目。")
@@ -963,6 +1189,12 @@ watch(query, load);
 .data-card-flag.is-action:disabled {
   opacity: 0.5;
   cursor: progress;
+}
+
+/* 必填标记：只做视觉提示，真正的拦截在后端 `missing` */
+.col-req {
+  margin-left: 2px;
+  color: var(--warning);
 }
 
 .data-thumb-img {

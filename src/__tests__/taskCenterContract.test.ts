@@ -5,8 +5,8 @@
  * 锁三件容易悄悄退化的东西：
  *   1. 浮层挂在 `App.vue`（任何页面都可见），且**可最小化**（规范明文要求）；
  *   2. 长任务真的接了线——导入（`App.vue`，按上传请求的生命周期）、生成导出
- *      （`PrintCenterPage`）、批量识别（`OcrTab` + `ocr:progress`）、重建增强
- *      （`EnhanceTab` + `enhance:progress`）；自动备份结果由服务端 SSE 广播告警；
+ *      （`PrintCenterPage`）、批量识别（`OcrTab` + `ocr:progress`）；自动备份结果由服务端
+ *      SSE 广播告警。扫描增强（`EnhanceTab` + `enhance:progress`）已在批一随增强面退役删除。
  *   3. 不跟 toast 抢角落：右下角归 toast，任务中心在内容区左下。
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -19,7 +19,6 @@ const center = read("src/components/TaskCenter.vue");
 const store = read("src/stores/tasks.ts");
 const print = read("src/pages/PrintCenterPage.vue");
 const ocr = read("src/components/settings/OcrTab.vue");
-const enhance = read("src/components/settings/EnhanceTab.vue");
 const baseCss = read("src/styles/base.css");
 
 describe("任务中心", () => {
@@ -78,7 +77,7 @@ describe("任务中心", () => {
     expect(app).toContain("warnings");
   });
 
-  it("生成导出 / 批量识别 / 重建增强都上报进度与终态", () => {
+  it("生成导出 / 批量识别都上报进度与终态", () => {
     expect(print).toMatch(/taskStore\.start\("export"/);
     expect(print).toMatch(/taskStore\.finish\(taskId/);
     expect(print).toMatch(/taskStore\.fail\(taskId/);
@@ -86,11 +85,16 @@ describe("任务中心", () => {
     expect(ocr).toMatch(/taskStore\.start\("ocr"/);
     expect(ocr).toMatch(/ocr:progress"[\s\S]{0,300}taskStore\.progress\(ocrTaskId/);
     expect(ocr).toMatch(/taskStore\.finish\(taskId/);
+  });
 
-    expect(enhance).toMatch(/taskStore\.start\("enhance"/);
-    expect(enhance).toMatch(/enhance:progress"[\s\S]{0,600}taskStore\.progress\(enhanceTaskId/);
-    expect(enhance).toMatch(/taskStore\.finish\(enhanceTaskId/);
-    expect(enhance).toMatch(/taskStore\.fail\(enhanceTaskId/);
+  it("扫描增强面已退役：没有增强 Tab，也不残留 enhance:* 监听", () => {
+    expect(
+      existsSync(new URL("../../src/components/settings/EnhanceTab.vue", import.meta.url)),
+    ).toBe(false);
+    const settings = read("src/pages/SettingsPage.vue");
+    expect(settings).not.toContain("EnhanceTab");
+    const appSrc = read("src/App.vue");
+    expect(appSrc).not.toContain("enhance:progress");
   });
 
   it("store 自身具备运行时/已完成/汇总三个观察面（组件不自己算）", () => {

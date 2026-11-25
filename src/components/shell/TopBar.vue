@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 顶部页签栏（v0.27）：固定四页签靠左，动作在右；不预留系统窗口按钮区。
+ * 顶部页签栏：固定页签靠左（批一起为五个，含主数据），动作在右；不预留系统窗口按钮区。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
@@ -21,6 +21,7 @@ const tabs = [
   { to: "/data", label: "数据", short: "数据" },
   { to: "/reconcile", label: "对账", short: "对账" },
   { to: "/accounting", label: "会计投影", short: "投影" },
+  { to: "/master-data", label: "主数据", short: "主数据" },
 ] as const;
 
 const backupStale = computed(() => inbox.todos?.backupStale === true);

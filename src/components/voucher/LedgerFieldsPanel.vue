@@ -13,7 +13,8 @@
  * 3. 显示归档名预览，并允许一键按台账公式改名（落盘 + 写库）。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import { api, type BizDetail, type CategoryMap } from "../../api/client";
+import { api, type BizDetail, type CategoryMap, type DocKindOption } from "../../api/client";
+import { docKindLabel } from "../../composables/docKind";
 import {
   ACCOUNT_KEYS,
   DOC_TYPES,
@@ -39,6 +40,8 @@ const renaming = ref(false);
 const detail = ref<BizDetail | null>(null);
 const form = ref<BizFields>({ ...EMPTY_BIZ_FIELDS });
 const categories = ref<string[]>([]);
+/** 七类展示名（服务端 `doc_kind_list`）；取不到时按「未分类」渲染 */
+const kinds = ref<DocKindOption[]>([]);
 const open = ref(false);
 
 const TICKET_TYPES = ["增值税专票", "增值税普票", "收据", "无票"];
@@ -48,6 +51,15 @@ const ready = computed(() => missing.value.length === 0);
 const archivePreview = computed(() => {
   if (!detail.value) return "";
   return detail.value.archiveName || detail.value.archiveError;
+});
+/**
+ * 七类单据标签：doc_kind 由后端从 `doc_type` 派生（空串 = 未分类）。
+ * 前端**不做**「仓库 → 应付」这类映射——旧「仓库」在后端没有对应类，一律显示未分类。
+ */
+const kindLabel = computed(() => {
+  const code = detail.value?.docKind ?? "";
+  if (!code) return "未分类";
+  return docKindLabel(code, kinds.value);
 });
 const isWarehouse = computed(() => form.value.docType === "仓库");
 const isMeter = computed(() => form.value.docType === "电费");
@@ -63,6 +75,16 @@ async function load() {
     toastError(e);
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadKinds() {
+  const call = api.docKindList;
+  if (typeof call !== "function") return;
+  try {
+    kinds.value = (await call()).kinds;
+  } catch {
+    kinds.value = [];
   }
 }
 
@@ -117,6 +139,7 @@ async function rename() {
 onMounted(() => {
   void load();
   void loadCategories();
+  void loadKinds();
 });
 
 watch(
@@ -130,6 +153,7 @@ watch(
     <div class="fluent-panel-header">
       <h3>
         台账字段
+        <span class="lf-badge lf-badge-kind" data-doc-kind>{{ kindLabel }}</span>
         <span v-if="!loading && !ready" class="lf-badge">{{ missing.length }} 项待补</span>
         <span v-else-if="!loading" class="lf-badge lf-badge-ok">已齐</span>
       </h3>
@@ -140,6 +164,10 @@ watch(
     <div v-if="open" class="fluent-panel-body">
       <p v-if="loading" class="lf-hint">读取中…</p>
       <template v-else>
+        <!-- 必填闸门：字段名由后端 `missing` 直接给出（不前端另算一套），一次列全 -->
+        <p v-if="missing.length" class="lf-hint lf-missing" data-missing>
+          还缺：{{ missing.join("、") }}
+        </p>
         <div class="lf-grid" :class="{ dense }">
           <label class="lf-field">
             <span class="lf-label">单据类型</span>
@@ -265,6 +293,15 @@ watch(
 .lf-badge-ok {
   background: var(--success-soft);
   color: var(--success);
+}
+/* 七类单据标签：中性色，不抢「N 项待补」的警示色 */
+.lf-badge-kind {
+  background: var(--bg-card);
+  color: var(--text-2);
+  border: 1px solid var(--stroke);
+}
+.lf-missing {
+  color: var(--warning);
 }
 .lf-toggle {
   border: none;

@@ -239,6 +239,14 @@ export interface VoucherRowMeta {
   booked: boolean;
   batchId: number | null;
   attachmentRequired: boolean;
+  /**
+   * 七类单据（`services::doc_kind` 读时派生）：receivable / payable / utility /
+   * contract / invoice / receipt / payment；空串 = 未分类（项目档案、未填、旧「仓库」等）。
+   *
+   * t31 契约字段（`RowMeta.doc_kind`，由 `voucher_ext.doc_type` 派生）。服务端未升级时
+   * 可能缺省——一律按空串兜底，不得据此隐藏行或报错。
+   */
+  docKind?: string;
 }
 
 export interface VoucherDetail {
@@ -259,6 +267,12 @@ export interface VoucherQuery {
   tags?: string[];
   /** v0.18：**精确**对方账户（整串相等） */
   counterparty?: string | null;
+  /**
+   * 七类单据筛选（`services::doc_kind` 的 code 白名单）。
+   * 空数组/不传 = 不筛；`[""]` = 只看未分类；非法 code 由服务端报 Invalid。
+   * t31 契约字段（`VoucherQuery.doc_kinds`）：筛选与 `total` 都由服务端算，前端不自算。
+   */
+  docKinds?: string[] | null;
   /** v0.18：金额区间（分） */
   amountFrom?: number | null;
   amountTo?: number | null;
@@ -511,6 +525,12 @@ export { ACCOUNT_KEYS, DOC_TYPES, EMPTY_BIZ_FIELDS, type DocType } from "../comp
 export interface BizDetail {
   voucherId: number;
   fields: BizFields;
+  /**
+   * 七类单据 code（`services::doc_kind` 读时派生）；空串 = 项目档案/未填/旧「仓库」等未分类。
+   * 与列表的 `VoucherRowMeta.docKind` 同源。
+   */
+  docKind: string;
+  /** 还缺哪些必填项（后端一次报全，含中文字段名，如「电费月度（电费单必填）」） */
   missing: string[];
   archiveName: string;
   archiveError: string;
@@ -526,6 +546,75 @@ export interface ArchiveApplied {
   voucherId: number;
   archiveName: string;
   files: RenamedFile[];
+}
+
+// ---- 批一：七类单据（doc_kind）与主数据 ----
+
+/**
+ * 七类单据的**唯一声明源**在 Rust（`services/doc_kind.rs` 的 `SPECS` + `doc_kind_list`
+ * 命令）。前端只读这份声明，**不得再抄一份**模板/必填/列清单（方案 §3.3）。
+ */
+export interface DocKindOption {
+  code: string;
+  display: string;
+}
+
+/** `doc_kind_list` 的四张表：展示名、必填字段、显示列、命名模板（均按 code 索引） */
+export interface DocKindList {
+  kinds: DocKindOption[];
+  requiredFields: { code: string; fields: string[] }[];
+  displayColumns: { code: string; columns: string[] }[];
+  namingTemplates: { code: string; template: string }[];
+}
+
+/** 往来对象主数据（V5「1 往来对象」）：客户与供应商共用一张表，`kind` 区分 */
+export interface Counterparty {
+  /** 服务端主键（`cp-…`；字符串，不是自增数字） */
+  id: string;
+  kind: "customer" | "supplier";
+  name: string;
+  shortName: string;
+  taxNo: string;
+  contact: string;
+  remark: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CounterpartyInput {
+  kind: "customer" | "supplier";
+  name: string;
+  shortName?: string;
+  taxNo?: string;
+  contact?: string;
+  remark?: string;
+}
+
+/** 项目主数据（V5「2 项目」）：`customerKey` 指向往来对象主键（`cp-…`） */
+export interface Project {
+  /** 服务端主键（`prj-…`；字符串，不是自增数字） */
+  id: string;
+  customerKey: string;
+  name: string;
+  bizType: string;
+  capacityKw: number | null;
+  moduleSpec: string;
+  signDate: string | null;
+  remark: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectInput {
+  customerKey: string;
+  name: string;
+  bizType?: string;
+  capacityKw?: number | null;
+  moduleSpec?: string;
+  signDate?: string | null;
+  remark?: string;
 }
 
 /** 一张分录凭证（预演结果） */
@@ -970,73 +1059,6 @@ export interface EnhanceConfig {
   stepDenoise: boolean;
 }
 
-/** v0.6 增强缓存状态（设置页显示） */
-export interface EnhanceStatus {
-  total: number;
-  totalSize: number;
-  screenshotCount: number;
-  scanCount: number;
-}
-
-/** D-2 增强缓存状态 v2：摘要 + 命中率（D-8 起命中按来源分列） */
-export interface EnhanceStatusV2 {
-  total: number;
-  totalSize: number;
-  screenshotCount: number;
-  scanCount: number;
-  hitCount: number;
-  hitCount30d: number;
-  /** D-8：OCR 用增强版识别的次数 */
-  hitCountOcr: number;
-  /** D-8：增强版进 PDF 的次数（D-6 起仅扫描件） */
-  hitCountExport: number;
-  /** D-8：查看器打开增强版的次数（D-7 接通） */
-  hitCountViewer: number;
-  oldestEnhancedAt: string | null;
-  newestEnhancedAt: string | null;
-}
-
-/** D-2 释放策略（D-11 新增 smart：零命中 + 宽限期） */
-export type ClearStrategy = "all" | "older_than_days" | "larger_than_mb" | "smart";
-
-/** D-2 释放结果 */
-export interface ClearSummary {
-  deletedFiles: number;
-  freedBytes: number;
-  strategy: ClearStrategy;
-  threshold: number;
-  candidateCount: number;
-}
-
-/** D-2 最近增强（设置页表格行） */
-export interface RecentEnhancedRow {
-  attachmentId: number;
-  voucherId: number;
-  voucherNo: string;
-  fileName: string;
-  fileSize: number;
-  enhancedSize: number;
-  enhancedSource: "screenshot" | "scan" | "unknown";
-  enhancedAt: string;
-  hitCount: number;
-}
-
-/** D-10 命中趋势单日点（ocr / export / viewer 分列） */
-export interface HitTrendPoint {
-  day: string;
-  ocr: number;
-  export: number;
-  viewer: number;
-  total: number;
-}
-
-/** D-10 命中趋势（近 N 天，缺日补零，maxTotal 供柱状图定标） */
-export interface HitTrend {
-  days: number;
-  points: HitTrendPoint[];
-  maxTotal: number;
-}
-
 export interface AppInfo {
   version: string;
   dataDir: string;
@@ -1421,6 +1443,28 @@ export const api = {
   pickAndAttachImage: (voucherId: number, runOcr = true) =>
     webPickAndAttachImage(voucherId, runOcr),
   /** 台账概览：待补附件 / 待入账 / 有效批次 */
+  // ---- 批一：七类单据声明 + 主数据（往来对象 / 项目） ----
+  /** 七类单据的展示名/必填/显示列/命名模板（唯一真源在 Rust，前端只读） */
+  docKindList: () => invoke<DocKindList>("doc_kind_list"),
+  counterpartyList: (opts?: { kind?: "customer" | "supplier"; includeInactive?: boolean }) =>
+    invoke<Counterparty[]>("counterparty_list", {
+      kind: opts?.kind ?? null,
+      includeInactive: opts?.includeInactive ?? false,
+    }),
+  counterpartyCreate: (input: CounterpartyInput) =>
+    invoke<Counterparty>("counterparty_create", { ...input }),
+  counterpartyUpdate: (id: string, input: CounterpartyInput) =>
+    invoke<Counterparty>("counterparty_update", { id, ...input }),
+  counterpartyDeactivate: (id: string) => invoke<Counterparty>("counterparty_deactivate", { id }),
+  counterpartyActivate: (id: string) => invoke<Counterparty>("counterparty_activate", { id }),
+  projectList: (opts?: { includeInactive?: boolean }) =>
+    invoke<Project[]>("project_list", { includeInactive: opts?.includeInactive ?? false }),
+  projectCreate: (input: ProjectInput) => invoke<Project>("project_create", { ...input }),
+  projectUpdate: (id: string, input: ProjectInput) =>
+    invoke<Project>("project_update", { id, ...input }),
+  projectDeactivate: (id: string) => invoke<Project>("project_deactivate", { id }),
+  projectActivate: (id: string) => invoke<Project>("project_activate", { id }),
+
   // ---- v0.26 Center：台账字段与会计投影 ----
   getBizFields: (voucherId: number) => invoke<BizDetail>("get_biz_fields", { voucherId }),
   saveBizFields: (voucherId: number, fields: BizFields) =>
@@ -1483,8 +1527,6 @@ export const api = {
   listExportBatches: (limit?: number) => invoke<ExportBatch[]>("list_export_batches", { limit }),
 
   runBackup: () => invoke<BackupInfo>("run_backup"),
-  /** v0.8：批量重新增强存量附件（autocrop 修复后重算） */
-  reEnhanceAll: () => invoke<{ ok: number; failed: number }>("re_enhance_all"),
   listBackups: () => invoke<BackupInfo[]>("list_backups"),
   inspectBackup: (path: string) => invoke<RestoreSummary>("inspect_backup", { path }),
   /** v0.9 导出完整备份：快照 + 附件包合成单个全量 zip 落入 backups/（供拷走），返回路径 */
@@ -1497,22 +1539,6 @@ export const api = {
   downloadWebdavBackup: (fileName: string) =>
     invoke<string>("download_webdav_backup", { fileName }),
 
-  // v0.6 文档扫描矫正
-  enhanceStatus: () => invoke<EnhanceStatus>("enhance_status"),
-  clearEnhanceCache: () => invoke<number>("clear_enhance_cache"),
-
-  // v0.6.5 D-2 增强缓存管理
-  enhanceStatusV2: () => invoke<EnhanceStatusV2>("enhance_status_v2"),
-  clearEnhanceCacheV2: (strategy: ClearStrategy, threshold: number) =>
-    invoke<ClearSummary>("clear_enhance_cache_v2", { strategy, threshold }),
-  deleteEnhancedOne: (attachmentId: number) =>
-    invoke<number>("delete_enhanced_one", { attachmentId }),
-  recentEnhanced: (limit: number) => invoke<RecentEnhancedRow[]>("recent_enhanced", { limit }),
-  /** D-10：命中趋势（近 N 天按日聚合） */
-  enhanceHitTrend: (days: number) => invoke<HitTrend>("enhance_hit_trend", { days }),
-
-  // v0.6.5 D-7 查看器命中埋点（静默调用，失败不打扰用户）
-  recordViewerHit: (attachmentId: number) => invoke<void>("record_viewer_hit", { attachmentId }),
   /**
    * v0.22：新建「说明条目」（**无图凭证**：说明 / 备忘 / 原始凭证分割单）。
    * 导入路径刻意不留空卡，所以"没有图片的凭证"只能由用户从这里显式创建。

@@ -2,7 +2,7 @@
 /**
  * 术语守卫（v0.27）：一个东西只有一个名字。
  *
- * 四个页签：工作台 / 数据 / 对账 / 会计投影；辅助功能叫「弹层」，不再叫页面。
+ * 页签（批一起五个）：工作台 / 数据 / 对账 / 会计投影 / 主数据；辅助功能叫「弹层」，不再叫页面。
  * 旧称（资料库 / 凭证列表 / 打印中心 / 收件箱 / 侧栏）不得出现在新壳层与四个页面里。
  * 旧页面文件在 B4 删除，本守卫只扫活跃文件，避免被待删文件拖红。
  */
@@ -51,7 +51,7 @@ describe("术语统一", () => {
     expect(offenders, `这些地方仍在用旧称：\n${offenders.join("\n")}`).toEqual([]);
   });
 
-  it("四个页签与路由标题同名", () => {
+  it("页签与路由标题同名", () => {
     const topBar = read("src/components/shell/TopBar.vue");
     const tabs = [...topBar.matchAll(/to:\s*"(\/[^"]*)",\s*label:\s*"([^"]+)"/g)].map((m) => [
       m[1],
@@ -62,6 +62,7 @@ describe("术语统一", () => {
       ["/data", "数据"],
       ["/reconcile", "对账"],
       ["/accounting", "会计投影"],
+      ["/master-data", "主数据"],
     ]);
     for (const [path, label] of tabs) {
       const chunk = router.split(`path: "${path.slice(1)}"`)[1] ?? "";

@@ -3,7 +3,7 @@
  * 页面登记守卫（v0.27 工作台重构）。
  *
  * 规则：
- *   1. 非登录静态页必须出现在命令面板（面板 = 全量页面入口）；
+ *   1. 非登录静态页必须出现在命令面板（面板 = 全量页面入口；批一起含主数据页）；
  *   2. 没有侧栏，「精选子集」概念随之取消；
  *   3. 动态路由已全部收编：条目详情改为 `/data?focus=<id>` 深链，不允许 `:id` 页面；
  *   4. 面板/数据页用到的图标名必须在 FluentIcon.ICONS 定义；
@@ -55,9 +55,10 @@ describe("页面登记：router ↔ 命令面板", () => {
     expect(missing, `这些页面没有命令面板入口：\n${missing.join("\n")}`).toEqual([]);
   });
 
-  it("四个固定页签与命令面板同源", () => {
+  it("固定页签与命令面板同源", () => {
     const tabs = [...topBarSrc.matchAll(/to:\s*"(\/[^"]*)"/g)].map((m) => m[1]);
-    expect(tabs).toEqual(["/workbench", "/data", "/reconcile", "/accounting"]);
+    // 批一新增「主数据」页（七类单据的对方/项目引用它），页签 4 → 5
+    expect(tabs).toEqual(["/workbench", "/data", "/reconcile", "/accounting", "/master-data"]);
     for (const t of tabs) expect(palette).toContain(t);
   });
 
