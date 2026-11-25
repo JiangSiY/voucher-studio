@@ -5,7 +5,7 @@
  * 本页是全站唯一的新建 / 导入 / 打印导出入口；台账三段与「待入账」都落在视图 chip 上。
  * 行展开直接嵌 `VoucherEditor`（同一套校验/附件/台账字段），不再另造编辑面。
  */
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import FluentIcon from "../components/FluentIcon.vue";
 import VoucherEditor from "../components/voucher/VoucherEditor.vue";
@@ -17,13 +17,16 @@ import {
   type ImportBatch,
   type Voucher,
   type VoucherDetail,
+  type VoucherGroupCount,
   type VoucherQuery,
   type VoucherRowMeta,
   type VoucherStatus,
   type VoucherThumb,
+  type VoucherUpdate,
 } from "../api/client";
 import {
   columnType,
+  docKindLabel,
   formatDate,
   formatMoney,
   requiredColumns,
@@ -113,8 +116,94 @@ const detailBusy = ref(0);
 const docKindList = ref<DocKindList | null>(null);
 /** "" = 全部；`NONE_KIND` = 未分类；其余 = doc_kind code（服务端筛选） */
 const activeDocKind = ref<string>("");
-/** 行级台账字段缓存（列清单含 biz 字段时按页预取；仅内存态，切页即失效无妨） */
+/** 行级台账字段缓存（批三起一页一次 `biz_fields_batch` 取回；仅内存态） */
 const bizMap = reactive<Record<number, BizDetail>>({});
+
+/** 列名 → 后端排序键（白名单真源在 Rust `SORT_VALUES`；没有键的列不可排序） */
+const SORT_COL: Record<string, string> = {
+  日期: "date",
+  金额: "amount",
+  客户: "counterparty",
+  对方: "counterparty",
+  摘要: "description",
+  状态: "status",
+};
+const sortKey = ref<string>("");
+const sortDir = ref<"asc" | "desc">("desc");
+/** 排序只下发参数（`date_desc` 为服务端默认）；**绝不对当前页数组排序**（方案 §4.4） */
+const sortParam = computed<string>(() =>
+  sortKey.value ? `${sortKey.value}_${sortDir.value}` : "date_desc",
+);
+
+/**
+ * 筛选条件：全部是**后端已有**的查询参数（方案 §5.1），界面只负责下发。
+ * 前端零过滤——`total` 与列表都取服务端返回值，不会出现「本页 N 条但总数不对」。
+ */
+const filters = reactive({
+  dateFrom: "",
+  dateTo: "",
+  /** 金额区间按「元」录入，下发前换算成分（后端单位）；`type="number"` 会被 v-model 转成数字 */
+  amountFrom: "" as string | number,
+  amountTo: "" as string | number,
+  counterparty: "",
+  keyword: "",
+  /** "" = 全部；never = 未导出；any = 有导出记录 */
+  exported: "" as "" | "never" | "any",
+  /**
+   * 有无附件：UI 只有后端能表达的三种口径（方案 §5.1）——
+   * "" 全部 / no_image 无附件（`no_image=true`）/ required 应有附件（`attachment_required=true`）。
+   * 列表契约没有 `has_image`，所以「只看有附件的」不能在前端假装筛出来。
+   */
+  attachment: "" as "" | "no_image" | "required",
+});
+const filterOpen = ref(false);
+/**
+ * 已生效的筛选快照：面板里改的是草稿，点「查询」/回车才落到这里。
+ * 这样输入过程中不会每敲一个字就发一次请求。
+ */
+const appliedFilters = ref({ ...filters });
+
+/** 生效中的条件个数（按钮上的小圆点，提示「筛选是开着的」） */
+const activeFilterCount = computed(
+  () =>
+    [
+      appliedFilters.value.dateFrom,
+      appliedFilters.value.dateTo,
+      String(appliedFilters.value.amountFrom),
+      String(appliedFilters.value.amountTo),
+      appliedFilters.value.counterparty.trim(),
+      appliedFilters.value.keyword.trim(),
+      appliedFilters.value.exported,
+      appliedFilters.value.attachment,
+    ].filter(Boolean).length,
+);
+
+/** 分组（后端 `group_by`，五键白名单）："" = 不分组 */
+const GROUP_OPTIONS: { key: string; label: string }[] = [
+  { key: "", label: "不分组" },
+  { key: "doc_kind", label: "单据类型" },
+  { key: "category", label: "类别" },
+  { key: "counterparty", label: "对方" },
+  { key: "status", label: "状态" },
+  { key: "date_month", label: "月份" },
+];
+const groupBy = ref<string>("");
+const groups = ref<VoucherGroupCount[]>([]);
+const groupKeys = ref<Record<string, string>>({});
+const collapsedGroups = ref<string[]>([]);
+/** 每页最后一行的组键：第 2 页首行若延续该组，就不再重复组头 */
+const pageTailKeys = ref<Record<number, string>>({});
+
+/** 列显隐：**只存内存**（刷新即复原）——不落 localStorage，也不上后端（方案 §1.3） */
+const hiddenCols = ref<string[]>([]);
+const colPanelOpen = ref(false);
+
+/** 单元格内编辑：双击进入、失焦即存、失败回滚（方案 §4.1 能力①） */
+const EDITABLE_COLS = new Set(["日期", "客户", "对方", "摘要", "金额"]);
+const editCell = ref<{ id: number; col: string } | null>(null);
+const editText = ref("");
+const editBusy = ref(false);
+let editEl: HTMLInputElement | null = null;
 
 const { open } = useModalRoute();
 const router = useRouter();
@@ -133,18 +222,17 @@ function monthRange(): { from: string; to: string } {
   return { from: ymd(first), to: ymd(last) };
 }
 
-const query = computed<VoucherQuery>(() => {
-  const base: VoucherQuery = { page: page.value, pageSize, sort: "date_desc" };
-  // doc_kind 筛选由**服务端**做（`VoucherQuery.docKinds`）：不在前端过滤当前页、
-  // 不自算条数——`total` 与列表都取服务端返回值（t31 契约，见方案 §4.4）。
-  if (activeDocKind.value !== "") {
-    base.docKinds = [activeDocKind.value === NONE_KIND ? "" : activeDocKind.value];
-  }
-  const q = route.query;
-  if (typeof q.ocr === "string" && q.ocr) base.ocrStatus = q.ocr;
-  if (q.amountEmpty === "1") base.amountEmpty = true;
-  if (typeof q.stale === "string" && q.stale) base.staleDays = Number(q.stale);
-  if (q.exported === "any") base.exported = "any";
+/** 「元」→「分」（后端金额单位）；非数字/负数/空返回 null（= 该条件不下发） */
+function toCents(value: string | number): number | null {
+  const t = String(value ?? "").trim();
+  if (!t) return null;
+  const yuan = Number(t);
+  if (!Number.isFinite(yuan) || yuan < 0) return null;
+  return Math.round(yuan * 100);
+}
+
+/** 视图 chip 的既有条件：语义与重构前完全一致（只把「前端剔除」换成服务端条件） */
+function viewQuery(base: VoucherQuery): VoucherQuery {
   switch (activeView.value) {
     case "missing":
       return { ...base, noImage: true, attachmentRequired: true };
@@ -163,12 +251,56 @@ const query = computed<VoucherQuery>(() => {
     default:
       return base;
   }
+}
+
+/**
+ * 用户可感知的筛选条件（方案 §5.1 的四类导出筛选 + 金额区间 + 对方 + 关键字）：
+ * 一律**下发后端**——日期 `dateFrom/dateTo`、状态 `statuses`、附件 `noImage/attachmentRequired`、
+ * 导出 `exported`、金额 `amountFrom/amountTo`（分）、对方 `counterparty`、关键字 `keyword`。
+ * 视图 chip 先给基线，用户手填的条件再覆盖——两者都只是参数，前端不碰 rows。
+ */
+function withFilters(q: VoucherQuery): VoucherQuery {
+  const out = { ...q };
+  const f = appliedFilters.value;
+  if (f.dateFrom) out.dateFrom = f.dateFrom;
+  if (f.dateTo) out.dateTo = f.dateTo;
+  const from = toCents(f.amountFrom);
+  if (from !== null) out.amountFrom = from;
+  const to = toCents(f.amountTo);
+  if (to !== null) out.amountTo = to;
+  const party = f.counterparty.trim();
+  if (party) out.counterparty = party;
+  const kw = f.keyword.trim();
+  if (kw) out.keyword = kw;
+  if (f.exported) out.exported = f.exported;
+  if (f.attachment === "no_image") out.noImage = true;
+  if (f.attachment === "required") out.attachmentRequired = true;
+  return out;
+}
+
+const query = computed<VoucherQuery>(() => {
+  // 排序与分组都只下发参数（服务端默认 date_desc / 不分组），前端不做任何排序或分组计算
+  const base: VoucherQuery = { page: page.value, pageSize, sort: sortParam.value };
+  if (groupBy.value) base.groupBy = groupBy.value;
+  // doc_kind 筛选由**服务端**做（`VoucherQuery.docKinds`）：不在前端过滤当前页、
+  // 不自算条数——`total` 与列表都取服务端返回值（t31 契约，见方案 §4.4）。
+  if (activeDocKind.value !== "") {
+    base.docKinds = [activeDocKind.value === NONE_KIND ? "" : activeDocKind.value];
+  }
+  const q = route.query;
+  if (typeof q.ocr === "string" && q.ocr) base.ocrStatus = q.ocr;
+  if (q.amountEmpty === "1") base.amountEmpty = true;
+  if (typeof q.stale === "string" && q.stale) base.staleDays = Number(q.stale);
+  if (q.exported === "any") base.exported = "any";
+  return withFilters(viewQuery(base));
 });
 
 async function load() {
   if (activeView.value === "batches" && batchId.value === null) {
     items.value = [];
     total.value = 0;
+    groups.value = [];
+    groupKeys.value = {};
     return;
   }
   loading.value = true;
@@ -179,8 +311,21 @@ async function load() {
     thumbs.value = res.thumbs;
     meta.value = res.meta ?? {};
     total.value = res.total;
+    groups.value = res.groups ?? [];
+    groupKeys.value = res.groupKeys ?? {};
+    // 组头续接：每组记下「本页末行的组键」，下一页首行同键就不再画组头
+    if (groupBy.value) {
+      if (page.value === 1) pageTailKeys.value = {};
+      const last = res.items[res.items.length - 1];
+      pageTailKeys.value = {
+        ...pageTailKeys.value,
+        [page.value]: last ? (groupKeys.value[String(last.id)] ?? "") : "",
+      };
+    } else {
+      pageTailKeys.value = {};
+    }
     await ensureFocus();
-    void ensureBizRows(res.items);
+    void loadBizRows(res.items);
   } catch (e) {
     error.value = String(e);
     toastError(e);
@@ -301,13 +446,6 @@ const requiredCols = computed<Set<string>>(() => {
   return new Set(requiredColumns(hit?.fields ?? []));
 });
 
-/** 是否有列需要行级台账字段（有就按页预取，没有就不发请求） */
-const needsBizFields = computed(() =>
-  columns.value.some((c) =>
-    ["项目", "电表", "月度", "账户", "方向", "票据类型", "合同期限", "发票号", "税额"].includes(c),
-  ),
-);
-
 function setDocKind(key: string) {
   activeDocKind.value = key;
   page.value = 1;
@@ -315,30 +453,255 @@ function setDocKind(key: string) {
 }
 
 /**
- * 按页预取行级台账字段（`get_biz_fields`）。
+ * 一页一次批量取行级台账字段（t40 `biz_fields_batch`，上限 500）。
  *
- * 为什么是 N 次而不是一条批量命令：列表契约目前只下发 `docKind`（t31），
- * doc_kind 专有列（项目/电表/月度/账户/方向/票据类型/发票号）的值仍在 `BizDetail` 里。
- * 这里的 N ≤ pageSize(50) 且只在本机 localhost 服务端、只在筛选态触发；等后端出批量
- * 命令（建议 `biz_fields_batch`）后删掉这段即可。失败按「未填」渲染，不影响列表。
+ * 批二的过渡态（按页 N 次 `get_biz_fields`、并发 6）随本批删除：现在整页 ≤ pageSize(50)
+ * 只发一条请求；失败按「—」渲染，不拖垮列表。返回 map 的 key 是 id 的字符串形式。
  */
-async function ensureBizRows(list: Voucher[]) {
-  if (!needsBizFields.value) return;
-  const queue = list.filter((r) => !bizMap[r.id]).map((r) => r.id);
-  if (!queue.length) return;
-  const run = async () => {
-    for (;;) {
-      const id = queue.shift();
-      if (id === undefined) return;
-      try {
-        bizMap[id] = await api.getBizFields(id);
-      } catch {
-        // 单行读失败只让这一行的 biz 列为「—」，不拖垮整页
-      }
+async function loadBizRows(list: Voucher[]) {
+  const call = api.bizFieldsBatch;
+  if (typeof call !== "function") return;
+  const ids = list.filter((r) => !bizMap[r.id]).map((r) => r.id);
+  if (!ids.length) return;
+  try {
+    const map = await call(ids);
+    for (const [k, v] of Object.entries(map)) bizMap[Number(k)] = v;
+  } catch {
+    // 批量读失败只让 biz 列显示「—」，列表照常可用
+  }
+}
+
+/**
+ * 单行重算台账字段（改日期后必填闸门要跟着变：`missing` 由后端按 doc_kind 必填项算）。
+ * 走批量命令只取这一行，避免为一个格子发 N 次请求。
+ */
+async function refreshBiz(id: number) {
+  const call = api.bizFieldsBatch;
+  if (typeof call !== "function") return;
+  try {
+    const map = await call([id]);
+    const d = map[String(id)];
+    if (d) bizMap[id] = d;
+  } catch {
+    // 静默：行内「缺 N」标记保持上一次的值，编辑本身已成功
+  }
+}
+
+/** 点列头：升序 → 降序 → 取消（取消回到服务端默认 `date_desc`） */
+function sortable(col: string): boolean {
+  return col in SORT_COL;
+}
+
+function sortMark(col: string): string {
+  const key = SORT_COL[col];
+  if (!key || key !== sortKey.value) return "";
+  return sortDir.value === "asc" ? "▲" : "▼";
+}
+
+function cycleSort(col: string) {
+  const key = SORT_COL[col];
+  if (!key) return;
+  if (sortKey.value !== key) {
+    sortKey.value = key;
+    sortDir.value = "asc";
+  } else if (sortDir.value === "asc") {
+    sortDir.value = "desc";
+  } else {
+    sortKey.value = "";
+    sortDir.value = "desc";
+  }
+  page.value = 1;
+  expanded.value = null;
+}
+
+/** 列显隐：只改这个内存数组（刷新即复原），不动列声明、不落盘 */
+const visibleColumns = computed(() => columns.value.filter((c) => !hiddenCols.value.includes(c)));
+
+function toggleCol(col: string) {
+  hiddenCols.value = hiddenCols.value.includes(col)
+    ? hiddenCols.value.filter((c) => c !== col)
+    : [...hiddenCols.value, col];
+}
+
+function colHidden(col: string): boolean {
+  return hiddenCols.value.includes(col);
+}
+
+/** 切换分组：清掉上一组的折叠与「页尾组键」，回到第 1 页 */
+function setGroupBy(key: string) {
+  groupBy.value = key;
+  collapsedGroups.value = [];
+  pageTailKeys.value = {};
+  page.value = 1;
+  expanded.value = null;
+}
+
+const groupCountOf = (key: string): number => groups.value.find((g) => g.key === key)?.count ?? 0;
+
+function groupLabel(key: string): string {
+  if (!key) return groupBy.value === "doc_kind" ? UNCLASSIFIED_LABEL : "（空）";
+  switch (groupBy.value) {
+    case "doc_kind":
+      return docKindLabel(key, docKindList.value?.kinds ?? []);
+    case "status":
+      return statusLabel[key as VoucherStatus] ?? key;
+    case "date_month":
+      return `${key.slice(0, 4)} 年 ${key.slice(5, 7)} 月`;
+    default:
+      return key;
+  }
+}
+
+function toggleGroup(key: string) {
+  collapsedGroups.value = collapsedGroups.value.includes(key)
+    ? collapsedGroups.value.filter((k) => k !== key)
+    : [...collapsedGroups.value, key];
+}
+
+type DisplayItem =
+  | { type: "head"; key: string; label: string; count: number; collapsed: boolean }
+  | { type: "folded"; key: string; label: string }
+  | { type: "row"; row: Voucher };
+
+/**
+ * 渲染序列：分组态下按**服务器下发的行序 + 组键**插组头（组内条数取服务端 `groups`）。
+ *
+ * 折叠只改这个数组（显示层）——`items`/`rows` 与导出集合都不受影响（方案 §4.1 能力②）。
+ * 跨页延续的组在本页不重复组头（`pageTailKeys` 记住上一页末行的组键）。
+ */
+const displayRows = computed<DisplayItem[]>(() => {
+  if (!groupBy.value) return rows.value.map((row) => ({ type: "row", row }));
+  const out: DisplayItem[] = [];
+  let prev: string | null = page.value > 1 ? (pageTailKeys.value[page.value - 1] ?? null) : null;
+  const folded = new Set<string>();
+  for (const row of rows.value) {
+    const key = groupKeys.value[String(row.id)] ?? "";
+    const isCollapsed = collapsedGroups.value.includes(key);
+    const headShown = key !== prev;
+    if (headShown) {
+      prev = key;
+      out.push({
+        type: "head",
+        key,
+        label: groupLabel(key),
+        count: groupCountOf(key),
+        collapsed: isCollapsed,
+      });
     }
-  };
-  // 并发 6：本机服务端够快，又不至于一次打出 50 个连接
-  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, run));
+    if (isCollapsed) {
+      // 组头已画过就不必再提示；跨页延续（本页没有组头）时补一个可点开的占位行
+      if (!headShown && !folded.has(key)) {
+        folded.add(key);
+        out.push({ type: "folded", key, label: groupLabel(key) });
+      }
+      continue;
+    }
+    out.push({ type: "row", row });
+  }
+  return out;
+});
+
+function isEditable(col: string): boolean {
+  return EDITABLE_COLS.has(col);
+}
+
+function editing(id: number, col: string): boolean {
+  return editCell.value?.id === id && editCell.value.col === col;
+}
+
+function editValueOf(r: Voucher, col: string): string {
+  if (col === "金额") {
+    return r.amountCents === null || r.amountCents === undefined
+      ? ""
+      : (r.amountCents / 100).toFixed(2);
+  }
+  if (col === "日期") return r.voucherDate || "";
+  if (col === "摘要") return r.description || "";
+  return r.counterparty || "";
+}
+
+function beginEdit(r: Voucher, col: string) {
+  if (!isEditable(col) || editBusy.value) return;
+  editCell.value = { id: r.id, col };
+  editText.value = editValueOf(r, col);
+  void nextTick(() => editEl?.focus());
+}
+
+/** 函数式 ref：只为了进入编辑态后把光标放到输入框（v-for 里不能用字符串 ref 取单元素） */
+function setEditEl(el: unknown) {
+  editEl = (el as HTMLInputElement | null) ?? null;
+}
+
+function cancelEdit() {
+  editCell.value = null;
+  editText.value = "";
+}
+
+/**
+ * 失焦/回车即存：只发改动的那一个字段（`update_voucher` 的 `VoucherUpdate`，None=不改）。
+ * 非法值（金额非数字/负数、日期为空）就地回滚并提示；保存失败同样回滚，提示用后端原文案。
+ * 改日期后重算必填闸门（`missing` 由后端按 doc_kind 必填项算），刷新行内「缺 N」标记。
+ */
+async function commitEdit(r: Voucher) {
+  const cur = editCell.value;
+  if (!cur || editBusy.value) return;
+  const col = cur.col;
+  const before = editValueOf(r, col);
+  const next = editText.value;
+  if (next === before) {
+    cancelEdit();
+    return;
+  }
+  let update: VoucherUpdate;
+  if (col === "金额") {
+    const t = next.trim();
+    if (t === "") {
+      update = { clearAmount: true };
+    } else {
+      const cents = toCents(t);
+      if (cents === null) {
+        cancelEdit();
+        toast.warning("金额只能是大于等于 0 的数字，已恢复原值");
+        return;
+      }
+      update = { amountCents: cents };
+    }
+  } else if (col === "日期") {
+    if (!next) {
+      cancelEdit();
+      toast.warning("日期不能为空，已恢复原值");
+      return;
+    }
+    update = { voucherDate: next };
+  } else if (col === "摘要") {
+    update = { description: next.trim() };
+  } else {
+    update = { counterparty: next.trim() };
+  }
+  editBusy.value = true;
+  try {
+    const saved = await api.updateVoucher(r.id, update);
+    const i = items.value.findIndex((x) => x.id === r.id);
+    if (i >= 0) items.value[i] = saved;
+    if (details[r.id]) details[r.id] = { ...details[r.id], voucher: saved };
+    cancelEdit();
+    if (col === "日期") await refreshBiz(r.id);
+    toast.success(`已保存${col}`);
+  } catch (e) {
+    cancelEdit();
+    toastError(e);
+  } finally {
+    editBusy.value = false;
+  }
+}
+
+function missingCount(id: number): number {
+  return bizMap[id]?.missing?.length ?? 0;
+}
+
+function missingTitle(id: number): string {
+  const missing = bizMap[id]?.missing ?? [];
+  return missing.length ? `还缺：${missing.join("、")}` : "";
 }
 
 function cellText(r: Voucher, col: string): string {
@@ -448,9 +811,30 @@ function goto(p: number) {
   void load();
 }
 
-function later(what: string) {
-  toast.info(`${what}将在 B2b 后续接入`);
+/** 查询：把草稿快照落成生效条件（`watch(query)` 负责发请求），回到第 1 页 */
+function runFilter() {
+  appliedFilters.value = { ...filters };
+  page.value = 1;
+  expanded.value = null;
+  filterOpen.value = false;
 }
+
+function resetFilters() {
+  filters.dateFrom = "";
+  filters.dateTo = "";
+  filters.amountFrom = "";
+  filters.amountTo = "";
+  filters.counterparty = "";
+  filters.keyword = "";
+  filters.exported = "";
+  filters.attachment = "";
+  appliedFilters.value = { ...filters };
+  page.value = 1;
+  expanded.value = null;
+}
+
+/** 服务端下发的组数（不是条数）：只用来在分组栏显示「共 N 组」 */
+const groupTotalCount = computed(() => groups.value.length);
 
 async function importNow() {
   try {
@@ -562,20 +946,119 @@ watch(query, load);
           type="button"
           aria-label="筛选"
           title="筛选"
-          @click="later('筛选')"
+          data-filter-toggle
+          :aria-expanded="filterOpen"
+          @click="filterOpen = !filterOpen"
         >
           <FluentIcon name="compare" :size="16" />
+          <span v-if="activeFilterCount" class="data-badge" data-filter-count>{{
+            activeFilterCount
+          }}</span>
         </button>
         <button
           class="btn btn-icon"
           type="button"
           aria-label="列设置"
           title="列设置"
-          @click="later('列设置')"
+          data-col-toggle
+          :aria-expanded="colPanelOpen"
+          @click="colPanelOpen = !colPanelOpen"
         >
           <FluentIcon name="list" :size="16" />
         </button>
       </div>
+    </div>
+
+    <!--
+      筛选增强（方案 §4.1 能力⑤ / §5.1）：把后端**已有**的查询条件提到界面。
+      所有条件都只是查询参数，条数与列表一律取服务端返回值——面板里不做任何前端口径换算。
+    -->
+    <form v-if="filterOpen" class="data-filters" data-filters @submit.prevent="runFilter">
+      <label class="data-field">
+        <span>日期从</span>
+        <input v-model="filters.dateFrom" class="input" type="date" data-filter="dateFrom" />
+      </label>
+      <label class="data-field">
+        <span>到</span>
+        <input v-model="filters.dateTo" class="input" type="date" data-filter="dateTo" />
+      </label>
+      <label class="data-field">
+        <span>金额从（元）</span>
+        <input
+          v-model="filters.amountFrom"
+          class="input"
+          type="number"
+          min="0"
+          step="0.01"
+          data-filter="amountFrom"
+        />
+      </label>
+      <label class="data-field">
+        <span>到</span>
+        <input
+          v-model="filters.amountTo"
+          class="input"
+          type="number"
+          min="0"
+          step="0.01"
+          data-filter="amountTo"
+        />
+      </label>
+      <label class="data-field">
+        <span>对方</span>
+        <input
+          v-model="filters.counterparty"
+          class="input"
+          type="text"
+          data-filter="counterparty"
+        />
+      </label>
+      <label class="data-field">
+        <span>摘要关键字</span>
+        <input v-model="filters.keyword" class="input" type="search" data-filter="keyword" />
+      </label>
+      <label class="data-field">
+        <span>导出状态</span>
+        <select v-model="filters.exported" class="input" data-filter="exported">
+          <option value="">全部</option>
+          <option value="never">未导出</option>
+          <option value="any">已导出</option>
+        </select>
+      </label>
+      <label class="data-field">
+        <span>附件</span>
+        <select v-model="filters.attachment" class="input" data-filter="attachment">
+          <option value="">全部</option>
+          <option value="no_image">无附件</option>
+          <option value="required">应有附件</option>
+        </select>
+      </label>
+      <div class="data-filter-actions">
+        <button class="btn btn-sm btn-primary" type="submit" data-filter-apply>查询</button>
+        <button class="btn btn-sm" type="button" data-filter-reset @click="resetFilters">
+          重置
+        </button>
+      </div>
+    </form>
+
+    <!-- 列显隐（方案 §4.1 能力⑥）：只存内存，刷新复原——不落 localStorage、也不上后端 -->
+    <div v-if="colPanelOpen" class="data-colpanel" data-col-panel>
+      <label v-for="col in columns" :key="col" class="data-colopt">
+        <input type="checkbox" :checked="!colHidden(col)" @change="toggleCol(col)" />
+        <span>{{ col }}</span>
+      </label>
+    </div>
+
+    <div class="data-groupbar">
+      <label class="data-field">
+        <span>分组</span>
+        <select v-model="groupBy" class="input" data-group-by @change="setGroupBy(groupBy)">
+          <option v-for="g in GROUP_OPTIONS" :key="g.key" :value="g.key">{{ g.label }}</option>
+        </select>
+      </label>
+      <span v-if="groupBy" class="data-group-total" data-group-total>
+        共 {{ total }} 条 · {{ groupTotalCount }} 组
+      </span>
     </div>
 
     <div v-if="activeView === 'batches'" class="data-batchbar">
@@ -600,101 +1083,187 @@ watch(query, load);
           <tr>
             <th class="data-check" scope="col"><span class="sr-only">选择</span></th>
             <th
-              v-for="col in columns"
+              v-for="col in visibleColumns"
               :key="col"
               :class="cellClass(col)"
               :data-col="col"
               scope="col"
+              :aria-sort="
+                sortMark(col) === '▲' ? 'ascending' : sortMark(col) === '▼' ? 'descending' : 'none'
+              "
             >
-              {{ col }}<span v-if="requiredCols.has(col)" class="col-req" title="该类必填">*</span>
+              <button
+                v-if="sortable(col)"
+                class="data-sort"
+                type="button"
+                :data-sort="col"
+                :title="`按${col}排序`"
+                @click.stop="cycleSort(col)"
+              >
+                {{ col }}<span class="data-sort-mark" data-sort-mark>{{ sortMark(col) }}</span>
+              </button>
+              <template v-else>{{ col }}</template>
+              <span v-if="requiredCols.has(col)" class="col-req" title="该类必填">*</span>
             </th>
           </tr>
         </thead>
         <tbody>
-          <template v-for="r in rows" :key="r.id">
+          <!--
+            渲染序列 = 组头 + 行（分组态）。组头/组内条数全部取服务端 `groups`；
+            折叠只改 `displayRows`（显示层），`rows` 与导出集合不受影响。
+          -->
+          <template
+            v-for="item in displayRows"
+            :key="item.type === 'row' ? item.row.id : `${item.type}-${item.key}`"
+          >
+            <tr v-if="item.type === 'head'" class="data-group" :data-group="item.key">
+              <td :colspan="visibleColumns.length + 1">
+                <button
+                  class="data-group-btn"
+                  type="button"
+                  :aria-expanded="!item.collapsed"
+                  @click.stop="toggleGroup(item.key)"
+                >
+                  <span class="data-group-caret">{{ item.collapsed ? "▸" : "▾" }}</span>
+                  <span class="data-group-label">{{ item.label }}</span>
+                  <span class="data-group-count" data-group-count>{{ item.count }} 条</span>
+                </button>
+              </td>
+            </tr>
             <tr
-              class="data-row"
-              :class="{ 'is-open': expanded === r.id }"
-              tabindex="0"
-              :aria-expanded="expanded === r.id"
-              @click="toggle(r.id)"
-              @keydown.enter="toggle(r.id)"
+              v-else-if="item.type === 'folded'"
+              class="data-group is-folded"
+              :data-group-folded="item.key"
             >
-              <td class="data-check" @click.stop>
-                <input type="checkbox" :aria-label="`选择 ${r.voucherNo}`" />
-              </td>
-              <td v-for="col in columns" :key="col" :class="cellClass(col)" :data-col="col">
-                <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
-                <template v-if="columnType(col) === 'image'">
-                  <img
-                    v-if="thumbUrl(r.id)"
-                    :src="thumbUrl(r.id)"
-                    class="data-thumb-img"
-                    alt=""
-                    loading="lazy"
-                  />
-                  <span
-                    v-else-if="metaOf(r.id).attachmentRequired"
-                    class="data-thumb data-thumb--missing"
-                    >缺</span
-                  >
-                  <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
-                </template>
-                <!-- 布尔（入账）：按钮，行内点击不展开 -->
-                <template v-else-if="columnType(col) === 'bool'">
-                  <button
-                    class="data-booked is-action"
-                    type="button"
-                    :class="{ 'is-on': metaOf(r.id).booked }"
-                    :disabled="bookedBusy.has(r.id)"
-                    :aria-label="
-                      metaOf(r.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'
-                    "
-                    :title="metaOf(r.id).booked ? '点击取消已入账' : '点击标记已入账'"
-                    @click.stop="toggleBooked(r)"
-                    @keydown.enter.stop
-                    @keydown.space.stop
-                  >
-                    {{ metaOf(r.id).booked ? "已入" : "未入" }}
-                  </button>
-                </template>
-                <!-- 枚举（状态/方向/票据类型）：徽标 -->
-                <template v-else-if="columnType(col) === 'enum'">
-                  <span v-if="col === '状态'" class="data-status" :data-status="r.status">{{
-                    cellEnum(r, col)
-                  }}</span>
-                  <span v-else class="tag tag-muted" :data-kind-value="cellEnum(r, col)">{{
-                    cellEnum(r, col)
-                  }}</span>
-                </template>
-                <!-- 金额：右对齐千分位 -->
-                <template v-else-if="columnType(col) === 'money'">
-                  {{ amountText(cellMoney(r, col)) }}
-                </template>
-                <!-- 日期：本地化 -->
-                <template v-else-if="columnType(col) === 'date'">
-                  {{ formatDate(r.voucherDate) }}
-                </template>
-                <!-- 文本（未知列名也落这里，不崩） -->
-                <template v-else>{{ cellText(r, col) }}</template>
+              <td :colspan="visibleColumns.length + 1">
+                <button class="data-group-btn" type="button" @click.stop="toggleGroup(item.key)">
+                  <span class="data-group-caret">▸</span>
+                  <span class="data-group-label">{{ item.label }}</span>
+                  <span class="data-group-count">已折叠，点击展开</span>
+                </button>
               </td>
             </tr>
-            <tr v-if="expanded === r.id" class="data-expand">
-              <td :colspan="columns.length + 1">
-                <div v-if="details[r.id]" class="data-expand-inner">
-                  <VoucherEditor
-                    :voucher="details[r.id].voucher"
-                    :detail="details[r.id]"
-                    @saved="onSaved"
-                    @detail="onDetail"
+            <template v-else>
+              <tr
+                class="data-row"
+                :class="{ 'is-open': expanded === item.row.id }"
+                tabindex="0"
+                :aria-expanded="expanded === item.row.id"
+                @click="toggle(item.row.id)"
+                @keydown.enter="toggle(item.row.id)"
+              >
+                <td class="data-check" @click.stop>
+                  <input type="checkbox" :aria-label="`选择 ${item.row.voucherNo}`" />
+                </td>
+                <td
+                  v-for="col in visibleColumns"
+                  :key="col"
+                  :class="cellClass(col)"
+                  :data-col="col"
+                  :data-editable="isEditable(col) ? '1' : null"
+                  @dblclick.stop="beginEdit(item.row, col)"
+                >
+                  <!-- 单元格内编辑：双击进入，回车/失焦即存，Esc 放弃 -->
+                  <input
+                    v-if="editing(item.row.id, col)"
+                    :ref="setEditEl"
+                    v-model="editText"
+                    class="input data-edit"
+                    :type="col === '日期' ? 'date' : 'text'"
+                    :inputmode="col === '金额' ? 'decimal' : undefined"
+                    :aria-label="`编辑${col}`"
+                    :disabled="editBusy"
+                    @click.stop
+                    @keydown.enter.stop.prevent="commitEdit(item.row)"
+                    @keydown.esc.stop.prevent="cancelEdit()"
+                    @blur="commitEdit(item.row)"
                   />
-                </div>
-                <p v-else class="wb-empty">{{ detailBusy ? "正在读取…" : "展开失败，请重试。" }}</p>
-              </td>
-            </tr>
+                  <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
+                  <template v-else-if="columnType(col) === 'image'">
+                    <img
+                      v-if="thumbUrl(item.row.id)"
+                      :src="thumbUrl(item.row.id)"
+                      class="data-thumb-img"
+                      alt=""
+                      loading="lazy"
+                    />
+                    <span
+                      v-else-if="metaOf(item.row.id).attachmentRequired"
+                      class="data-thumb data-thumb--missing"
+                      >缺</span
+                    >
+                    <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
+                  </template>
+                  <!-- 布尔（入账）：按钮，行内点击不展开 -->
+                  <template v-else-if="columnType(col) === 'bool'">
+                    <button
+                      class="data-booked is-action"
+                      type="button"
+                      :class="{ 'is-on': metaOf(item.row.id).booked }"
+                      :disabled="bookedBusy.has(item.row.id)"
+                      :aria-label="
+                        metaOf(item.row.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'
+                      "
+                      :title="metaOf(item.row.id).booked ? '点击取消已入账' : '点击标记已入账'"
+                      @click.stop="toggleBooked(item.row)"
+                      @keydown.enter.stop
+                      @keydown.space.stop
+                    >
+                      {{ metaOf(item.row.id).booked ? "已入" : "未入" }}
+                    </button>
+                  </template>
+                  <!-- 枚举（状态/方向/票据类型）：徽标 -->
+                  <template v-else-if="columnType(col) === 'enum'">
+                    <span
+                      v-if="col === '状态'"
+                      class="data-status"
+                      :data-status="item.row.status"
+                      >{{ cellEnum(item.row, col) }}</span
+                    >
+                    <span v-else class="tag tag-muted" :data-kind-value="cellEnum(item.row, col)">{{
+                      cellEnum(item.row, col)
+                    }}</span>
+                  </template>
+                  <!-- 金额：右对齐千分位 -->
+                  <template v-else-if="columnType(col) === 'money'">
+                    {{ amountText(cellMoney(item.row, col)) }}
+                  </template>
+                  <!-- 日期：本地化（编辑走原生 date 控件，只回写 ISO） -->
+                  <template v-else-if="columnType(col) === 'date'">
+                    {{ formatDate(item.row.voucherDate) }}
+                  </template>
+                  <!-- 文本（未知列名也落这里，不崩） -->
+                  <template v-else>
+                    {{ cellText(item.row, col)
+                    }}<span
+                      v-if="col === '编号' && missingCount(item.row.id)"
+                      class="data-missing"
+                      data-missing-badge
+                      :title="missingTitle(item.row.id)"
+                      >缺{{ missingCount(item.row.id) }}</span
+                    >
+                  </template>
+                </td>
+              </tr>
+              <tr v-if="expanded === item.row.id" class="data-expand">
+                <td :colspan="visibleColumns.length + 1">
+                  <div v-if="details[item.row.id]" class="data-expand-inner">
+                    <VoucherEditor
+                      :voucher="details[item.row.id].voucher"
+                      :detail="details[item.row.id]"
+                      @saved="onSaved"
+                      @detail="onDetail"
+                    />
+                  </div>
+                  <p v-else class="wb-empty">
+                    {{ detailBusy ? "正在读取…" : "展开失败，请重试。" }}
+                  </p>
+                </td>
+              </tr>
+            </template>
           </template>
           <tr v-if="!rows.length && !loading">
-            <td :colspan="columns.length + 1">
+            <td :colspan="visibleColumns.length + 1">
               <p class="wb-empty">
                 {{
                   error || (activeView === "legacy" ? "没有历史未补凭证。" : "当前视图没有条目。")
@@ -942,6 +1511,123 @@ watch(query, load);
 
 .data-pager-page {
   color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+/* ---- 批三：筛选面板 / 列显隐 / 分组 / 单元格编辑 ---- */
+.data-badge {
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--bg-card);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+
+.data-filters,
+.data-colpanel,
+.data-groupbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  background: var(--bg-card);
+  border: 1px solid var(--card-hairline);
+  border-radius: var(--radius-control);
+}
+
+.data-filter-actions {
+  display: flex;
+  gap: var(--s-1);
+}
+
+.data-colpanel {
+  align-items: center;
+}
+
+.data-colopt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+}
+
+.data-group-total {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+/* 组头：整行一条可点开的横带（折叠只影响显示，不影响数据） */
+.data-group td {
+  padding: var(--s-1) var(--s-2);
+  background: var(--surface-3);
+  border-top: 1px solid var(--stroke);
+}
+
+.data-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.data-group-caret {
+  color: var(--text-3);
+}
+
+.data-group-label {
+  font-weight: 600;
+}
+
+.data-group-count {
+  color: var(--text-3);
+}
+
+.data-group.is-folded td {
+  background: transparent;
+}
+
+/* 列头排序：点一下升序 → 降序 → 取消（参数下发后端，前端不排序） */
+.data-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.data-sort-mark {
+  color: var(--accent-strong);
+  font-size: var(--fs-caption);
+}
+
+/* 单元格编辑：双击进入，输入框铺满单元格 */
+.data-edit {
+  width: 100%;
+  min-width: 80px;
+  padding: 0 var(--s-1);
+  font: inherit;
+}
+
+.data-missing {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
   font-size: var(--fs-caption);
 }
 </style>

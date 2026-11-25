@@ -7,8 +7,8 @@
  *   未分类用 `[""]`、全部不带该字段；
  * - 表头来自 `doc_kind_list.displayColumns`（不是前端写死的列），未知/空 doc_kind 不崩；
  * - 分页条显示服务端 `total`（前端不自算条数）；
- * - doc_kind 专有列（电表/月度）的取值走 `get_biz_fields` 按页预取，按契约 mock。
- * 不能证什么：真实后端对 `doc_kinds` 的 SQL 语义（t31 落地后需补真实联调）。
+ * - doc_kind 专有列（电表/月度）的取值走 `biz_fields_batch`（一页一次），按契约 mock。
+ * 不能证什么：真实后端对 `doc_kinds` / `biz_fields_batch` 的 SQL 语义（另见批三契约测试）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -24,7 +24,7 @@ vi.mock("../../api/client", () => ({
     listImportBatches: vi.fn(),
     setLedgerBooked: vi.fn(),
     docKindList: vi.fn(),
-    getBizFields: vi.fn(),
+    bizFieldsBatch: vi.fn(),
   },
 }));
 
@@ -159,13 +159,16 @@ beforeEach(() => {
   mockApi.getVoucher.mockResolvedValue(null as never);
   mockApi.listImportBatches.mockResolvedValue([]);
   mockApi.docKindList.mockResolvedValue(DOC_KINDS as never);
-  mockApi.getBizFields.mockResolvedValue({
-    voucherId: 1,
-    docKind: "utility",
-    missing: [],
-    archiveName: "20260805-表-01-抄202608-1234",
-    archiveError: "",
-    fields: { meterNo: "表-01", meterMonth: "2026-08" },
+  // 批三：一页一次批量命令（key 是 voucher id 的字符串形式）
+  mockApi.bizFieldsBatch.mockResolvedValue({
+    "1": {
+      voucherId: 1,
+      docKind: "utility",
+      missing: [],
+      archiveName: "20260805-表-01-抄202608-1234",
+      archiveError: "",
+      fields: { meterNo: "表-01", meterMonth: "2026-08" },
+    },
   } as never);
   mockApi.listVouchers.mockResolvedValue(listResult() as never);
 });
@@ -259,13 +262,15 @@ describe("doc_kind 筛选走服务端", () => {
     expect(requiredHeaders(wrapper)).toEqual(["日期", "电表", "月度", "金额"]);
   });
 
-  it("doc_kind 专有列按页预取 get_biz_fields 并渲染（电表/月度）", async () => {
+  it("doc_kind 专有列一页一次 biz_fields_batch 并渲染（电表/月度）", async () => {
     const wrapper = await mountPage();
     const chips = wrapper.findAll("[data-kind-chips] .chip");
     await chips.find((c) => c.text() === "电费")!.trigger("click");
     await flushPromises();
 
-    expect(mockApi.getBizFields).toHaveBeenCalledWith(1);
+    // 批三契约：整页只发一条批量请求，不再逐行 get_biz_fields
+    expect(mockApi.bizFieldsBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.bizFieldsBatch).toHaveBeenCalledWith([1]);
     const rowText = wrapper.find(".data-row").text();
     expect(rowText).toContain("表-01");
     expect(rowText).toContain("2026-08");

@@ -624,17 +624,6 @@ const HIT_TREND = {
   maxTotal: Math.max(...HIT_POINTS.map((p) => p.total)),
 };
 
-const LOCAL_OCR = {
-  installed: true,
-  modelsDir: `${DATA_DIR}/ocr-models`,
-  files: [
-    { name: "ch_PP-OCRv4_det_infer.onnx", size: 4823449 },
-    { name: "ch_PP-OCRv4_rec_infer.onnx", size: 10538226 },
-    { name: "ppocr_keys_v1.txt", size: 26812 },
-  ],
-  totalSize: 15388487,
-};
-
 const SECRETS = [
   { alias: "deepseek_api_key", label: "DeepSeek API Key", exists: true },
   { alias: "webdav_password", label: "WebDAV 密码", exists: false },
@@ -724,7 +713,6 @@ export const MOCK = {
   tags: TAGS,
   recentEnhanced: RECENT_ENHANCED,
   hitTrend: HIT_TREND,
-  localOcr: LOCAL_OCR,
   secrets: SECRETS,
   enhanceV2: ENHANCE_V2,
   periodLocks: PERIOD_LOCKS,
@@ -923,7 +911,6 @@ export function installTauriMock(mock) {
     enhance_status_v2: () => mock.enhanceV2,
     recent_enhanced: () => mock.recentEnhanced,
     enhance_hit_trend: () => mock.hitTrend,
-    local_ocr_status: () => mock.localOcr,
     list_secrets: () => mock.secrets,
     list_export_batches: () => [],
     frequent_descriptions: () => [],

@@ -294,6 +294,12 @@ export interface VoucherQuery {
   attachmentRequired?: boolean | null;
   /** v0.18：排序 date_desc（默认）| date_asc | updated_desc | amount_desc | amount_asc */
   sort?: string | null;
+  /**
+   * 批三（方案 §4.4 C1-14 B 案）：分组**下推到 SQL**，前端只渲染。
+   * 白名单由服务端定：`doc_kind` | `category` | `counterparty` | `status` | `date_month`；
+   * 不传 = 不分组。分组时服务端先汇总各组再按组分页，故同组可跨页连续。
+   */
+  groupBy?: string | null;
   /** 关键词同时匹配附件 OCR 文本（搜索页进入编辑页后翻张与搜索结果同口径） */
   includeOcr?: boolean;
   page: number;
@@ -307,6 +313,20 @@ export interface VoucherListResult {
   thumbs: Record<number, VoucherThumb>;
   /** v0.27：行级元数据（key = voucher.id） */
   meta: Record<number, VoucherRowMeta>;
+  /**
+   * 批三分组（t40 契约）：不分组时为 0 / 空数组 / 空表。
+   * `groupTotal` 是**组数**（不是条数），`groups` 是各组的**跨页总条数**，
+   * `groupKeys` 是当前页每行的组键——组头与组内条数一律取服务端值，前端不自算。
+   */
+  groupTotal?: number;
+  groups?: VoucherGroupCount[];
+  groupKeys?: Record<string, string>;
+}
+
+/** 一个分组的键与跨页总条数（`groupKeys` 为空串表示「未分类 / 空值」组） */
+export interface VoucherGroupCount {
+  key: string;
+  count: number;
 }
 
 /** v0.9 编辑动线：同筛选/同排序下的相邻凭证与位置（导航条 + 保存并下一张） */
@@ -529,6 +549,9 @@ export interface RenamedFile {
   oldName: string;
   newName: string;
 }
+
+/** `biz_fields_batch` 的返回：voucher id（字符串形式）→ 该行的台账字段与必填缺口 */
+export type BizDetailMap = Record<string, BizDetail>;
 
 export interface ArchiveApplied {
   voucherId: number;
@@ -1347,6 +1370,11 @@ export const api = {
 
   // ---- v0.26 Center：台账字段与会计投影 ----
   getBizFields: (voucherId: number) => invoke<BizDetail>("get_biz_fields", { voucherId }),
+  /**
+   * 批三：一页一次批量取台账字段（t40 `biz_fields_batch`，上限 500）。
+   * 返回 map 的 key 是 voucher id 的**字符串**形式（Rust `HashMap<i64, _>` 序列化如此）。
+   */
+  bizFieldsBatch: (ids: number[]) => invoke<BizDetailMap>("biz_fields_batch", { ids }),
   saveBizFields: (voucherId: number, fields: BizFields) =>
     invoke<BizDetail>("save_biz_fields", { voucherId, fields }),
   applyArchiveName: (voucherId: number) =>
