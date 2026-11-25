@@ -24,6 +24,14 @@
     <string>1</string>
     <key>CENTER_SECRETS_FILE</key>
     <string>__DATA_DIR__/config/secrets.json</string>
+    <key>CENTER_P2_ENABLE</key>
+    <string>__P2_ENABLE__</string>
+    <key>CENTER_P2_GRANT</key>
+    <string>__DATA_DIR__/config/p2_grant.json</string>
+    <key>CENTER_P2_TOKEN_FILE</key>
+    <string>__DATA_DIR__/config/p2_token</string>
+    <key>CENTER_P2_STATE_DB</key>
+    <string>__DATA_DIR__/config/p2_scan_state.db</string>
   </dict>
 
   <key>WorkingDirectory</key>

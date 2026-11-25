@@ -71,6 +71,7 @@ say "写入 $PLIST"
 sed -e "s#__BIN__#$BIN_DIR/center-server#g" \
     -e "s#__DATA_DIR__#$DATA_DIR#g" \
     -e "s#__WEB_DIR__#$WEB_DIR#g" \
+    -e "s#__P2_ENABLE__#${CENTER_P2_ENABLE:-0}#g" \
     -e "s#__LOG_DIR__#$LOG_DIR#g" \
     "$REPO/deploy/com.center.server.plist.in" > "$PLIST"
 

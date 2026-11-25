@@ -163,10 +163,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tokio::spawn(jobs::backup_loop(state.ctx.clone(), events.clone()));
     tokio::spawn(jobs::master_patrol_loop(state.ctx.clone(), events.clone()));
-    tokio::spawn(jobs::scan_loop(
-        state.ctx.clone(),
-        voucher_core::services::wps_p2::P2Gate::Closed,
-    ));
+    match voucher_api::wps_p2_web::load_gate() {
+        voucher_api::wps_p2_web::GateLoad::Open(grant) => {
+            log::info!(
+                "P2Gate 已按签署授权 Open：signed_by={} signed_at={} tables={:?} daily={:02}:{:02}",
+                grant.signed_by,
+                grant.signed_at.to_rfc3339(),
+                grant.grant.sheets.keys().collect::<Vec<_>>(),
+                grant.daily_hour,
+                grant.daily_minute
+            );
+        }
+        voucher_api::wps_p2_web::GateLoad::Closed(reason) => {
+            log::warn!("P2Gate 保持 Closed：{reason}");
+        }
+    }
+    tokio::spawn(jobs::scan_loop(state.ctx.clone()));
 
     let mut server = tokio::spawn(http::serve(state.clone(), addr));
     tokio::select! {

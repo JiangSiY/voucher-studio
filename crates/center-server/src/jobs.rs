@@ -10,10 +10,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde_json::json;
 use tokio::sync::broadcast;
 use voucher_core::services::backup::{self, BackupInfo};
-use voucher_core::services::wps_p2::P2Gate;
+use voucher_core::services::wps_p2::LongTermGrant;
 use voucher_core::services::{logbook, master_data, scheduler};
 use voucher_core::{CoreContext, Result as CoreResult};
 
@@ -21,8 +22,11 @@ use crate::events::{self, ServerEvent};
 
 /// 备份检查周期：5 分钟（方案 §7.2 链路 1）。
 pub const BACKUP_CHECK_SECS: u64 = 300;
-/// WPS 扫描周期：每日 1 轮（方案 §9 批一⑨）。
-pub const SCAN_INTERVAL_HOURS: u64 = 24;
+/// WPS 扫描时刻：授权书「每日 1 轮 22:00」。
+pub const SCAN_DAILY_HOUR: u32 = 22;
+pub const SCAN_DAILY_MINUTE: u32 = 0;
+/// 授权窗口 15 分钟；错过窗口就等次日，不在错误时段发请求。
+pub const SCAN_WINDOW_MINUTES: i64 = 15;
 /// 主数据巡检周期：7 天（方案 §3.5「每周巡检报警」）。
 pub const MASTER_PATROL_INTERVAL_HOURS: u64 = 7 * 24;
 /// 每轮扫描查询上限（方案「每轮查询上限」；`CENTER_P2_ENABLE` 未开时只记 0 次）。
@@ -39,15 +43,244 @@ pub enum BackupTick {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-// `Done`/`BudgetExceeded` 是 gate Open 后的状态机；当前 Web 侧未接线，保留给后续启用。
-#[allow(dead_code)]
 pub enum ScanTick {
-    /// P2Gate Closed（或未接线）：只记一行日志，零请求
+    /// P2Gate Closed / 传输未接线：只记一行日志，零请求
     Skipped(String),
     /// 预算用尽，停止本轮
     BudgetExceeded { queries: u32 },
-    /// 正常跑完（未来 gate Open 后使用）
-    Done { queries: u32 },
+    /// 正常跑完
+    Done {
+        queries: u32,
+        records: u64,
+        budget_exhausted: bool,
+    },
+    /// 失败/429：当日不再重试
+    Failed(String),
+}
+
+/// 一轮扫描的原始统计（真实执行器或测试注入返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanRound {
+    pub queries: u32,
+    pub records: u64,
+    pub budget_exhausted: bool,
+}
+
+/// 当日 22:00 是否已到，且今天还没有跑过。
+pub fn scan_due_at(now: DateTime<Local>, last: Option<NaiveDate>) -> bool {
+    let today = now.date_naive();
+    if last == Some(today) {
+        return false;
+    }
+    Local
+        .with_ymd_and_hms(
+            today.year(),
+            today.month(),
+            today.day(),
+            SCAN_DAILY_HOUR,
+            SCAN_DAILY_MINUTE,
+            0,
+        )
+        .single()
+        .map(|target| {
+            now >= target && now < target + chrono::Duration::minutes(SCAN_WINDOW_MINUTES)
+        })
+        .unwrap_or(false)
+}
+
+/// 距离下一次 22:00 的时长；已过 22:00 则指向明天 22:00。
+pub fn next_scan_delay(now: DateTime<Local>) -> Duration {
+    let today = now.date_naive();
+    let target = Local
+        .with_ymd_and_hms(
+            today.year(),
+            today.month(),
+            today.day(),
+            SCAN_DAILY_HOUR,
+            SCAN_DAILY_MINUTE,
+            0,
+        )
+        .single()
+        .unwrap_or(now);
+    let next = if now < target {
+        target
+    } else {
+        target + chrono::Duration::days(1)
+    };
+    (next - now).to_std().unwrap_or(Duration::from_secs(60))
+}
+
+fn scan_log(ctx: &CoreContext, level: &str, message: &str) {
+    match level {
+        "error" => log::error!("{message}"),
+        "warn" => log::warn!("{message}"),
+        _ => log::info!("{message}"),
+    }
+    record(ctx, "wps_scan", level, message);
+}
+
+/// 执行一轮扫描；`run=None` 表示传输未接线（gate 可以 Open，但零发网）。
+pub fn scan_tick_with<F>(
+    ctx: &CoreContext,
+    load: &voucher_api::wps_p2_web::GateLoad,
+    budget: &mut QueryBudget,
+    run: Option<F>,
+) -> ScanTick
+where
+    F: FnOnce(&LongTermGrant, u32) -> Result<ScanRound, String>,
+{
+    let reason = match load {
+        voucher_api::wps_p2_web::GateLoad::Open(grant) => format!("gate=Open（{}）", grant.source),
+        voucher_api::wps_p2_web::GateLoad::Closed(reason) => reason.clone(),
+    };
+    if matches!(load, voucher_api::wps_p2_web::GateLoad::Closed(_)) {
+        let msg = format!(
+            "WPS 扫描跳过：P2Gate=Closed（{reason}），本轮查询数 0/{}，记录数 0，预算未达上限",
+            budget.limit
+        );
+        scan_log(ctx, "info", &msg);
+        return ScanTick::Skipped(reason);
+    }
+    let Some(run) = run else {
+        let msg = format!(
+            "WPS 扫描跳过：gate=Open 但 Web 传输未接线（需 CENTER_P2_TOKEN_FILE / CENTER_P2_STATE_DB），本轮查询数 0/{}，记录数 0，预算未达上限",
+            budget.limit
+        );
+        scan_log(ctx, "warn", &msg);
+        return ScanTick::Skipped("传输未接线".into());
+    };
+    let grant = match load {
+        voucher_api::wps_p2_web::GateLoad::Open(grant) => grant,
+        voucher_api::wps_p2_web::GateLoad::Closed(_) => unreachable!(),
+    };
+    match run(grant, budget.limit) {
+        Ok(round) => {
+            budget.used = budget.used.saturating_add(round.queries);
+            let exhausted = round.budget_exhausted || budget.exhausted();
+            let msg = format!(
+                "WPS 扫描{}：本轮查询数 {}/{}，记录数 {}，预算上限={}",
+                if exhausted {
+                    "到达预算上限"
+                } else {
+                    "完成"
+                },
+                budget.used,
+                budget.limit,
+                round.records,
+                exhausted
+            );
+            scan_log(ctx, if exhausted { "warn" } else { "info" }, &msg);
+            if exhausted {
+                ScanTick::BudgetExceeded {
+                    queries: budget.used,
+                }
+            } else {
+                ScanTick::Done {
+                    queries: budget.used,
+                    records: round.records,
+                    budget_exhausted: false,
+                }
+            }
+        }
+        Err(reason) => {
+            let msg = format!(
+                "WPS 扫描失败（当日停止）：{reason}；本轮查询数 {}/{}，记录数 0",
+                budget.used, budget.limit
+            );
+            scan_log(ctx, "error", &msg);
+            ScanTick::Failed(reason)
+        }
+    }
+}
+
+/// 生产执行器：gate + token + 隔离状态库齐全时真正跑一轮；否则零发网。
+pub fn scan_tick(
+    ctx: &CoreContext,
+    load: &voucher_api::wps_p2_web::GateLoad,
+    budget: &mut QueryBudget,
+) -> ScanTick {
+    if !voucher_api::wps_p2_web::enabled() {
+        let msg = format!(
+            "WPS 扫描跳过：CENTER_P2_ENABLE=0 显式关闭，本轮查询数 0/{}，记录数 0，预算未达上限",
+            budget.limit
+        );
+        scan_log(ctx, "info", &msg);
+        return ScanTick::Skipped("CENTER_P2_ENABLE=0".into());
+    }
+    let run = voucher_api::wps_p2_web::scan_paths().and_then(|(token, state)| {
+        if !token.is_file() {
+            return None;
+        }
+        Some(move |grant: &LongTermGrant, limit: u32| {
+            voucher_core::services::wps_p2::run_long_term_round(grant, &token, &state, limit)
+                .map(|report| ScanRound {
+                    queries: report.queries,
+                    records: report.records,
+                    budget_exhausted: report.budget_exhausted,
+                })
+                .map_err(|e| format!("{}：{e}", e.code()))
+        })
+    });
+    scan_tick_with(ctx, load, budget, run)
+}
+
+/// 从 logbook 读取最近一次扫描的本地日期；进程重启后不会在同一天再跑一轮。
+fn last_scan_date(ctx: &CoreContext) -> Option<NaiveDate> {
+    let rows = voucher_core::services::logbook::tail(&ctx.paths, 100).ok()?;
+    rows.iter().rev().find_map(|row| {
+        if row["kind"] != "wps_scan" {
+            return None;
+        }
+        let at = row["at"].as_str()?;
+        NaiveDate::parse_from_str(at.get(..10)?, "%Y-%m-%d").ok()
+    })
+}
+
+/// 每日 22:00 一轮；失败/429 也标记当天已跑，绝不当日重试。
+pub async fn scan_loop(ctx: Arc<CoreContext>) {
+    let mut last = last_scan_date(&ctx);
+    loop {
+        let now = Local::now();
+        if !scan_due_at(now, last) {
+            let delay = next_scan_delay(now);
+            log::info!(
+                "WPS 扫描调度：下一次 {}:{:02}（{} 秒后）",
+                SCAN_DAILY_HOUR,
+                SCAN_DAILY_MINUTE,
+                delay.as_secs()
+            );
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        let ctx2 = ctx.clone();
+        let load = voucher_api::wps_p2_web::load_gate();
+        let today = now.date_naive();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
+            let tick = scan_tick(&ctx2, &load, &mut budget);
+            (tick, budget.used)
+        })
+        .await;
+        last = Some(today);
+        match result {
+            Ok((
+                ScanTick::Done {
+                    queries, records, ..
+                },
+                _,
+            )) => {
+                log::info!("WPS 扫描本轮完成：{queries} 次查询，{records} 条记录")
+            }
+            Ok((ScanTick::BudgetExceeded { queries }, _)) => {
+                log::warn!("WPS 扫描到达预算上限，已停止：{queries} 次查询")
+            }
+            Ok((ScanTick::Failed(reason), _)) => {
+                log::warn!("WPS 扫描失败，当日不再重试：{reason}")
+            }
+            Ok((ScanTick::Skipped(reason), _)) => log::info!("WPS 扫描本轮跳过：{reason}"),
+            Err(e) => log::error!("WPS 扫描任务异常退出（明日继续）：{e}"),
+        }
+    }
 }
 
 /// 每轮查询预算。`take()` 是唯一的扣减入口，测试直接验证「到上限即停」。
@@ -248,62 +481,6 @@ pub async fn master_patrol_loop(ctx: Arc<CoreContext>, tx: broadcast::Sender<Ser
     }
 }
 
-/// 执行一轮 WPS 只读扫描。
-///
-/// **P2Gate 未获 C4-1 书面确认前必须保持 Closed**：此函数在 Closed 时只写一行
-/// `WPS 扫描跳过…本轮查询数 0/N` 日志与 logbook，然后立刻返回，绝不构造传输层、
-/// 绝不读凭据、绝不发网。
-pub fn scan_tick(ctx: &CoreContext, gate: &P2Gate, budget: &mut QueryBudget) -> ScanTick {
-    if gate.grant().is_err() {
-        let msg = format!(
-            "WPS 扫描跳过：P2Gate=Closed（C4-1 未书面确认），本轮查询数 0/{}",
-            budget.limit
-        );
-        log::info!("{msg}");
-        record(ctx, "wps_scan", "info", &msg);
-        return ScanTick::Skipped(msg);
-    }
-
-    // gate Open 才可能走到这里。Web 侧尚未接入签批授权单与隔离状态库，
-    // 因此仍不发明文请求；预算按 0 记，日志把「未接线」说清楚。
-    let msg = format!(
-        "WPS 扫描未接线：gate=Open，但 Web 侧缺少签批授权单/隔离状态库，本轮查询数 0/{}",
-        budget.limit
-    );
-    log::warn!("{msg}");
-    record(ctx, "wps_scan", "warn", &msg);
-    ScanTick::Skipped(msg)
-}
-
-/// 每日一轮。第一轮在启动时立即跑（gate Closed 时就是一行 skipped 日志）。
-pub async fn scan_loop(ctx: Arc<CoreContext>, gate: P2Gate) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(SCAN_INTERVAL_HOURS * 3600));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticker.tick().await;
-        let ctx2 = ctx.clone();
-        let gate2 = gate.clone();
-        let round = tokio::task::spawn_blocking(move || {
-            let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
-            let result = scan_tick(&ctx2, &gate2, &mut budget);
-            (result, budget.used)
-        })
-        .await;
-        match round {
-            Ok((ScanTick::Skipped(reason), used)) => {
-                log::info!("WPS 扫描本轮结束（{used} 次查询）：{reason}")
-            }
-            Ok((ScanTick::Done { queries }, _)) => {
-                log::info!("WPS 扫描本轮完成：{queries} 次查询")
-            }
-            Ok((ScanTick::BudgetExceeded { queries }, _)) => {
-                log::warn!("WPS 扫描超出预算，已停止：{queries} 次查询")
-            }
-            Err(e) => log::error!("WPS 扫描任务异常退出（调度器继续）：{e}"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,7 +585,8 @@ mod tests {
     fn scan_tick_closed_is_zero_queries_and_logged() {
         let (dir, ctx) = temp_ctx("scan-closed");
         let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
-        let tick = scan_tick(&ctx, &P2Gate::Closed, &mut budget);
+        let load = voucher_api::wps_p2_web::GateLoad::Closed("测试：未签署".into());
+        let tick = scan_tick(&ctx, &load, &mut budget);
         assert!(matches!(tick, ScanTick::Skipped(_)));
         assert_eq!(budget.used, 0, "Closed 时不得消耗查询预算");
         let rows = voucher_core::services::logbook::tail(&ctx.paths, 10).expect("logbook");
@@ -420,6 +598,153 @@ mod tests {
         );
         drop(ctx);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn signed_grant_dir(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(tag);
+        let path = dir.join("grant.json");
+        let body = json!({
+            "file_id": voucher_core::services::wps_p2::P2_LONG_TERM_FILE_ID,
+            "sheets": [
+                {"sheet_id": 3, "fields": ["*"]},
+                {"sheet_id": 4, "fields": ["*"]}
+            ],
+            "daily_rounds": 1,
+            "daily_time": "22:00",
+            "signed_by": "用户本人",
+            "signed_at": "2026-11-25T22:27:00Z"
+        });
+        std::fs::write(&path, body.to_string()).expect("write grant");
+        (dir, path)
+    }
+
+    #[test]
+    fn scan_due_is_daily_2200_and_at_most_once() {
+        let day1 = Local
+            .with_ymd_and_hms(2026, 11, 25, 21, 59, 0)
+            .single()
+            .unwrap();
+        assert!(!scan_due_at(day1, None), "21:59 未到点");
+        let at = Local
+            .with_ymd_and_hms(2026, 11, 25, 22, 0, 0)
+            .single()
+            .unwrap();
+        assert!(scan_due_at(at, None), "22:00 到点");
+        assert!(!scan_due_at(at, Some(at.date_naive())), "当天已跑过不再跑");
+        let late = Local
+            .with_ymd_and_hms(2026, 11, 25, 22, 30, 0)
+            .single()
+            .unwrap();
+        assert!(!scan_due_at(late, None), "错过 15 分钟窗口就等次日");
+        let tomorrow = at + chrono::Duration::days(1);
+        assert!(
+            scan_due_at(tomorrow, Some(at.date_naive())),
+            "次日 22:00 再跑"
+        );
+        assert!(
+            next_scan_delay(day1).as_secs() <= 60,
+            "21:59 距 22:00 一分钟"
+        );
+    }
+
+    #[test]
+    fn last_scan_date_survives_process_restart() {
+        let (dir, ctx) = temp_ctx("scan-last-date");
+        assert_eq!(last_scan_date(&ctx), None);
+        record(&ctx, "wps_scan", "info", "WPS 扫描完成：本轮查询数 1/3");
+        assert_eq!(last_scan_date(&ctx), Some(Local::now().date_naive()));
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_tick_open_but_not_wired_is_zero_queries_and_logged() {
+        let (dir, path) = signed_grant_dir("scan-open-nowire");
+        let (ctx_dir, ctx) = temp_ctx("scan-open-nowire-ctx");
+        let load = voucher_api::wps_p2_web::load_gate_from(&path);
+        assert!(load.is_open());
+        let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
+        let tick = scan_tick_with::<fn(&LongTermGrant, u32) -> Result<ScanRound, String>>(
+            &ctx,
+            &load,
+            &mut budget,
+            None,
+        );
+        assert!(matches!(tick, ScanTick::Skipped(_)));
+        assert_eq!(budget.used, 0);
+        let rows = voucher_core::services::logbook::tail(&ctx.paths, 10).expect("logbook");
+        assert!(rows.iter().any(|r| {
+            r["kind"] == "wps_scan"
+                && r["message"].as_str().unwrap_or("").contains("0/3")
+                && r["message"].as_str().unwrap_or("").contains("记录数 0")
+        }));
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&ctx_dir);
+    }
+
+    fn budget_exhausted_round(_grant: &LongTermGrant, limit: u32) -> Result<ScanRound, String> {
+        Ok(ScanRound {
+            queries: limit,
+            records: 7,
+            budget_exhausted: true,
+        })
+    }
+
+    fn rate_limited_round(_grant: &LongTermGrant, _limit: u32) -> Result<ScanRound, String> {
+        Err("429001：限流".to_string())
+    }
+
+    #[test]
+    fn scan_tick_budget_exceeded_stops_and_logs_counts() {
+        let (dir, path) = signed_grant_dir("scan-budget");
+        let (ctx_dir, ctx) = temp_ctx("scan-budget-ctx");
+        let load = voucher_api::wps_p2_web::load_gate_from(&path);
+        let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
+        let tick = scan_tick_with(
+            &ctx,
+            &load,
+            &mut budget,
+            Some(budget_exhausted_round as fn(&LongTermGrant, u32) -> Result<ScanRound, String>),
+        );
+        assert_eq!(tick, ScanTick::BudgetExceeded { queries: 3 });
+        assert_eq!(budget.used, 3);
+        let rows = voucher_core::services::logbook::tail(&ctx.paths, 10).expect("logbook");
+        let msg = rows
+            .iter()
+            .filter(|r| r["kind"] == "wps_scan")
+            .filter_map(|r| r["message"].as_str())
+            .find(|m| m.contains("3/3"))
+            .unwrap_or_else(|| panic!("logbook 缺预算记录：{rows:?}"));
+        assert!(msg.contains("记录数 7"), "{msg}");
+        assert!(msg.contains("预算上限=true"), "{msg}");
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&ctx_dir);
+    }
+
+    #[test]
+    fn scan_tick_failure_marks_day_stopped() {
+        let (dir, path) = signed_grant_dir("scan-fail");
+        let (ctx_dir, ctx) = temp_ctx("scan-fail-ctx");
+        let load = voucher_api::wps_p2_web::load_gate_from(&path);
+        let mut budget = QueryBudget::new(SCAN_MAX_QUERIES_PER_ROUND);
+        let tick = scan_tick_with(
+            &ctx,
+            &load,
+            &mut budget,
+            Some(rate_limited_round as fn(&LongTermGrant, u32) -> Result<ScanRound, String>),
+        );
+        assert!(matches!(tick, ScanTick::Failed(ref m) if m.contains("429001")));
+        let rows = voucher_core::services::logbook::tail(&ctx.paths, 10).expect("logbook");
+        assert!(rows.iter().any(|r| {
+            r["kind"] == "wps_scan"
+                && r["level"] == "error"
+                && r["message"].as_str().unwrap_or("").contains("当日停止")
+        }));
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&ctx_dir);
     }
 
     #[test]

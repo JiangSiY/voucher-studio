@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -298,6 +298,9 @@ pub struct P2Grant {
     pub max_total_requests: u32,
     /// 是否允许发送会话终止（`DELETE`）。依据不足时由签批人关闭。
     pub terminate_allowed: bool,
+    /// 长期只读授权（C4-1）：窗口按日计算、可覆盖多表，且不要求逐次核对账号主体。
+    /// 默认 false，保持 A2 单次授权的全部预检。
+    pub long_term: bool,
 }
 
 impl P2Grant {
@@ -329,6 +332,31 @@ impl P2Grant {
         if now < self.window_start || now >= self.window_end {
             return Err(P2Error::Window("当前时间不在签批执行窗口内，已拒绝".into()));
         }
+        if self.long_term {
+            // 长期只读由用户本人签署，凭据就是当前 WPS 账号；不再逐次要求
+            // 授权单里重复写账号主体。仍然只允许只读动作，且窗口/预算照旧。
+            if self.max_total_requests == 0 || self.max_total_requests > P2_MAX_TOTAL_REQUESTS {
+                return Err(P2Error::ExecLimit(
+                    "长期授权的整场请求上限必须在 1..=8 之间".into(),
+                ));
+            }
+            if !self.sheets.contains_key(&sheet_id) {
+                return Err(P2Error::Scope(format!("表 {sheet_id} 不在签批范围内")));
+            }
+            if self.window_end <= self.window_start {
+                return Err(P2Error::Window("执行窗口起止顺序不合法，已拒绝".into()));
+            }
+            let window = (self.window_end - self.window_start)
+                .to_std()
+                .map_err(|_| P2Error::Window("执行窗口长度不可用，已拒绝".into()))?;
+            if window > P2_MAX_WINDOW {
+                return Err(P2Error::Window(format!(
+                    "执行窗口 {:?} 超过 {:?} 上限，已拒绝",
+                    window, P2_MAX_WINDOW
+                )));
+            }
+            return Ok(());
+        }
         let approved_subject = self
             .approved_subject
             .as_deref()
@@ -353,7 +381,7 @@ impl P2Grant {
         if self.sheets.is_empty() {
             return Err(P2Error::NotApproved);
         }
-        if self.sheets.len() > 1 {
+        if !self.long_term && self.sheets.len() > 1 {
             return Err(P2Error::Scope(
                 "单次授权只允许一张表，授权中出现多张表，已拒绝".into(),
             ));
@@ -2090,6 +2118,278 @@ fn hex16(bytes: impl AsRef<[u8]>) -> String {
     out
 }
 
+// ===== 长期只读授权（C4-1，2026-11-25 用户本人签署） =====
+
+/// 长期只读授权指向的台账 `file_id`（`项目管理台账系统v5.dbt`）。
+pub const P2_LONG_TERM_FILE_ID: &str = "Egynh1PRpxMFFnV5FZ1vxxAyznRrPuVmh";
+/// 每轮 `list_records` 查询上限（授权单 §三）。
+pub const P2_LONG_TERM_MAX_READS_PER_ROUND: u32 = 3;
+/// 每日总请求上限（授权单 §三）。
+pub const P2_LONG_TERM_MAX_REQUESTS_PER_DAY: u32 = 8;
+
+/// 从签署授权 JSON 载入的长期只读配置。
+#[derive(Debug, Clone)]
+pub struct LongTermGrant {
+    pub grant: P2Grant,
+    pub signed_by: String,
+    pub signed_at: DateTime<Utc>,
+    pub daily_hour: u32,
+    pub daily_minute: u32,
+    pub source: String,
+}
+
+fn lt_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn lt_u32(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+}
+
+fn parse_hhmm(raw: &str) -> Result<(u32, u32), String> {
+    let (hour, minute) = raw
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| format!("daily_time 必须是 HH:MM，收到「{raw}」"))?;
+    let hour: u32 = hour
+        .parse()
+        .map_err(|_| "daily_time 小时非法".to_string())?;
+    let minute: u32 = minute
+        .parse()
+        .map_err(|_| "daily_time 分钟非法".to_string())?;
+    if hour > 23 || minute > 59 {
+        return Err(format!("daily_time 超出 00:00–23:59：{raw}"));
+    }
+    Ok((hour, minute))
+}
+
+/// 读取并校验签署授权 JSON；任何缺项/不一致都返回可读原因，由调用方保持 Closed。
+pub fn load_long_term_grant(path: &std::path::Path) -> Result<LongTermGrant, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("授权文件不可读（{}）：{e}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("授权文件不是合法 JSON：{e}"))?;
+
+    let file_id = lt_string(&value, "file_id").ok_or("缺少 file_id")?;
+    if file_id != P2_LONG_TERM_FILE_ID {
+        return Err(format!(
+            "file_id「{file_id}」与台账不符（应为 {P2_LONG_TERM_FILE_ID}）"
+        ));
+    }
+    let signed_by = lt_string(&value, "signed_by").ok_or("缺少签署人 signed_by")?;
+    let signed_at_raw = lt_string(&value, "signed_at").ok_or("缺少签署时间 signed_at")?;
+    let signed_at = DateTime::parse_from_rfc3339(&signed_at_raw)
+        .map_err(|e| format!("signed_at 不是 RFC3339：{e}"))?
+        .with_timezone(&Utc);
+
+    let daily_rounds = lt_u32(&value, "daily_rounds").ok_or("缺少每日轮次 daily_rounds")?;
+    if daily_rounds != 1 {
+        return Err(format!("每日轮次必须为 1，收到 {daily_rounds}"));
+    }
+    let daily_time = lt_string(&value, "daily_time").ok_or("缺少每日时刻 daily_time")?;
+    let (daily_hour, daily_minute) = parse_hhmm(&daily_time)?;
+    if daily_hour != 22 || daily_minute != 0 {
+        return Err(format!(
+            "授权书签署的是每日 22:00，配置为 {daily_time}；不一致时保持 Closed"
+        ));
+    }
+
+    let entries = value
+        .get("sheets")
+        .and_then(Value::as_array)
+        .ok_or("缺少 sheets 数组（每项 sheet_id + fields）")?;
+    let mut sheets: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for entry in entries {
+        let sheet_id = entry
+            .get("sheet_id")
+            .and_then(Value::as_i64)
+            .ok_or("sheets 项缺少 sheet_id")?;
+        if !matches!(sheet_id, 3 | 4) {
+            return Err(format!(
+                "表 {sheet_id} 不在签署授权范围（仅 3 单据 / 4 资金流水）"
+            ));
+        }
+        let fields: BTreeSet<String> = entry
+            .get("fields")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("表 {sheet_id} 缺少 fields"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect();
+        if fields.is_empty() {
+            return Err(format!("表 {sheet_id} 的 fields 不能为空"));
+        }
+        if sheets.insert(sheet_id, fields).is_some() {
+            return Err(format!("表 {sheet_id} 在 sheets 中重复"));
+        }
+    }
+    if sheets.is_empty() {
+        return Err("sheets 不能为空".into());
+    }
+
+    let endpoint_raw = lt_string(&value, "endpoint")
+        .unwrap_or_else(|| "https://mcp-center.wps.cn/skill_hub/mcp".to_string());
+    let endpoint = P2Endpoint::parse(&endpoint_raw).map_err(|e| e.to_string())?;
+    let page_size = lt_u32(&value, "page_size").unwrap_or(50);
+    if page_size == 0 || page_size > 500 {
+        return Err(format!("page_size 必须在 1..=500，收到 {page_size}"));
+    }
+    let max_total_requests =
+        lt_u32(&value, "max_total_requests").unwrap_or(P2_LONG_TERM_MAX_REQUESTS_PER_DAY);
+    if max_total_requests == 0 || max_total_requests > P2_LONG_TERM_MAX_REQUESTS_PER_DAY {
+        return Err(format!(
+            "max_total_requests 必须在 1..={P2_LONG_TERM_MAX_REQUESTS_PER_DAY}，收到 {max_total_requests}"
+        ));
+    }
+
+    let today = Local::now().date_naive();
+    let start_local = Local
+        .with_ymd_and_hms(
+            today.year(),
+            today.month(),
+            today.day(),
+            daily_hour,
+            daily_minute,
+            0,
+        )
+        .single()
+        .ok_or("无法构造当日 22:00 的本地时间")?;
+    let window_start = start_local.with_timezone(&Utc);
+    let window_end = window_start + chrono::Duration::minutes(15);
+
+    Ok(LongTermGrant {
+        grant: P2Grant {
+            grant_id: format!("C4-1-{}", today.format("%Y%m%d")),
+            approved_by: Some(signed_by.clone()),
+            approved_endpoint: endpoint.clone(),
+            endpoint,
+            approved_file_id: file_id.clone(),
+            file_id,
+            sheets,
+            window_start,
+            window_end,
+            approved_subject: lt_string(&value, "approved_subject"),
+            page_size,
+            max_total_requests,
+            terminate_allowed: false,
+            long_term: true,
+        },
+        signed_by,
+        signed_at,
+        daily_hour,
+        daily_minute,
+        source: path.display().to_string(),
+    })
+}
+
+struct StaticP2Credential {
+    token: String,
+    subject: Option<String>,
+}
+
+impl P2Credential for StaticP2Credential {
+    fn access_token(&self) -> Result<String, P2Error> {
+        Ok(self.token.clone())
+    }
+
+    fn subject(&self) -> Option<String> {
+        self.subject.clone()
+    }
+}
+
+/// 单表一轮读取的统计。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LongTermSheetReport {
+    pub sheet_id: i64,
+    pub records: u64,
+    pub has_more: bool,
+}
+
+/// 长期只读一轮的执行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LongTermScanReport {
+    pub queries: u32,
+    pub records: u64,
+    pub budget_exhausted: bool,
+    pub sheets: Vec<LongTermSheetReport>,
+}
+
+/// 用签署授权 + token 文件 + 隔离状态库实际跑一轮（每表首页，最多 3 次 list_records）。
+///
+/// 只调用 `P2ReadOnlyEntry`（内部唯一动作 `dbsheet.list_records`）；不构造任何写请求。
+pub fn run_long_term_round(
+    config: &LongTermGrant,
+    token_file: &std::path::Path,
+    state_path: &std::path::Path,
+    max_reads: u32,
+) -> Result<LongTermScanReport, P2Error> {
+    let token = std::fs::read_to_string(token_file)
+        .map_err(|e| P2Error::Credentials(format!("token 文件不可读：{e}")))?
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err(P2Error::Credentials("token 文件为空".into()));
+    }
+    let state = Arc::new(SqliteP2State::open(state_path)?);
+    let credential: Arc<dyn P2Credential> = Arc::new(StaticP2Credential {
+        token,
+        subject: config.grant.approved_subject.clone(),
+    });
+    let limit = max_reads.clamp(1, P2_LONG_TERM_MAX_READS_PER_ROUND);
+
+    let mut queries = 0u32;
+    let mut records = 0u64;
+    let mut sheets = Vec::new();
+    let mut budget_exhausted = false;
+    for (sheet_id, fields) in &config.grant.sheets {
+        if queries >= limit {
+            budget_exhausted = true;
+            break;
+        }
+        let mut grant = config.grant.clone();
+        grant.grant_id = format!("{}-s{}", config.grant.grant_id, sheet_id);
+        grant.sheets = BTreeMap::from([(*sheet_id, fields.clone())]);
+        grant.max_total_requests = 4;
+        grant.terminate_allowed = false;
+        let transport = HttpsP2Transport::builder(grant.endpoint.clone()).build()?;
+        let entry =
+            P2ReadOnlyEntry::new(transport, Some(credential.clone())).with_state(state.clone());
+        let outcome = entry.read(
+            &P2Gate::open(grant),
+            &P2ReadRequest {
+                sheet_id: *sheet_id,
+                cursor: None,
+                page_size: config.grant.page_size as usize,
+            },
+        )?;
+        queries += 1;
+        let count = outcome.records.len() as u64;
+        records += count;
+        sheets.push(LongTermSheetReport {
+            sheet_id: *sheet_id,
+            records: count,
+            has_more: outcome.cursor.is_some(),
+        });
+    }
+    Ok(LongTermScanReport {
+        queries,
+        records,
+        budget_exhausted,
+        sheets,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2118,6 +2418,7 @@ mod tests {
             page_size: 50,
             max_total_requests: 8,
             terminate_allowed: true,
+            long_term: false,
             sheets: map,
             window_start: DateTime::parse_from_rfc3339("2026-11-22T10:25:00Z")
                 .unwrap()

@@ -431,6 +431,7 @@ fn p2_grant_from_value(
         page_size,
         max_total_requests,
         terminate_allowed,
+        long_term: false,
     })
 }
 
