@@ -68,7 +68,7 @@ else
   warn "跳过门禁（--fast）"
 fi
 
-section "2. 两道 grep 门禁（scripts/guards.sh 单一真源，CI 同源）"
+section "2. Web 四门 + 两道 grep 门禁（scripts/guards.sh 单一真源，CI 同源）"
 # 守卫定义只在 scripts/guards.sh 一处（此前 CI 与本脚本各一份且已漂移）
 if bash scripts/guards.sh layering >/dev/null 2>&1; then
   ok "越层门禁（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）"
@@ -80,9 +80,14 @@ if bash scripts/guards.sh platform >/dev/null 2>&1; then
 else
   fail "平台门禁：Windows 条件编译、平台配置或 .ps1 回归"
 fi
+if bash scripts/guards.sh web >/dev/null 2>&1; then
+  ok "Web 四门 + 文档防回潮（越权回归 / 密钥后端 / 备份调度 / 脚本自证 / 裁剪版优先 / WPS 131）"
+else
+  fail "Web 四门失败：跑 bash scripts/guards.sh web 看是哪一条"
+fi
 # 守卫自身可证：合成样本必须命中（正向），注释类历史叙述必须放行（反向）
 if bash scripts/guards.sh --selftest >/dev/null 2>&1; then
-  ok "守卫自测（合成样本：越层 7 命中 + 平台 3 命中，历史叙述不误报）"
+  ok "守卫自测（越层 7+3、平台 3+2、作用域 1+1、Web 四门与文档防回潮各 1 注入 + 1 撤销）"
 else
   fail "守卫自测失败：模式可能已失效——跑 bash scripts/guards.sh --selftest 看是哪条"
 fi
@@ -229,7 +234,7 @@ EXPECTED_GUARDS=(
   "src/__tests__/iaContract.test.ts:信息架构与拖动区"
   "src/pages/__tests__/dataPageContract.test.ts:数据页真实化与新建条目"
   "src/__tests__/registrationContract.test.ts:全量路由登记（router↔侧栏↔面板）"
-  "scripts/guards.sh:两道 grep 门禁的单一真源（layering/platform/--selftest）"
+  "scripts/guards.sh:Web 四门 + 两道 grep 门禁的单一真源（layering/platform/web/--selftest）"
 )
 for item in "${EXPECTED_GUARDS[@]}"; do
   f="${item%%:*}"; desc="${item#*:}"

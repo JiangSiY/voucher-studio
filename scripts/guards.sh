@@ -5,7 +5,7 @@
 # 里各写了一份，而且已经漂移——audit.sh 的平台门禁漏了 `cfg(any(windows` 与
 # 平台配置两项（2026-09-27 审计发现）。定义只能有一份。
 #
-# 用法：bash scripts/guards.sh <layering|platform|--selftest>
+# 用法：bash scripts/guards.sh <layering|platform|web|--selftest>
 #   layering    HTTP 命令层（center-server/src）不得直连 db / 裸连接 / rusqlite
 #   platform    纯 Web 形态：不得出现 Windows 条件编译、平台配置、.ps1 脚本
 #   --selftest  用合成样本证明两条模式确实能命中、且不误报（守卫自身可证）
@@ -103,7 +103,270 @@ platform() {
   return "${rc}"
 }
 
+
+# ---------- Web 四门（方案 §7.4 新增） ----------
+
+gate_err() { printf '错误：%s\n' "$*" >&2; }
+
+# ① 越权回归：/api/asset 与 /api/download 必须登录，且只能读数据目录内的文件。
+#    静态断言路由块必须出现 require_user + resolve_in_data_dir，
+#    files.rs 必须 canonicalize 后 starts_with 数据目录；运行时正/负用例由
+#    center-server 测试与 selftest 的注入样本共同守住。
+authz_guard() {
+  local root="${AUTHZ_ROOT:-.}" http files route line block
+  http="${root}/crates/center-server/src/http.rs"
+  files="${root}/crates/center-server/src/files.rs"
+  [ -f "${http}" ] || { gate_err "越权回归门禁：缺 ${http}"; return 1; }
+  [ -f "${files}" ] || { gate_err "越权回归门禁：缺 ${files}"; return 1; }
+  for route in asset download; do
+    line=$(grep -n "(\"GET\", \"/api/${route}\")" "${http}" | head -1 | cut -d: -f1)
+    if [ -z "${line}" ]; then
+      gate_err "越权回归门禁：路由 /api/${route} 不存在"
+      return 1
+    fi
+    block=$(awk -v start="${line}" 'NR >= start { if (NR > start && $0 ~ /^[[:space:]]*\("(GET|POST)/) exit; print }' "${http}")
+    if ! printf '%s\n' "${block}" | grep -q 'require_user'; then
+      gate_err "越权回归门禁：/api/${route} 未调用 require_user"
+      return 1
+    fi
+    if ! printf '%s\n' "${block}" | grep -q 'resolve_in_data_dir'; then
+      gate_err "越权回归门禁：/api/${route} 未走 resolve_in_data_dir"
+      return 1
+    fi
+  done
+  grep -q 'pub fn resolve_in_data_dir' "${files}" \
+    || { gate_err "越权回归门禁：files.rs 缺 resolve_in_data_dir"; return 1; }
+  grep -q 'canonicalize' "${files}" \
+    || { gate_err "越权回归门禁：resolve_in_data_dir 未 canonicalize"; return 1; }
+  grep -q 'starts_with(&base)' "${files}" \
+    || { gate_err "越权回归门禁：resolve_in_data_dir 未做数据目录前缀校验"; return 1; }
+  printf 'OK：越权回归门禁通过（/api/asset、/api/download 均 require_user + 数据目录前缀校验）\n'
+}
+
+# ② 密钥后端：服务端只走 CENTER_SECRETS_FILE 的 0600 文件；备份包不得含凭据。
+secrets_guard() {
+  local root="${SECRETS_ROOT:-.}" crypto test plist
+  crypto="${root}/crates/voucher-core/src/utils/crypto.rs"
+  test="${root}/crates/voucher-core/tests/backup_flow.rs"
+  plist="${root}/deploy/com.center.server.plist.in"
+  for f in "${crypto}" "${test}" "${plist}"; do
+    [ -f "${f}" ] || { gate_err "密钥后端门禁：缺 ${f}"; return 1; }
+  done
+  grep -q 'CENTER_SECRETS_FILE' "${crypto}" \
+    || { gate_err "密钥后端门禁：crypto.rs 未接 CENTER_SECRETS_FILE"; return 1; }
+  grep -q 'set_private_perms' "${crypto}" \
+    || { gate_err "密钥后端门禁：crypto.rs 缺 set_private_perms"; return 1; }
+  grep -q '0o600' "${crypto}" \
+    || { gate_err "密钥后端门禁：密钥文件权限不是 0600"; return 1; }
+  grep -q 'backup_zip_entries_exclude_credential_files' "${test}" \
+    || { gate_err "密钥后端门禁：备份包不含凭据的用例缺失"; return 1; }
+  grep -q 'keychain' "${test}" \
+    || { gate_err "密钥后端门禁：备份包扫描未覆盖 keychain"; return 1; }
+  grep -q '<key>CENTER_SECRETS_FILE</key>' "${plist}" \
+    || { gate_err "密钥后端门禁：部署模板缺 CENTER_SECRETS_FILE"; return 1; }
+  grep -q '<key>CENTER_COOKIE_SECURE</key>' "${plist}" \
+    || { gate_err "密钥后端门禁：部署模板缺 CENTER_COOKIE_SECURE"; return 1; }
+  printf 'OK：密钥后端门禁通过（CENTER_SECRETS_FILE 0600 + 备份包凭据扫描 + 部署模板两变量）\n'
+}
+
+# ③ 备份调度：服务端必须真正起 backup_loop，且到期判定/日志/通知/重启持久化都在。
+backup_guard() {
+  local root="${BACKUP_ROOT:-.}" main jobs sched
+  main="${root}/crates/center-server/src/main.rs"
+  jobs="${root}/crates/center-server/src/jobs.rs"
+  sched="${root}/crates/voucher-core/src/services/scheduler.rs"
+  for f in "${main}" "${jobs}" "${sched}"; do
+    [ -f "${f}" ] || { gate_err "备份调度门禁：缺 ${f}"; return 1; }
+  done
+  grep -q 'jobs::backup_loop' "${main}" \
+    || { gate_err "备份调度门禁：main.rs 未 spawn jobs::backup_loop"; return 1; }
+  grep -q 'graceful_backup' "${main}" \
+    || { gate_err "备份调度门禁：main.rs 缺退出前补备份"; return 1; }
+  grep -q 'BACKUP_CHECK_SECS' "${jobs}" \
+    || { gate_err "备份调度门禁：jobs.rs 缺 5 分钟周期常量"; return 1; }
+  grep -q 'pub fn backup_tick' "${jobs}" \
+    || { gate_err "备份调度门禁：jobs.rs 缺可单测的 backup_tick"; return 1; }
+  if ! grep -q 'backup:done' "${jobs}" || ! grep -q 'backup:failed' "${jobs}"; then
+    gate_err "备份调度门禁：缺 backup:done / backup:failed 通知"
+    return 1
+  fi
+  grep -q 'logbook::record' "${jobs}" \
+    || { gate_err "备份调度门禁：备份结果未写 logbook"; return 1; }
+  grep -q 'backup_tick_runs_when_due_and_writes_logbook_and_event' "${jobs}" \
+    || { gate_err "备份调度门禁：缺到期执行 + logbook + 事件的用例"; return 1; }
+  if ! grep -q 'KEY_LAST_BACKUP' "${sched}" || ! grep -q 'pub fn backup_due' "${sched}"; then
+    gate_err "备份调度门禁：scheduler 缺 backup_due/KEY_LAST_BACKUP（重启后读上次时间）"
+    return 1
+  fi
+  printf 'OK：备份调度门禁通过（backup_loop + backup_tick + logbook/SSE + 持久化判定）\n'
+}
+
+# ④ 门禁脚本自证：脚本自身必须保留作用域检查、四门与 selftest 入口。
+selfcheck_guard() {
+  local f="${SELFCHECK_FILE:-scripts/guards.sh}" marker
+  [ -f "${f}" ] || { gate_err "门禁脚本自证：缺 ${f}"; return 1; }
+  for marker in 'scope_check()' 'authz_guard' 'secrets_guard' 'backup_guard' 'docs_guard' 'selfcheck_guard' '--selftest)' 'Web 四门'; do
+    grep -q -- "${marker}" "${f}" \
+      || { gate_err "门禁脚本自证：缺标记 ${marker}"; return 1; }
+  done
+  grep -q 'LAYER_SCOPE="${LAYER_SCOPE:-crates/center-server/src}"' "${f}" \
+    || { gate_err "门禁脚本自证：LAYER_SCOPE 默认值不是 crates/center-server/src"; return 1; }
+  if grep -qE '^LAYER_SCOPE=.*src-tauri/src' "${f}"; then
+    gate_err "门禁脚本自证：旧作用域 src-tauri/src 回潮"
+    return 1
+  fi
+  printf 'OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）\n'
+}
+
+# ⑤ 批二三个文档面的防回潮（README/AGENTS/方案正文 + 清单1 的 WPS 131）。
+#    只禁止「现行指令」；历史叙述/「已删除」「不再」等否定句放行。
+docs_guard() {
+  local root="${DOCS_ROOT:-.}" bad=0 hit file rest ln text f n total=0
+  for f in "${root}/README.md" "${root}/AGENTS.md" "${root}/docs/开发方案-Web版.md"; do
+    [ -f "${f}" ] || { gate_err "文档防回潮：缺 ${f}"; return 1; }
+  done
+  while IFS= read -r hit; do
+    [ -n "${hit}" ] || continue
+    file=${hit%%:*}; rest=${hit#*:}; ln=${rest%%:*}; text=${rest#*:}
+    if ! printf '%s' "${text}" | grep -qE '→|曾写|以本句为准|改为'; then
+      gate_err "文档防回潮：${file}:${ln} 仍写「一律取原图」，应改为「裁剪版优先」：${text}"
+      bad=1
+    fi
+  done < <(grep -nE '一律取原图' "${root}/README.md" "${root}/AGENTS.md" "${root}/docs/开发方案-Web版.md" 2>/dev/null || true)
+  while IFS= read -r hit; do
+    [ -n "${hit}" ] || continue
+    file=${hit%%:*}; rest=${hit#*:}; ln=${rest%%:*}; text=${rest#*:}
+    if ! printf '%s' "${text}" | grep -qE '已删除|已退役|不再|已不需要|作废|历史|删除|退役|不要|原文|原「|原来|曾|旧|不得|均已|已无|已过时|替换为|整段删|可删|随.*删|不参与|与.*无关|改写|重写|替换|撤销|放弃|待改写|需先改|已落地|删'; then
+      gate_err "文档防回潮：${file}:${ln} 仍出现桌面链/OpenCV 词：${text}"
+      bad=1
+    fi
+  done < <(grep -nE 'package-macos\.sh|tauri build|opencv|libclang' "${root}/README.md" "${root}/AGENTS.md" "${root}/docs/开发方案-Web版.md" 2>/dev/null || true)
+  local wps_files=(
+    "${root}/crates/voucher-core/src/services/wps.rs"
+    "${root}/crates/voucher-core/src/services/wps_p2.rs"
+    "${root}/crates/voucher-core/src/services/wps_w2.rs"
+    "${root}/crates/voucher-core/src/services/wps_create.rs"
+    "${root}/crates/voucher-core/src/services/wps_pull.rs"
+    "${root}/crates/voucher-core/src/services/wps_credentials.rs"
+    "${root}/crates/voucher-core/src/services/wps_09.rs"
+    "${root}/crates/voucher-core/src/services/wps_doc_guard.rs"
+    "${root}/crates/voucher-core/src/services/wps_index.rs"
+  )
+  for f in "${wps_files[@]}"; do
+    [ -f "${f}" ] || { gate_err "文档防回潮：缺 ${f}"; return 1; }
+    n=$(grep -cE '^[[:space:]]*#\[test\]' "${f}" || true)
+    total=$((total + n))
+  done
+  [ "${total}" -eq 131 ] \
+    || { gate_err "文档防回潮：WPS 用例实测 ${total}，口径应为 131（9 文件）"; bad=1; }
+  grep -q '9 文件 131 例' "${root}/docs/验收基线/清单1-非GUI测试映射.md" \
+    || { gate_err "文档防回潮：清单1 未写「9 文件 131 例」"; bad=1; }
+  grep -q '裁剪版优先' "${root}/docs/开发方案-Web版.md" \
+    || { gate_err "文档防回潮：方案正文未写「裁剪版优先」"; bad=1; }
+  [ "${bad}" -eq 0 ] || return 1
+  printf 'OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 131 例）\n'
+}
+
 # ---------- 自测：守卫自身可证 ----------
+
+
+# Web 四门的注入/撤销两段自证：真实文件通过；最小改动后必须报错。
+web_gate_selftest() {
+  local tmp bad=0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/guards-web.XXXXXX")
+  mkdir -p \
+    "${tmp}/authz/crates/center-server/src" \
+    "${tmp}/secrets/crates/voucher-core/src/utils" \
+    "${tmp}/secrets/crates/voucher-core/tests" \
+    "${tmp}/secrets/deploy" \
+    "${tmp}/backup/crates/center-server/src" \
+    "${tmp}/backup/crates/voucher-core/src/services" \
+    "${tmp}/selfcheck" \
+    "${tmp}/docs/docs/验收基线" \
+    "${tmp}/docs/crates/voucher-core/src/services"
+  cp crates/center-server/src/http.rs crates/center-server/src/files.rs "${tmp}/authz/crates/center-server/src/"
+  cp crates/voucher-core/src/utils/crypto.rs "${tmp}/secrets/crates/voucher-core/src/utils/"
+  cp crates/voucher-core/tests/backup_flow.rs "${tmp}/secrets/crates/voucher-core/tests/"
+  cp deploy/com.center.server.plist.in "${tmp}/secrets/deploy/"
+  cp crates/center-server/src/main.rs crates/center-server/src/jobs.rs "${tmp}/backup/crates/center-server/src/"
+  cp crates/voucher-core/src/services/scheduler.rs "${tmp}/backup/crates/voucher-core/src/services/"
+  cp scripts/guards.sh "${tmp}/selfcheck/guards.sh"
+  cp crates/voucher-core/src/services/wps*.rs "${tmp}/docs/crates/voucher-core/src/services/"
+  cp docs/验收基线/清单1-非GUI测试映射.md "${tmp}/docs/docs/验收基线/"
+
+  python3 - "${tmp}/authz/crates/center-server/src/http.rs" <<'PY_INJECT_AUTHZ'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+i = s.index('("GET", "/api/asset")')
+j = s.index('("GET", "/api/download")', i)
+block = s[i:j].replace('require_user(&st, &headers)?;', '', 1)
+open(p, "w", encoding="utf-8").write(s[:i] + block + s[j:])
+PY_INJECT_AUTHZ
+  python3 - "${tmp}/secrets/crates/voucher-core/src/utils/crypto.rs" <<'PY_INJECT_SECRETS'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read().replace("0o600", "0o644")
+open(p, "w", encoding="utf-8").write(s)
+PY_INJECT_SECRETS
+  python3 - "${tmp}/backup/crates/center-server/src/main.rs" <<'PY_INJECT_BACKUP'
+import sys
+p = sys.argv[1]
+lines = [ln for ln in open(p, encoding="utf-8") if "jobs::backup_loop" not in ln]
+open(p, "w", encoding="utf-8").writelines(lines)
+PY_INJECT_BACKUP
+  python3 - "${tmp}/selfcheck/guards.sh" <<'PY_INJECT_SELF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read().replace(
+    'LAYER_SCOPE="${LAYER_SCOPE:-crates/center-server/src}"',
+    'LAYER_SCOPE="${LAYER_SCOPE:-src-tauri/src}"',
+)
+open(p, "w", encoding="utf-8").write(s)
+PY_INJECT_SELF
+  printf 'bash package-macos.sh\n' > "${tmp}/docs/README.md"
+  printf '# AGENTS\n' > "${tmp}/docs/AGENTS.md"
+  printf '执行顺序：一律取原图。\n' > "${tmp}/docs/docs/开发方案-Web版.md"
+  printf '# 清单1\n' > "${tmp}/docs/docs/验收基线/清单1-非GUI测试映射.md"
+
+  _expect_fail() {
+    local label="$1" var="$2" value="$3" gate="$4"
+    if ( export "${var}=${value}"; "${gate}" ) >/dev/null 2>&1; then
+      printf '  [FAIL] %s：注入违规未被拒绝\n' "${label}"
+      bad=$((bad + 1))
+    else
+      printf '  [OK]   %s：注入违规被拒绝\n' "${label}"
+    fi
+  }
+  _expect_pass() {
+    local label="$1" var="$2" value="$3" gate="$4"
+    if ( export "${var}=${value}"; "${gate}" ) >/dev/null 2>&1; then
+      printf '  [OK]   %s：撤销后通过\n' "${label}"
+    else
+      printf '  [FAIL] %s：撤销后仍报错\n' "${label}"
+      bad=$((bad + 1))
+    fi
+  }
+
+  _expect_fail "越权回归" AUTHZ_ROOT "${tmp}/authz" authz_guard
+  _expect_pass "越权回归" AUTHZ_ROOT "." authz_guard
+  _expect_fail "密钥后端" SECRETS_ROOT "${tmp}/secrets" secrets_guard
+  _expect_pass "密钥后端" SECRETS_ROOT "." secrets_guard
+  _expect_fail "备份调度" BACKUP_ROOT "${tmp}/backup" backup_guard
+  _expect_pass "备份调度" BACKUP_ROOT "." backup_guard
+  _expect_fail "门禁脚本自证" SELFCHECK_FILE "${tmp}/selfcheck/guards.sh" selfcheck_guard
+  _expect_pass "门禁脚本自证" SELFCHECK_FILE "scripts/guards.sh" selfcheck_guard
+  _expect_fail "文档防回潮" DOCS_ROOT "${tmp}/docs" docs_guard
+  _expect_pass "文档防回潮" DOCS_ROOT "." docs_guard
+
+  rm -rf "${tmp}"
+  if [ "${bad}" -gt 0 ]; then
+    printf 'Web 四门自测失败：%s 项\n' "${bad}" >&2
+    return 1
+  fi
+  printf 'Web 四门自测通过：4 门 + 文档防回潮，各 1 次注入拒绝 + 1 次撤销通过\n'
+  return 0
+}
 
 selftest() {
   local bad=0 line
@@ -175,11 +438,14 @@ SAMPLES
   else
     printf '  [OK]   不存在的目录被拒绝\n'
   fi
+  if ! web_gate_selftest; then
+    bad=$((bad + 1))
+  fi
   if [ "${bad}" -gt 0 ]; then
     printf '\n自测失败：%s 项与预期不符——守卫模式可能已失效，先修模式再谈通过\n' "${bad}" >&2
     return 1
   fi
-  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝\n'
+  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝；Web 四门 4 注入拒绝 + 4 撤销通过；文档三面 1 注入拒绝 + 1 撤销通过\n'
   return 0
 }
 
@@ -192,11 +458,21 @@ case "${1:-}" in
   platform)
     platform && printf 'OK：平台范围门禁通过（无 Windows cfg / 平台配置 / .ps1）\n'
     ;;
+  web)
+    rc=0
+    authz_guard || rc=1
+    secrets_guard || rc=1
+    backup_guard || rc=1
+    docs_guard || rc=1
+    selfcheck_guard || rc=1
+    [ "${rc}" -eq 0 ] && printf 'OK：Web 四门 + 文档防回潮全部通过\n'
+    exit "${rc}"
+    ;;
   --selftest)
     selftest
     ;;
   *)
-    printf '用法：bash scripts/guards.sh <layering|platform|--selftest>\n' >&2
+    printf '用法：bash scripts/guards.sh <layering|platform|web|--selftest>\n' >&2
     exit 2
     ;;
 esac

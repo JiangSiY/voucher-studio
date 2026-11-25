@@ -139,9 +139,15 @@ jobs:
       # B2 #11 / 2026-09-27 审计：命令层越层门禁——HTTP 命令层不得直连 db 层（仓储类型、
       # db::connection::open、Database::new、rusqlite），查询经 services::query 门面、
       # 写路径经领域服务（UoW with_tx）。定义在 scripts/guards.sh（与 scripts/audit.sh 同源）。
-      # --selftest 用合成样本证明模式能命中四种历史盲区写法，且作用域不存在/为空时必须报错。
-      - name: Guard selftest (patterns + scope checks)
+      # --selftest 用合成样本证明模式能命中四种历史盲区写法，且作用域不存在/为空时必须报错；
+      # web 四门各有「注入违规必须报错 / 撤销后必须通过」两段自证。
+      - name: Guard selftest (patterns + scope checks + Web four gates)
         run: bash scripts/guards.sh --selftest
+
+      # Web 四门（方案 §7.4）：越权回归 / 密钥后端 / 备份调度 / 门禁脚本自证
+      # + 批二三个文档面防回潮（裁剪版优先、旧桌面命令、WPS 131）。
+      - name: Web gates (authz / secrets / backup / selfcheck / docs)
+        run: bash scripts/guards.sh web
 
       - name: Layering guard (no db layer in command layer)
         run: bash scripts/guards.sh layering
