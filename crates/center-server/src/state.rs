@@ -3,15 +3,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use tokio::sync::broadcast;
 use voucher_core::CoreContext;
 
-/// 全局状态：业务上下文 + 前端静态目录 + 是否给 Cookie 加 Secure
+use crate::events::ServerEvent;
+
+/// 全局状态：业务上下文 + 前端静态目录 + 是否给 Cookie 加 Secure + 事件总线
 #[derive(Clone)]
 pub struct AppState {
     pub ctx: Arc<CoreContext>,
     pub web_dir: PathBuf,
     /// 经 tailscale serve（HTTPS）访问时应为 true；本机 http 调试为 false
     pub cookie_secure: bool,
+    /// 后台任务 → SSE 的事件总线；无订阅者时发送被忽略
+    pub events: broadcast::Sender<ServerEvent>,
 }
 
 /// HTTP 错误：与桌面版 `ApiError` 同形 `{ "error": { code, message, fields? } }`，

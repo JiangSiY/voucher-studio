@@ -22,9 +22,11 @@ pub mod ingest;
 pub mod ledger_check;
 pub mod links;
 pub mod pack;
+pub mod progress;
 pub mod settings;
 pub mod vouchers;
 pub mod wps_credentials;
+pub mod wps_p2_web;
 pub mod wps_status;
 
 use serde::Serialize;
@@ -464,6 +466,8 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
 
         // ---------- WPS 同步状态（只读本地库：最近同步/扫描时刻 + 待处理队列）----------
         "wps_sync_status" => to_value(wps_status::wps_sync_status(ctx)?)?,
+        "wps_p2_status" => to_value(wps_p2_web::status(ctx)?)?,
+        "wps_p2_scan" => to_value(wps_p2_web::scan(ctx, get(&args, "budget")?)?)?,
 
         // ---------- 开发态 W2 Mock（守卫在 dev_w2::run；普通/生产运行返回 dev_only）----------
         "dev_w2_mock_sync" => {

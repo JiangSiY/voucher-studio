@@ -72,11 +72,51 @@ pub fn ocr_preview_fields(
 }
 
 pub fn run_ocr_pending(ctx: &CoreContext, limit: Option<u32>) -> ApiResult<usize> {
-    core(ocr::run_pending(ctx, limit.unwrap_or(50), &|_, _| {}))
+    let limit = limit.unwrap_or(50);
+    crate::progress::emit(crate::progress::ProgressEvent::new(
+        "run_ocr_pending",
+        "ocr",
+        0,
+        format!("开始识别待处理凭证（最多 {limit} 张）"),
+    ));
+    let done = core(ocr::run_pending(ctx, limit, &|done, total| {
+        crate::progress::emit(crate::progress::ProgressEvent::from_counts(
+            "run_ocr_pending",
+            "ocr",
+            done,
+            total,
+        ));
+    }))?;
+    crate::progress::emit(crate::progress::ProgressEvent::new(
+        "run_ocr_pending",
+        "ocr",
+        100,
+        format!("识别完成，共 {done} 张"),
+    ));
+    Ok(done)
 }
 
 pub fn re_enhance_all(ctx: &CoreContext) -> ApiResult<serde_json::Value> {
-    let (ok, failed) = core(enhance::re_enhance_all(ctx, &|_, _| {}))?;
+    crate::progress::emit(crate::progress::ProgressEvent::new(
+        "re_enhance_all",
+        "enhance",
+        0,
+        "开始重新增强附件".to_string(),
+    ));
+    let (ok, failed) = core(enhance::re_enhance_all(ctx, &|done, total| {
+        crate::progress::emit(crate::progress::ProgressEvent::from_counts(
+            "re_enhance_all",
+            "enhance",
+            done,
+            total,
+        ));
+    }))?;
+    crate::progress::emit(crate::progress::ProgressEvent::new(
+        "re_enhance_all",
+        "enhance",
+        100,
+        format!("增强完成：成功 {ok}，失败 {failed}"),
+    ));
     Ok(serde_json::json!({ "ok": ok, "failed": failed }))
 }
 

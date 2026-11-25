@@ -9,7 +9,9 @@
 //! 口令哈希用 PBKDF2-HMAC-SHA256（12 万轮）——本机离线可编译的依赖里没有 argon2，
 //! 存储格式自描述：`pbkdf2-sha256$120000$<salt>$<hash>`，以后换算法可平滑升级。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use hyper::HeaderMap;
 use pbkdf2::pbkdf2_hmac;
@@ -25,6 +27,86 @@ pub const COOKIE_NAME: &str = "center_session";
 const SESSION_DAYS: i64 = 30;
 const PBKDF2_ROUNDS: u32 = 120_000;
 
+/// 同一「IP + 用户名」连续失败多少次后锁定（方案 §7.1#1 / C1-10）。
+pub const LOGIN_MAX_FAILURES: u32 = 5;
+/// 锁定时长（秒）。5 分钟：够挡住在线暴破，又不至于让本人等到放弃。
+pub const LOGIN_LOCK_SECONDS: u64 = 300;
+/// 限速 key 的分隔符；`login_key` 是唯一的拼接入口。
+const LOGIN_KEY_SEP: char = '|';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginGate {
+    Allowed,
+    Locked { remaining_secs: u64 },
+}
+
+#[derive(Debug, Default)]
+struct LoginAttempt {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+/// 进程内失败计数（单用户单进程；重启清零是已知且可接受的限制）。
+#[derive(Debug, Default)]
+pub struct LoginGuard {
+    attempts: HashMap<String, LoginAttempt>,
+}
+
+impl LoginGuard {
+    pub fn login_key(ip: &str, username: &str) -> String {
+        format!("{ip}{LOGIN_KEY_SEP}{username}")
+    }
+
+    pub fn check(&mut self, key: &str, now: Instant) -> LoginGate {
+        if let Some(attempt) = self.attempts.get_mut(key) {
+            if let Some(until) = attempt.locked_until {
+                if now < until {
+                    let remaining_secs = (until - now).as_secs().max(1);
+                    return LoginGate::Locked { remaining_secs };
+                }
+                // 锁到期：清零，允许重新尝试
+                attempt.locked_until = None;
+                attempt.failures = 0;
+            }
+        }
+        LoginGate::Allowed
+    }
+
+    /// 记一次失败；返回累计失败次数（达到阈值时同时上锁）。
+    pub fn failure(&mut self, key: &str, now: Instant) -> u32 {
+        let attempt = self.attempts.entry(key.to_string()).or_default();
+        if attempt.locked_until.is_some() {
+            return attempt.failures;
+        }
+        attempt.failures = attempt.failures.saturating_add(1);
+        if attempt.failures >= LOGIN_MAX_FAILURES {
+            attempt.locked_until = Some(now + Duration::from_secs(LOGIN_LOCK_SECONDS));
+        }
+        attempt.failures
+    }
+
+    /// 登录成功：清零该 key 的失败计数。
+    pub fn success(&mut self, key: &str) {
+        self.attempts.remove(key);
+    }
+}
+
+static LOGIN_GUARD: OnceLock<Mutex<LoginGuard>> = OnceLock::new();
+
+fn guard() -> &'static Mutex<LoginGuard> {
+    LOGIN_GUARD.get_or_init(|| Mutex::new(LoginGuard::default()))
+}
+
+fn locked_error(remaining_secs: u64) -> ApiErr {
+    let minutes = remaining_secs.div_ceil(60).max(1);
+    ApiErr::new(
+        429,
+        "rate_limited",
+        format!("登录尝试次数过多，已锁定，请在 {minutes} 分钟后重试"),
+    )
+}
+
+#[derive(Debug)]
 pub struct AuthReply {
     pub headers: Vec<(String, String)>,
     pub body: Value,
@@ -236,7 +318,16 @@ pub fn login(
     st: &Arc<AppState>,
     headers: &HeaderMap,
     body: &PasswordBody,
+    ip: &str,
 ) -> Result<AuthReply, ApiErr> {
+    let key = LoginGuard::login_key(ip, "owner");
+    {
+        let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
+        if let LoginGate::Locked { remaining_secs } = g.check(&key, Instant::now()) {
+            return Err(locked_error(remaining_secs));
+        }
+    }
+
     let row: Option<(i64, String)> = st
         .ctx
         .db
@@ -253,7 +344,24 @@ pub fn login(
         return Err(ApiErr::unauthorized("还没有设置访问密码"));
     };
     if !verify_password(&body.password, &hash) {
-        return Err(ApiErr::unauthorized("密码不正确"));
+        let failures = {
+            let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
+            g.failure(&key, Instant::now())
+        };
+        if failures >= LOGIN_MAX_FAILURES {
+            return Err(ApiErr::unauthorized(format!(
+                "密码不正确，登录尝试次数已达上限，已锁定 {} 分钟",
+                LOGIN_LOCK_SECONDS / 60
+            )));
+        }
+        return Err(ApiErr::unauthorized(format!(
+            "密码不正确，还可尝试 {} 次",
+            LOGIN_MAX_FAILURES - failures
+        )));
+    }
+    {
+        let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
+        g.success(&key);
     }
     let token = create_session(&st.ctx, uid, &user_agent(headers))
         .map_err(|e| ApiErr::internal(e.to_string()))?;
@@ -280,5 +388,178 @@ pub fn logout(st: &Arc<AppState>, headers: &HeaderMap) -> AuthReply {
             format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
         )],
         body: json!({ "ok": true }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "center-auth-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn test_state(tag: &str, password: &str) -> (PathBuf, Arc<AppState>) {
+        let dir = temp_dir(tag);
+        let ctx = CoreContext::init(Some(dir.clone())).expect("init ctx");
+        create_user(&ctx, password).expect("create user");
+        let st = Arc::new(AppState {
+            ctx: Arc::new(ctx),
+            web_dir: dir.clone(),
+            cookie_secure: false,
+            events: crate::events::new_channel(),
+        });
+        (dir, st)
+    }
+
+    #[test]
+    fn login_key_is_ip_and_username() {
+        assert_eq!(LoginGuard::login_key("1.2.3.4", "owner"), "1.2.3.4|owner");
+        assert_ne!(
+            LoginGuard::login_key("1.2.3.4", "owner"),
+            LoginGuard::login_key("1.2.3.5", "owner")
+        );
+    }
+
+    #[test]
+    fn guard_locks_after_five_failures() {
+        let mut g = LoginGuard::default();
+        let now = Instant::now();
+        for expected in 1..=4 {
+            assert_eq!(g.failure("k", now), expected);
+            assert_eq!(g.check("k", now), LoginGate::Allowed);
+        }
+        assert_eq!(g.failure("k", now), LOGIN_MAX_FAILURES);
+        match g.check("k", now) {
+            LoginGate::Locked { remaining_secs } => {
+                assert!(remaining_secs > 0 && remaining_secs <= LOGIN_LOCK_SECONDS);
+            }
+            LoginGate::Allowed => panic!("第 5 次失败后必须锁定"),
+        }
+    }
+
+    #[test]
+    fn success_clears_counter() {
+        let mut g = LoginGuard::default();
+        let now = Instant::now();
+        for _ in 0..4 {
+            g.failure("k", now);
+        }
+        g.success("k");
+        assert_eq!(g.check("k", now), LoginGate::Allowed);
+        assert_eq!(g.failure("k", now), 1, "成功后计数必须清零");
+    }
+
+    #[test]
+    fn lock_expires_after_window() {
+        let mut g = LoginGuard::default();
+        let now = Instant::now();
+        for _ in 0..LOGIN_MAX_FAILURES {
+            g.failure("k", now);
+        }
+        assert!(matches!(g.check("k", now), LoginGate::Locked { .. }));
+        let later = now + Duration::from_secs(LOGIN_LOCK_SECONDS + 1);
+        assert_eq!(g.check("k", later), LoginGate::Allowed);
+        assert_eq!(g.failure("k", later), 1, "锁过期后从 1 重新计");
+    }
+
+    #[test]
+    fn different_keys_do_not_share_counter() {
+        let mut g = LoginGuard::default();
+        let now = Instant::now();
+        for _ in 0..LOGIN_MAX_FAILURES {
+            g.failure("a", now);
+        }
+        assert!(matches!(g.check("a", now), LoginGate::Locked { .. }));
+        assert_eq!(g.check("b", now), LoginGate::Allowed);
+    }
+
+    #[test]
+    fn full_login_rejects_correct_password_while_locked() {
+        let (dir, st) = test_state("locked", "correct-password");
+        let headers = HeaderMap::new();
+        let ip = "203.0.113.10";
+        for _ in 0..LOGIN_MAX_FAILURES {
+            let err = login(
+                &st,
+                &headers,
+                &PasswordBody {
+                    password: "wrong-password".into(),
+                },
+                ip,
+            )
+            .expect_err("错误密码必须失败");
+            assert_eq!(err.status, 401);
+        }
+        let err = login(
+            &st,
+            &headers,
+            &PasswordBody {
+                password: "correct-password".into(),
+            },
+            ip,
+        )
+        .expect_err("锁定期内即使密码正确也必须拒绝");
+        assert_eq!(err.status, 429);
+        assert_eq!(err.code, "rate_limited");
+        assert!(err.message.contains("锁定"), "提示要明确：{}", err.message);
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_login_success_resets_failures() {
+        let (dir, st) = test_state("reset", "correct-password");
+        let headers = HeaderMap::new();
+        let ip = "203.0.113.11";
+        let wrong = |st: &Arc<AppState>, headers: &HeaderMap| {
+            login(
+                st,
+                headers,
+                &PasswordBody {
+                    password: "wrong-password".into(),
+                },
+                ip,
+            )
+        };
+        for _ in 0..4 {
+            assert!(wrong(&st, &headers).is_err());
+        }
+        assert!(login(
+            &st,
+            &headers,
+            &PasswordBody {
+                password: "correct-password".into()
+            },
+            ip
+        )
+        .is_ok());
+        for _ in 0..4 {
+            assert!(wrong(&st, &headers).is_err());
+        }
+        assert!(
+            login(
+                &st,
+                &headers,
+                &PasswordBody {
+                    password: "correct-password".into()
+                },
+                ip
+            )
+            .is_ok(),
+            "成功登录必须清零失败计数"
+        );
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

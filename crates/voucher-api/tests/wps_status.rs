@@ -4,6 +4,7 @@
 //! 全部使用临时目录 + 合成数据，不读取 WPS 凭据、不发任何网络请求。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
@@ -19,12 +20,17 @@ impl Drop for TempDir {
     }
 }
 
+/// 同进程并行测试的序号；仅靠纳秒时间戳在 macOS 上会撞名。
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn temp_ctx() -> (TempDir, CoreContext) {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("voucher-wps-status-{stamp}"));
+    let pid = std::process::id();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("voucher-wps-status-{stamp}-{pid}-{seq}"));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let ctx = CoreContext::init(Some(dir.clone())).expect("init core");
     (TempDir(dir), ctx)

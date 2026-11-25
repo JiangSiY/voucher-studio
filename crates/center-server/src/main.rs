@@ -15,9 +15,12 @@
 //! - `CENTER_LOG`            日志级别，默认 `info`
 
 mod auth;
+mod events;
 mod files;
 mod http;
+mod jobs;
 mod rpc;
+mod sse;
 mod state;
 mod upload;
 
@@ -99,6 +102,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let paths = voucher_core::utils::paths::AppPaths::resolve(data_dir.clone())?;
         std::env::set_var("CENTER_SECRETS_FILE", paths.config_dir.join("secrets.json"));
     }
+    // B5：恢复落位必须在**开始监听之前**完成。桌面壳由 Tauri 启动时调
+    // `platform::apply_pending_restore`；网页版没有壳，这里自己消费 `restore.pending`。
+    // 失败不阻塞服务启动（否则一个坏备份会把服务永久锁死），但会保留标记并写 logbook。
+    match voucher_core::services::restore::startup_restore(data_dir.clone()) {
+        Ok(outcome) if outcome.pending => {
+            if outcome.applied {
+                let batch = outcome
+                    .summary
+                    .as_ref()
+                    .map(|s| s.batch.as_str())
+                    .unwrap_or("(unknown)");
+                log::info!("启动恢复已落位：{batch}");
+            } else {
+                log::error!(
+                    "启动恢复失败（保留 restore.pending 供重试）：{}",
+                    outcome.error.unwrap_or_else(|| "未知原因".into())
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log::error!("启动恢复检查失败：{e}"),
+    }
+
     let ctx = CoreContext::init(data_dir)?;
     log::info!("数据目录：{}", ctx.paths.base.display());
 
@@ -111,10 +137,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("CENTER_COOKIE_SECURE").as_deref(),
         Ok("1") | Ok("true") | Ok("yes")
     );
+    let events = events::new_channel();
     let state = Arc::new(AppState {
         ctx: Arc::new(ctx),
         web_dir,
         cookie_secure,
+        events: events.clone(),
     });
     log::info!("前端目录：{}", state.web_dir.display());
     if !state.web_dir.join("index.html").is_file() {
@@ -125,16 +153,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "127.0.0.1:8787".into())
         .parse()?;
 
-    let server = tokio::spawn(http::serve(state, addr));
+    // 业务进度（OCR / 图像增强）→ SSE 总线。没有 SSE 客户端时 broadcast 发送失败被忽略。
+    let progress_tx = events.clone();
+    voucher_api::progress::set_sink(Arc::new(move |event| {
+        if let Ok(data) = serde_json::to_value(&event) {
+            events::publish(&progress_tx, "progress", data);
+        }
+    }));
+
+    tokio::spawn(jobs::backup_loop(state.ctx.clone(), events.clone()));
+    tokio::spawn(jobs::scan_loop(
+        state.ctx.clone(),
+        voucher_core::services::wps_p2::P2Gate::Closed,
+    ));
+
+    let mut server = tokio::spawn(http::serve(state.clone(), addr));
     tokio::select! {
-        r = server => {
+        r = &mut server => {
             if let Err(e) = r {
                 log::error!("服务线程异常：{e}");
             }
+            return Ok(());
         }
-        _ = tokio::signal::ctrl_c() => {
-            log::info!("收到 Ctrl-C，Center 服务端退出");
+        _ = wait_shutdown() => {
+            log::info!("收到退出信号：先补一次本地备份，再停止 HTTP");
         }
     }
+
+    // 顺序（方案 §7.2 链路 2）：①停止接收新退出信号；②同步跑一次本地备份
+    // （拿不到锁/60 分钟内已备份则跳过）；③abort HTTP 任务；④进程返回。
+    let ctx = state.ctx.clone();
+    let tx = events.clone();
+    match tokio::task::spawn_blocking(move || jobs::graceful_backup(&ctx, &tx)).await {
+        Ok(jobs::BackupTick::Done(file)) => log::info!("退出前备份完成：{file}"),
+        Ok(jobs::BackupTick::Failed(e)) => log::warn!("退出前备份失败（不阻塞退出）：{e}"),
+        Ok(jobs::BackupTick::NotDue) => log::info!("退出前备份跳过"),
+        Err(e) => log::error!("退出前备份任务异常：{e}"),
+    }
+    server.abort();
+    log::info!("Center 服务端已退出");
     Ok(())
+}
+
+/// 等待 Ctrl-C 或 SIGTERM。launchd 停止服务发 SIGTERM，不处理会直接丢进程。
+async fn wait_shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(sig) => sig,
+                Err(e) => {
+                    log::warn!("无法监听 SIGTERM（{e}），只等 Ctrl-C");
+                    let _ = tokio::signal::ctrl_c().await;
+                    return;
+                }
+            };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

@@ -20,6 +20,8 @@
     <string>__WEB_DIR__</string>
     <key>CENTER_LOG</key>
     <string>info</string>
+    <key>CENTER_COOKIE_SECURE</key>
+    <string>1</string>
   </dict>
 
   <key>WorkingDirectory</key>
