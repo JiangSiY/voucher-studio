@@ -170,6 +170,31 @@ secrets_guard() {
 }
 
 # ③ 备份调度：服务端必须真正起 backup_loop，且到期判定/日志/通知/重启持久化都在。
+# 只匹配「代码行」：过滤整行注释（//、/*、* 开头），再做行首锚定。
+# 目的：注释掉的 spawn / 改名后的 `backup_tick_disabled` 都不能冒充有效实现。
+code_has() {
+  local pattern="$1" file="$2"
+  grep -vE '^[[:space:]]*(//|/\*|\*)' "${file}" | grep -qE "${pattern}"
+}
+
+# 事件必须有真实的 `events::publish(...)` 调用（前后 3 行内出现事件名），
+# 防止测试断言 `assert_eq!(ev.event, "backup:done")` 冒充生产广播。
+code_event() {
+  local file="$1" event="$2"
+  awk -v ev="\"${event}\"" '
+    { lines[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        # 事件名只认两种代码形态：独立的字符串参数行，或单行 events::publish(tx, "ev", ...)。
+        if (!((lines[i] ~ /^[[:space:]]*"/ || lines[i] ~ /^[[:space:]]*events::publish\(/) && index(lines[i], ev))) continue
+        for (j = i - 3; j <= i + 3; j++) {
+          if (j >= 1 && lines[j] ~ /^[[:space:]]*events::publish\(/) { found = 1 }
+        }
+      }
+      exit(found ? 0 : 1)
+    }' "${file}"
+}
+
 backup_guard() {
   local root="${BACKUP_ROOT:-.}" main jobs sched
   main="${root}/crates/center-server/src/main.rs"
@@ -178,27 +203,28 @@ backup_guard() {
   for f in "${main}" "${jobs}" "${sched}"; do
     [ -f "${f}" ] || { gate_err "备份调度门禁：缺 ${f}"; return 1; }
   done
-  grep -q 'jobs::backup_loop' "${main}" \
-    || { gate_err "备份调度门禁：main.rs 未 spawn jobs::backup_loop"; return 1; }
-  grep -q 'graceful_backup' "${main}" \
-    || { gate_err "备份调度门禁：main.rs 缺退出前补备份"; return 1; }
-  grep -q 'BACKUP_CHECK_SECS' "${jobs}" \
-    || { gate_err "备份调度门禁：jobs.rs 缺 5 分钟周期常量"; return 1; }
-  grep -q 'pub fn backup_tick' "${jobs}" \
-    || { gate_err "备份调度门禁：jobs.rs 缺可单测的 backup_tick"; return 1; }
-  if ! grep -q 'backup:done' "${jobs}" || ! grep -q 'backup:failed' "${jobs}"; then
-    gate_err "备份调度门禁：缺 backup:done / backup:failed 通知"
-    return 1
-  fi
-  grep -q 'logbook::record' "${jobs}" \
-    || { gate_err "备份调度门禁：备份结果未写 logbook"; return 1; }
-  grep -q 'backup_tick_runs_when_due_and_writes_logbook_and_event' "${jobs}" \
+  # 行首锚定 + 词边界：注释行、`backup_tick_disabled` 之类改名都不得通过。
+  code_has '^[[:space:]]*tokio::spawn\(jobs::backup_loop\(' "${main}" \
+    || { gate_err "备份调度门禁：main.rs 未实际 spawn jobs::backup_loop（注释/改名不算）"; return 1; }
+  code_has '^[[:space:]].*jobs::graceful_backup\(' "${main}" \
+    || { gate_err "备份调度门禁：main.rs 缺退出前补备份 graceful_backup"; return 1; }
+  code_has '^[[:space:]]*pub const BACKUP_CHECK_SECS:' "${jobs}" \
+    || { gate_err "备份调度门禁：jobs.rs 缺 5 分钟周期常量 BACKUP_CHECK_SECS"; return 1; }
+  code_has '^[[:space:]]*pub fn backup_tick\(' "${jobs}" \
+    || { gate_err "备份调度门禁：jobs.rs 缺可单测的 pub fn backup_tick(（改名不算）"; return 1; }
+  code_event "${jobs}" "backup:done" \
+    || { gate_err "备份调度门禁：缺真实的 backup:done 广播（测试断言不算）"; return 1; }
+  code_event "${jobs}" "backup:failed" \
+    || { gate_err "备份调度门禁：缺真实的 backup:failed 广播（测试断言不算）"; return 1; }
+  code_has '^[[:space:]].*logbook::record\(' "${jobs}" \
+    || { gate_err "备份调度门禁：备份结果未实际写 logbook"; return 1; }
+  code_has '^[[:space:]]*fn backup_tick_runs_when_due_and_writes_logbook_and_event\(' "${jobs}" \
     || { gate_err "备份调度门禁：缺到期执行 + logbook + 事件的用例"; return 1; }
-  if ! grep -q 'KEY_LAST_BACKUP' "${sched}" || ! grep -q 'pub fn backup_due' "${sched}"; then
-    gate_err "备份调度门禁：scheduler 缺 backup_due/KEY_LAST_BACKUP（重启后读上次时间）"
-    return 1
-  fi
-  printf 'OK：备份调度门禁通过（backup_loop + backup_tick + logbook/SSE + 持久化判定）\n'
+  code_has '^[[:space:]].*config_repo::get\(conn, KEY_LAST_BACKUP\)' "${sched}" \
+    || { gate_err "备份调度门禁：scheduler 未实际读 KEY_LAST_BACKUP（重启后读上次时间）"; return 1; }
+  code_has '^[[:space:]]*pub fn backup_due\(' "${sched}" \
+    || { gate_err "备份调度门禁：scheduler 缺 pub fn backup_due("; return 1; }
+  printf 'OK：备份调度门禁通过（backup_loop + backup_tick + logbook/SSE + 持久化判定；注释/改名不算）\n'
 }
 
 # ④ 门禁脚本自证：脚本自身必须保留作用域检查、四门与 selftest 入口。
@@ -281,6 +307,10 @@ web_gate_selftest() {
     "${tmp}/secrets/deploy" \
     "${tmp}/backup/crates/center-server/src" \
     "${tmp}/backup/crates/voucher-core/src/services" \
+    "${tmp}/backup-comment/crates/center-server/src" \
+    "${tmp}/backup-comment/crates/voucher-core/src/services" \
+    "${tmp}/backup-rename/crates/center-server/src" \
+    "${tmp}/backup-rename/crates/voucher-core/src/services" \
     "${tmp}/selfcheck" \
     "${tmp}/docs/docs/验收基线" \
     "${tmp}/docs/crates/voucher-core/src/services"
@@ -290,6 +320,10 @@ web_gate_selftest() {
   cp deploy/com.center.server.plist.in "${tmp}/secrets/deploy/"
   cp crates/center-server/src/main.rs crates/center-server/src/jobs.rs "${tmp}/backup/crates/center-server/src/"
   cp crates/voucher-core/src/services/scheduler.rs "${tmp}/backup/crates/voucher-core/src/services/"
+  cp crates/center-server/src/main.rs crates/center-server/src/jobs.rs "${tmp}/backup-comment/crates/center-server/src/"
+  cp crates/voucher-core/src/services/scheduler.rs "${tmp}/backup-comment/crates/voucher-core/src/services/"
+  cp crates/center-server/src/main.rs crates/center-server/src/jobs.rs "${tmp}/backup-rename/crates/center-server/src/"
+  cp crates/voucher-core/src/services/scheduler.rs "${tmp}/backup-rename/crates/voucher-core/src/services/"
   cp scripts/guards.sh "${tmp}/selfcheck/guards.sh"
   cp crates/voucher-core/src/services/wps*.rs "${tmp}/docs/crates/voucher-core/src/services/"
   cp docs/验收基线/清单1-非GUI测试映射.md "${tmp}/docs/docs/验收基线/"
@@ -315,6 +349,23 @@ p = sys.argv[1]
 lines = [ln for ln in open(p, encoding="utf-8") if "jobs::backup_loop" not in ln]
 open(p, "w", encoding="utf-8").writelines(lines)
 PY_INJECT_BACKUP
+  python3 - "${tmp}/backup-comment/crates/center-server/src/main.rs" <<'PY_INJECT_BACKUP_COMMENT'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    "    tokio::spawn(jobs::backup_loop(state.ctx.clone(), events.clone()));",
+    "    // tokio::spawn(jobs::backup_loop(state.ctx.clone(), events.clone()));",
+)
+open(p, "w", encoding="utf-8").write(s)
+PY_INJECT_BACKUP_COMMENT
+  python3 - "${tmp}/backup-rename/crates/center-server/src/jobs.rs" <<'PY_INJECT_BACKUP_RENAME'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace("pub fn backup_tick(ctx: &CoreContext", "pub fn backup_tick_disabled(ctx: &CoreContext", 1)
+open(p, "w", encoding="utf-8").write(s)
+PY_INJECT_BACKUP_RENAME
   python3 - "${tmp}/selfcheck/guards.sh" <<'PY_INJECT_SELF'
 import sys
 p = sys.argv[1]
@@ -352,8 +403,12 @@ PY_INJECT_SELF
   _expect_pass "越权回归" AUTHZ_ROOT "." authz_guard
   _expect_fail "密钥后端" SECRETS_ROOT "${tmp}/secrets" secrets_guard
   _expect_pass "密钥后端" SECRETS_ROOT "." secrets_guard
-  _expect_fail "备份调度" BACKUP_ROOT "${tmp}/backup" backup_guard
-  _expect_pass "备份调度" BACKUP_ROOT "." backup_guard
+  _expect_fail "备份调度-删行" BACKUP_ROOT "${tmp}/backup" backup_guard
+  _expect_pass "备份调度-删行" BACKUP_ROOT "." backup_guard
+  _expect_fail "备份调度-注释 spawn" BACKUP_ROOT "${tmp}/backup-comment" backup_guard
+  _expect_pass "备份调度-注释 spawn" BACKUP_ROOT "." backup_guard
+  _expect_fail "备份调度-改名 backup_tick" BACKUP_ROOT "${tmp}/backup-rename" backup_guard
+  _expect_pass "备份调度-改名 backup_tick" BACKUP_ROOT "." backup_guard
   _expect_fail "门禁脚本自证" SELFCHECK_FILE "${tmp}/selfcheck/guards.sh" selfcheck_guard
   _expect_pass "门禁脚本自证" SELFCHECK_FILE "scripts/guards.sh" selfcheck_guard
   _expect_fail "文档防回潮" DOCS_ROOT "${tmp}/docs" docs_guard
@@ -364,7 +419,7 @@ PY_INJECT_SELF
     printf 'Web 四门自测失败：%s 项\n' "${bad}" >&2
     return 1
   fi
-  printf 'Web 四门自测通过：4 门 + 文档防回潮，各 1 次注入拒绝 + 1 次撤销通过\n'
+  printf 'Web 四门自测通过：4 门 + 文档防回潮；备份调度 3 段（删行/注释 spawn/改名 backup_tick）各 1 次注入拒绝 + 1 次撤销通过，其余各 1+1\n'
   return 0
 }
 
@@ -445,7 +500,7 @@ SAMPLES
     printf '\n自测失败：%s 项与预期不符——守卫模式可能已失效，先修模式再谈通过\n' "${bad}" >&2
     return 1
   fi
-  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝；Web 四门 4 注入拒绝 + 4 撤销通过；文档三面 1 注入拒绝 + 1 撤销通过\n'
+  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝；Web 四门 6 注入拒绝 + 6 撤销通过（备份调度 3+3）；文档三面 1 注入拒绝 + 1 撤销通过\n'
   return 0
 }
 
