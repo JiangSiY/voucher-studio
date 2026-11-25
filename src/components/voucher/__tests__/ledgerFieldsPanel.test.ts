@@ -103,7 +103,22 @@ describe("台账字段面板", () => {
     expect(wrapper.find(".lf-archive").text()).toBe("260912-张帅-585kW-自投电站-H0007");
   });
 
-  it("后端算不出名字时显示后端原因，而不是空白", async () => {
+  it("收起态也露出归档名（不再藏在折叠里）", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mount(LedgerFieldsPanel, {
+      props: { voucherId: 1 },
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+    // 不点展开，只看收起态的摘要行
+    expect(wrapper.find(".lf-archive").exists()).toBe(false);
+    expect(wrapper.find("[data-archive-summary]").text()).toContain(
+      "260912-张帅-585kW-自投电站-H0007",
+    );
+  });
+
+  it("算不出名字时给人话，后端原文降为次要说明", async () => {
     mockApi.getBizFields.mockResolvedValue(
       detail({
         archiveName: "",
@@ -112,7 +127,24 @@ describe("台账字段面板", () => {
       }) as never,
     );
     const wrapper = await mountPanel();
-    expect(wrapper.find(".lf-archive").text()).toContain("没有对应的归档名公式");
+    // 主行不再直接怼后端技术串
+    expect(wrapper.find(".lf-archive").text()).toBe("当前单据类型还算不出归档名");
+    expect(wrapper.find(".lf-archive").attributes("title")).toContain("没有对应的归档名公式");
+    // 原文仍可查
+    expect(wrapper.find("[data-archive-error]").text()).toContain("没有对应的归档名公式");
+  });
+
+  it("单据类型未选时提示「先选单据类型」", async () => {
+    mockApi.getBizFields.mockResolvedValue(
+      detail({
+        archiveName: "",
+        archiveError: "无效操作: 单据类型「」没有对应的归档名公式",
+        docKind: "",
+        fields: { ...detail().fields, docType: "" },
+      }) as never,
+    );
+    const wrapper = await mountPanel();
+    expect(wrapper.find(".lf-archive").text()).toContain("先选单据类型");
   });
 
   it("必填提示一次列全后端 missing 的中文字段名", async () => {

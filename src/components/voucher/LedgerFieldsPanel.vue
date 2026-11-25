@@ -48,9 +48,19 @@ const TICKET_TYPES = ["增值税专票", "增值税普票", "收据", "无票"];
 
 const missing = computed(() => detail.value?.missing ?? []);
 const ready = computed(() => missing.value.length === 0);
-const archivePreview = computed(() => {
+/**
+ * 给人看的归档名一行（2026-11-25 验收反馈）：
+ * 后端 `archiveError` 是排障原文（如「无效操作: 单据类型「」没有对应的归档名公式」），
+ * 不该直接怼给用户——收起状态下单独显示「归档名：…」，算不出来时给下一步该做什么。
+ * 原文不丢：放到 `title` 与后端原因行里，排障时仍能看到。
+ */
+const archiveText = computed(() => {
+  if (loading.value) return "读取中…";
   if (!detail.value) return "";
-  return detail.value.archiveName || detail.value.archiveError;
+  if (detail.value.archiveName) return detail.value.archiveName;
+  if (!form.value.docType) return "先选单据类型，才能按台账公式算出归档名";
+  if (detail.value.archiveError) return "当前单据类型还算不出归档名";
+  return "还不能算：字段没填全";
 });
 /**
  * 七类单据标签：doc_kind 由后端从 `doc_type` 派生（空串 = 未分类）。
@@ -161,6 +171,15 @@ watch(
         {{ open ? "收起" : "展开" }}
       </button>
     </div>
+    <!-- 收起时也把归档名露出来：验收时「看不到附件名预览」就是被折叠藏住了 -->
+    <p
+      v-if="!open && !loading"
+      class="lf-hint lf-archive-line"
+      data-archive-summary
+      :title="detail?.archiveError || '按台账公式算出的附件归档名'"
+    >
+      归档名：{{ archiveText }}
+    </p>
     <div v-if="open" class="fluent-panel-body">
       <p v-if="loading" class="lf-hint">读取中…</p>
       <template v-else>
@@ -257,7 +276,7 @@ watch(
 
         <div class="lf-row">
           <span class="lf-label">归档名</span>
-          <code class="lf-archive">{{ archivePreview || "（还不能算：字段没填全）" }}</code>
+          <code class="lf-archive" :title="detail?.archiveError || ''">{{ archiveText }}</code>
           <button
             class="btn"
             type="button"
@@ -268,6 +287,10 @@ watch(
             {{ renaming ? "改名中…" : "按台账改名" }}
           </button>
         </div>
+        <!-- 后端原文只在有错时作为次要说明出现，不抢主行 -->
+        <p v-if="detail?.archiveError && !detail?.archiveName" class="lf-hint" data-archive-error>
+          后端原因：{{ detail.archiveError }}
+        </p>
 
         <div class="lf-ops">
           <button class="btn" type="button" :disabled="loading" @click="load()">还原</button>
@@ -356,6 +379,11 @@ watch(
   border-radius: var(--radius-small);
   background: var(--bg-card-sunken);
   font-size: var(--fs-caption);
+}
+/* 收起态也要露归档名：紧贴面板头，不占额外高度 */
+.lf-archive-line {
+  margin: 0;
+  padding: 0 12px 8px;
 }
 .lf-ops {
   display: flex;

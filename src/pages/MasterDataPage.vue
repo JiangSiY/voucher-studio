@@ -340,7 +340,17 @@ onMounted(() => {
           </tr>
         </tbody>
       </table>
-      <p v-else-if="!loading" class="wb-empty">还没有往来对象，先新建一个客户或供应商。</p>
+      <p v-else-if="!loading" class="wb-empty md-empty">
+        还没有往来对象，先新建一个客户或供应商。
+        <button class="btn btn-sm" type="button" @click="startCreateParty('customer')">
+          <FluentIcon name="plus" :size="14" />
+          <span>新建客户</span>
+        </button>
+        <button class="btn btn-sm" type="button" @click="startCreateParty('supplier')">
+          <FluentIcon name="plus" :size="14" />
+          <span>新建供应商</span>
+        </button>
+      </p>
     </section>
 
     <!-- ===== 项目 ===== -->
@@ -440,7 +450,13 @@ onMounted(() => {
           </tr>
         </tbody>
       </table>
-      <p v-else-if="!loading" class="wb-empty">还没有项目档案。</p>
+      <p v-else-if="!loading" class="wb-empty md-empty">
+        还没有项目档案。
+        <button class="btn btn-sm" type="button" @click="startCreateProject()">
+          <FluentIcon name="plus" :size="14" />
+          <span>新建项目</span>
+        </button>
+      </p>
     </section>
   </div>
 </template>
@@ -458,6 +474,14 @@ onMounted(() => {
 .md-title {
   margin: 0 0 4px;
   font-size: var(--fs-title);
+}
+
+.md-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .md-hint {

@@ -6,8 +6,25 @@
  * 表现为「setup function 抛错」。常量放这里，测试与运行时都稳定。
  */
 
-/** 单据类型（与后端 `crates/voucher-core/src/services/biz.rs` 的 DOC_TYPES 同源） */
-export const DOC_TYPES = ["应收", "应付", "仓库", "资金收", "资金付", "电费", "项目"] as const;
+/**
+ * 单据类型（与后端 `crates/voucher-core/src/services/biz.rs` 的 `DOC_TYPES` 同源，共 9 值）。
+ *
+ * 口径提醒（2026-11-25 批二）：
+ * - 这里是**台账单据类型**，不是列表上的「七类」`doc_kind`；七类由后端从这 9 值派生，
+ *   「仓库」「项目」不派生（列表归「未分类」），「合同」「发票」是批二新增的两类。
+ * - 两处必须同源：少了「合同」「发票」，界面上就永远录不进这两类。
+ */
+export const DOC_TYPES = [
+  "应收",
+  "应付",
+  "仓库",
+  "资金收",
+  "资金付",
+  "电费",
+  "项目",
+  "合同",
+  "发票",
+] as const;
 export type DocType = (typeof DOC_TYPES)[number];
 
 /** 结算方式（V5「4 资金流水」的账户字段值域） */
