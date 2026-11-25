@@ -3,18 +3,27 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
+use voucher_core::db::repos::voucher_repo;
 use voucher_core::models::{NewVoucher, Voucher, VoucherStatus, VoucherUpdate};
 use voucher_core::services::query as qsvc;
 use voucher_core::services::query::VoucherQuery;
 use voucher_core::services::recovery::{self, RecoveryReport};
 use voucher_core::services::search;
 use voucher_core::services::search::SearchHit;
-use voucher_core::services::{dup_review, period, reports, voucher_mgr};
+use voucher_core::services::{biz, dup_review, period, reports, voucher_mgr};
 
 use crate::{core, ApiError, ApiResult, CoreContext};
 
 pub fn create_memo_voucher(ctx: &CoreContext, new_voucher: NewVoucher) -> ApiResult<Voucher> {
     core(voucher_mgr::create_voucher(ctx, new_voucher))
+}
+
+/// 批三：一次返回一页的台账字段，替代前端逐行 `get_biz_fields`。
+pub fn get_biz_fields_batch(
+    ctx: &CoreContext,
+    ids: Vec<i64>,
+) -> ApiResult<HashMap<i64, biz::BizDetail>> {
+    core(biz::detail_batch(ctx, &ids))
 }
 
 /// v0.27：建条目 + 必填凭证（网页端 stage 上传后的路径；仅 temp/uploads 可信）。
@@ -38,13 +47,31 @@ pub fn create_record_with_attachment(
 pub struct VoucherListResult {
     pub items: Vec<Voucher>,
     pub total: u64,
+    /// 批三：分组数（未分组时为 0）。
+    pub group_total: u64,
+    /// 批三：每组键与组内条数（未分组时为空）。
+    pub groups: Vec<voucher_repo::VoucherGroupCount>,
+    /// 批三：voucher.id -> 组键（未分组时为空）。
+    pub group_keys: HashMap<i64, String>,
     pub thumbs: HashMap<i64, qsvc::VoucherThumb>,
     /// v0.27：行级元数据（booked / batchId / attachmentRequired），key = voucher.id
     pub meta: HashMap<i64, voucher_mgr::RowMeta>,
 }
 
 pub fn list_vouchers(ctx: &CoreContext, query: VoucherQuery) -> ApiResult<VoucherListResult> {
-    let (items, total) = core(voucher_mgr::list(ctx, &query))?;
+    let (items, total, group_total, groups, group_keys) = if query.group_by.is_some() {
+        let page = core(voucher_repo::list_grouped_ctx(ctx, &query))?;
+        (
+            page.items,
+            page.total,
+            page.group_total,
+            page.groups,
+            page.group_keys,
+        )
+    } else {
+        let (items, total) = core(voucher_mgr::list(ctx, &query))?;
+        (items, total, 0, Vec::new(), HashMap::new())
+    };
     let thumbs: HashMap<i64, qsvc::VoucherThumb> = if items.is_empty() {
         HashMap::new()
     } else {
@@ -60,6 +87,9 @@ pub fn list_vouchers(ctx: &CoreContext, query: VoucherQuery) -> ApiResult<Vouche
     Ok(VoucherListResult {
         items,
         total,
+        group_total,
+        groups,
+        group_keys,
         thumbs,
         meta,
     })

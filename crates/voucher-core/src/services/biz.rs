@@ -8,6 +8,8 @@
 //! 必填清单的取舍：宁可少而要，不可多而虚。V5 设计原则写的是「录入面 ≤ 6 个必填」，
 //! 这里同样只卡 6 项（日期/金额/对方/单据类型/分类 + 条件项），其余一律选填。
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::biz::{
@@ -759,6 +761,9 @@ pub struct BizDetail {
     pub archive_error: String,
 }
 
+/// 批三：批量读台账字段的上限（与前端一页的 ids 对齐，防止一次拉全库）。
+pub const MAX_BIZ_BATCH: usize = 500;
+
 /// 读凭证 + 扩展字段 + 必填缺项 + 归档名预览
 pub fn detail(ctx: &crate::CoreContext, voucher_id: i64) -> Result<BizDetail> {
     ctx.db.with_conn(|conn| {
@@ -783,6 +788,22 @@ pub fn detail(ctx: &crate::CoreContext, voucher_id: i64) -> Result<BizDetail> {
             archive_error,
         })
     })
+}
+
+/// 批三：批量读台账字段；逐条调用 `detail`，保证与单条命令逐字段一致。
+/// 不存在的 id 直接报 `NotFound`（与单条命令相同），不做静默跳过。
+pub fn detail_batch(ctx: &crate::CoreContext, ids: &[i64]) -> Result<HashMap<i64, BizDetail>> {
+    if ids.len() > MAX_BIZ_BATCH {
+        return Err(CoreError::Invalid(format!(
+            "biz_fields_batch 一次最多 {MAX_BIZ_BATCH} 条，收到 {} 条",
+            ids.len()
+        )));
+    }
+    let mut out = HashMap::with_capacity(ids.len());
+    for id in ids {
+        out.insert(*id, detail(ctx, *id)?);
+    }
+    Ok(out)
 }
 
 /// 归档改名结果（一条附件一行）

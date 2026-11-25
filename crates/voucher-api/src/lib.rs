@@ -283,6 +283,10 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
 
         // ---------- 台账字段（免复核闸门 + 归档改名） ----------
         "get_biz_fields" => to_value(biz::get_biz_fields(ctx, get(&args, "voucher_id")?)?)?,
+        "biz_fields_batch" => to_value(crate::vouchers::get_biz_fields_batch(
+            ctx,
+            get(&args, "ids")?,
+        )?)?,
         "save_biz_fields" => to_value(biz::save_biz_fields(
             ctx,
             get(&args, "voucher_id")?,

@@ -69,11 +69,67 @@ pub struct VoucherQuery {
     pub batch_id: Option<i64>,
     /// v0.27：是否属于「凭证必填」的新条目；`false` 只筛迁移豁免的历史无图条目。
     pub attachment_required: Option<bool>,
-    /// 排序：`date_desc`（默认，与历史一致）| `date_asc` | `updated_desc` | `amount_desc` | `amount_asc`
+    /// 排序：固定列集合 + `asc|desc`（批三扩展；非法值在 `build_filter_where` 入口拒绝）。
+    ///
+    /// 兼容历史 5 个取值：`date_desc`（默认）、`date_asc`、`updated_desc`、`amount_desc`、`amount_asc`。
+    /// 新增列：`counterparty`、`description`、`created_at`、`updated_at`、`exported_at`、`status`。
     pub sort: Option<String>,
     /// 批二：按文档类型筛选（七类小写代码；空串表示「未分类」= 无 voucher_ext 行或 doc_type 无法映射）。
     /// 空数组 = 不按类型筛；元素在 `build_filter_where` 入口统一走白名单校验。
     pub doc_kinds: Vec<String>,
+    /// 批三：分组键（`doc_kind` / `category` / `counterparty` / `status` / `date_month`）。
+    /// `None` = 不分组，列表 SQL 与历史逐字一致；`Some` = 先按组排序、组内再按 `sort`，最后分页。
+    pub group_by: Option<String>,
+}
+
+/// 批三：分组键白名单（顺序即界面展示顺序）。
+pub const GROUP_BY_VALUES: &[&str] = &[
+    "doc_kind",
+    "category",
+    "counterparty",
+    "status",
+    "date_month",
+];
+
+/// 批三：排序白名单（全部允许的字符串；错误信息里原样列出）。
+pub const SORT_VALUES: &[&str] = &[
+    "date_desc",
+    "date_asc",
+    "amount_desc",
+    "amount_asc",
+    "counterparty_desc",
+    "counterparty_asc",
+    "description_desc",
+    "description_asc",
+    "created_at_desc",
+    "created_at_asc",
+    "updated_at_desc",
+    "updated_at_asc",
+    // 兼容批三前的历史排序值（前端旧代码/旧测试仍可能传）。
+    "updated_desc",
+    "exported_at_desc",
+    "exported_at_asc",
+    "status_desc",
+    "status_asc",
+];
+
+/// 批三：分组后的组键与组内条数（组头渲染与「分组条数之和 = total」断言用）。
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VoucherGroupCount {
+    pub key: String,
+    pub count: u64,
+}
+
+/// 批三：带分组的列表页（无分组仍走历史 `list`，本结构只在 `group_by` 时使用）。
+#[derive(Debug, Clone, Default)]
+pub struct VoucherListPage {
+    pub items: Vec<Voucher>,
+    pub total: u64,
+    pub group_total: u64,
+    pub groups: Vec<VoucherGroupCount>,
+    /// voucher.id -> 组键；前端据此判断跨页组头是否延续（第 2 页首行同键则不重复组头）。
+    pub group_keys: HashMap<i64, String>,
 }
 
 impl VoucherQuery {
@@ -93,16 +149,129 @@ impl VoucherQuery {
         Ok(())
     }
 
-    /// ORDER BY 子句（默认与历史行为完全一致：日期倒序 + id 倒序作稳定次序）
-    fn order_by(&self) -> &'static str {
-        match self.sort.as_deref() {
-            Some("date_asc") => "ORDER BY voucher_date ASC, id ASC",
-            // 金额为空的排在最后（NULL 在 SQLite 的 ASC 里最小，DESC 里最大 → 显式处理）
-            Some("amount_desc") => "ORDER BY amount_cents IS NULL, amount_cents DESC, id DESC",
-            Some("amount_asc") => "ORDER BY amount_cents IS NULL, amount_cents ASC, id DESC",
-            Some("updated_desc") => "ORDER BY updated_at DESC, id DESC",
-            _ => "ORDER BY voucher_date DESC, id DESC",
+    /// 校验分组键白名单；非法值列出可用值。
+    pub fn validate_group_by(&self) -> Result<()> {
+        let Some(g) = self.group_by.as_deref() else {
+            return Ok(());
+        };
+        if GROUP_BY_VALUES.contains(&g) {
+            return Ok(());
         }
+        Err(CoreError::Invalid(format!(
+            "未知的分组键「{g}」（可用：{}）",
+            GROUP_BY_VALUES.join(" / ")
+        )))
+    }
+
+    /// 校验排序白名单；历史 5 个取值仍兼容。
+    pub fn validate_sort(&self) -> Result<()> {
+        let Some(s) = self.sort.as_deref() else {
+            return Ok(());
+        };
+        if SORT_VALUES.contains(&s) {
+            return Ok(());
+        }
+        Err(CoreError::Invalid(format!(
+            "未知的排序值「{s}」（可用：{}）",
+            SORT_VALUES.join(" / ")
+        )))
+    }
+
+    /// 排序项（不含 `ORDER BY`）。所有分支都带 id 兜底，保证跨页稳定。
+    fn sort_terms(&self) -> Result<String> {
+        self.validate_sort()?;
+        let terms = match self.sort.as_deref().unwrap_or("date_desc") {
+            "date_asc" => "voucher_date ASC, id ASC",
+            "date_desc" => "voucher_date DESC, id DESC",
+            // 金额为空的排在最后（NULL 在 SQLite 的 ASC 里最小，DESC 里最大 → 显式处理）
+            "amount_desc" => "amount_cents IS NULL, amount_cents DESC, id DESC",
+            "amount_asc" => "amount_cents IS NULL, amount_cents ASC, id DESC",
+            "counterparty_desc" => "counterparty DESC, id DESC",
+            "counterparty_asc" => "counterparty ASC, id ASC",
+            "description_desc" => "description DESC, id DESC",
+            "description_asc" => "description ASC, id ASC",
+            "created_at_desc" => "created_at DESC, id DESC",
+            "created_at_asc" => "created_at ASC, id ASC",
+            "updated_at_desc" | "updated_desc" => "updated_at DESC, id DESC",
+            "updated_at_asc" => "updated_at ASC, id ASC",
+            "exported_at_desc" => "EXPORTED_AT IS NULL, EXPORTED_AT DESC, id DESC",
+            "exported_at_asc" => "EXPORTED_AT IS NULL, EXPORTED_AT ASC, id ASC",
+            "status_desc" => "status DESC, id DESC",
+            "status_asc" => "status ASC, id ASC",
+            // validate_sort 已拦截；保留兜底避免未来漏改时静默按默认排序。
+            _ => "voucher_date DESC, id DESC",
+        };
+        Ok(terms.replace(
+            "EXPORTED_AT",
+            "(SELECT MAX(eb.created_at) FROM export_items ei \
+             JOIN export_batches eb ON eb.id = ei.batch_id \
+             WHERE ei.voucher_id = vouchers.id)",
+        ))
+    }
+
+    /// 分组表达式（与 `DocKind::from_doc_type` 的读时映射同口径）。
+    fn group_expr(&self) -> Result<&'static str> {
+        self.validate_group_by()?;
+        let expr = match self.group_by.as_deref() {
+            None => return Err(CoreError::Invalid("未指定分组键".into())),
+            Some("doc_kind") => {
+                "CASE (SELECT ve.doc_type FROM voucher_ext ve \
+                  WHERE ve.voucher_id = vouchers.id AND ve.deleted_at IS NULL) \
+                  WHEN '应收' THEN 'receivable' \
+                  WHEN '应付' THEN 'payable' \
+                  WHEN '电费' THEN 'utility' \
+                  WHEN '合同' THEN 'contract' \
+                  WHEN '发票' THEN 'invoice' \
+                  WHEN '资金收' THEN 'receipt' \
+                  WHEN '资金付' THEN 'payment' \
+                  ELSE '' END"
+            }
+            Some("category") => {
+                "COALESCE((SELECT ve.category FROM voucher_ext ve \
+                  WHERE ve.voucher_id = vouchers.id AND ve.deleted_at IS NULL), '')"
+            }
+            Some("counterparty") => "COALESCE(TRIM(vouchers.counterparty), '')",
+            Some("status") => "vouchers.status",
+            Some("date_month") => "substr(vouchers.voucher_date, 1, 7)",
+            // validate_group_by 已拦截。
+            Some(_) => "",
+        };
+        Ok(expr)
+    }
+
+    /// 分组方向：月份按新到旧；其余按键升序（空串自然排最前）。
+    fn group_dir(&self) -> &'static str {
+        match self.group_by.as_deref() {
+            // 月份组的方向跟随日期排序，保证「组头顺序」与「行顺序」一致。
+            Some("date_month") => {
+                if self.sort.as_deref() == Some("date_asc") {
+                    "ASC"
+                } else {
+                    "DESC"
+                }
+            }
+            _ => "ASC",
+        }
+    }
+
+    /// ORDER BY 子句。无分组时与历史逐字一致；有分组时先组、组内再排序。
+    fn order_by(&self) -> Result<String> {
+        let sort = self.sort_terms()?;
+        if self.group_by.is_none() {
+            return Ok(format!("ORDER BY {sort}"));
+        }
+        // 月份组按日期排序即可保证同月连续（ISO 日期字典序=时间序），且能走
+        // `idx_vouchers_date` 覆盖索引，不产生全表 TEMP B-TREE。
+        if self.group_by.as_deref() == Some("date_month")
+            && matches!(
+                self.sort.as_deref().unwrap_or("date_desc"),
+                "date_asc" | "date_desc"
+            )
+        {
+            return Ok(format!("ORDER BY {sort}"));
+        }
+        let group = self.group_expr()?;
+        Ok(format!("ORDER BY {group} {}, {sort}", self.group_dir()))
     }
 }
 
@@ -367,6 +536,7 @@ pub fn set_attachment_required(conn: &Connection, id: i64, required: bool) -> Re
 /// 分页列表，返回 (当前页数据, 总条数)
 pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> {
     let (where_sql, bind) = build_filter_where(q)?;
+    let order = q.order_by()?;
 
     let total: u64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM vouchers {where_sql}"),
@@ -378,8 +548,7 @@ pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> 
     let page = q.page().max(1);
     let offset = ((page - 1) * page_size) as i64;
     let sql = format!(
-        "SELECT {COLS} FROM vouchers {where_sql} {} LIMIT {page_size} OFFSET {offset}",
-        q.order_by()
+        "SELECT {COLS} FROM vouchers {where_sql} {order} LIMIT {page_size} OFFSET {offset}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
@@ -390,13 +559,104 @@ pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> 
     Ok((items, total))
 }
 
+/// 批三：带分组的列表页（先分组、组内排序、再分页）。
+///
+/// 与 `list` 分开实现，保证**不传分组时**走 `list` 的历史 SQL（逐字不变）。
+/// 返回每行的组键与组内条数，前端据此渲染组头；第 2 页若首行键等于第 1 页末行键，
+/// 即表示同一组跨页延续，不应重复组头。
+/// 供命令层直接分组的便捷包装；DB 访问仍留在仓储层。
+pub fn list_grouped_ctx(ctx: &crate::CoreContext, q: &VoucherQuery) -> Result<VoucherListPage> {
+    ctx.db.with_conn(|conn| list_grouped(conn, q))
+}
+
+pub fn list_grouped(conn: &Connection, q: &VoucherQuery) -> Result<VoucherListPage> {
+    if q.group_by.is_none() {
+        return Err(CoreError::Invalid("未指定分组键".into()));
+    }
+    let (where_sql, bind) = build_filter_where(q)?;
+    let group = q.group_expr()?;
+    // 组内排序：不再重复组键，直接按用户排序；这样每组的页查询能走
+    // `idx_vouchers_date` 等索引，避免对全表做 ORDER BY 临时表。
+    let within = format!("ORDER BY {}", q.sort_terms()?);
+
+    let total: u64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM vouchers {where_sql}"),
+        rusqlite::params_from_iter(bind.iter()),
+        |r| r.get::<_, i64>(0),
+    )? as u64;
+
+    let groups_sql = format!(
+        "SELECT {group} AS group_key, COUNT(*) FROM vouchers {where_sql} \
+         GROUP BY group_key ORDER BY group_key {}",
+        q.group_dir()
+    );
+    let mut stmt = conn.prepare(&groups_sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
+    let mut groups = Vec::new();
+    while let Some(r) = rows.next()? {
+        groups.push(VoucherGroupCount {
+            key: r.get(0)?,
+            count: r.get::<_, i64>(1)?.max(0) as u64,
+        });
+    }
+    let group_total = groups.len() as u64;
+
+    let page_size = q.page_size() as u64;
+    let page = q.page() as u64;
+    let offset = (page - 1) * page_size;
+    let end = offset + page_size;
+    let mut items = Vec::new();
+    let mut group_keys = HashMap::new();
+    let mut cursor = 0u64;
+    for g in &groups {
+        let group_start = cursor;
+        let group_end = cursor + g.count;
+        cursor = group_end;
+        if group_end <= offset {
+            continue;
+        }
+        if group_start >= end {
+            break;
+        }
+        let local_offset = offset.saturating_sub(group_start);
+        let local_limit = group_end.min(end) - group_start - local_offset;
+        if local_limit == 0 {
+            continue;
+        }
+        // 先按组取出本页所需的 id/行，再回表；WHERE 里的组表达式保证只扫该组。
+        let connector = if where_sql.is_empty() { "WHERE" } else { "AND" };
+        let sql = format!(
+            "SELECT {COLS} FROM vouchers {where_sql} {connector} ({group}) = ? {within} \
+             LIMIT {local_limit} OFFSET {local_offset}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(
+            bind.iter().chain(std::iter::once(&g.key)),
+        ))?;
+        while let Some(r) = rows.next()? {
+            let v = row_to_voucher(r)?;
+            group_keys.insert(v.id, g.key.clone());
+            items.push(v);
+        }
+    }
+    Ok(VoucherListPage {
+        items,
+        total,
+        group_total,
+        groups,
+        group_keys,
+    })
+}
+
 /// 按当前筛选**只取 id**（顺序与列表一致）。
 ///
 /// 用途（v0.18 仪表盘批）：列表页「按筛选全选 N 条」——跨页选择集只需 id，
 /// 不必把整页对象拉回前端；批删/批改仍是既有写路径，不新增写命令。
 pub fn list_ids(conn: &Connection, q: &VoucherQuery) -> Result<Vec<i64>> {
     let (where_sql, bind) = build_filter_where(q)?;
-    let sql = format!("SELECT id FROM vouchers {where_sql} ORDER BY voucher_date DESC, id DESC");
+    // 跨页全选只关心集合；顺序固定日期倒序，不随用户排序/分组变化。
+    let order = "ORDER BY voucher_date DESC, id DESC";
+    let sql = format!("SELECT id FROM vouchers {where_sql} {order}");
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
     let mut out = Vec::new();
@@ -434,6 +694,8 @@ pub fn get_many(conn: &Connection, ids: &[i64]) -> Result<Vec<Voucher>> {
 /// 返回 ("WHERE ..." 或空串, 绑定参数列表)。
 fn build_filter_where(q: &VoucherQuery) -> Result<(String, Vec<String>)> {
     q.validate_doc_kinds()?;
+    q.validate_group_by()?;
+    q.validate_sort()?;
     let mut where_clauses: Vec<String> = Vec::new();
     let mut bind: Vec<String> = Vec::new();
 
