@@ -4,8 +4,8 @@
  * 结构化提取预览（日期/金额/对方账户/商家）+ 置信度标签 + 单字段/全部填入。
  * 「填入」只通知父组件改表单值，落库仍由父组件「保存」决定。
  */
-import { computed } from "vue";
-import type { ExtractedFields } from "../api/client";
+import { computed, onMounted, ref, watch } from "vue";
+import type { ExtractedFields, FieldWarning } from "../api/client";
 import CollapsiblePanel from "./CollapsiblePanel.vue";
 import ConfidenceTag from "./ConfidenceTag.vue";
 import FluentIcon from "./FluentIcon.vue";
@@ -28,7 +28,40 @@ const extractedCount = computed(() => {
   return [f.date, f.amountCents, f.counterparty, f.merchant].filter((v) => v != null && v !== "")
     .length;
 });
-const badge = computed(() => (extractedCount.value ? `识别到 ${extractedCount.value} 项` : ""));
+const panel = ref<InstanceType<typeof CollapsiblePanel> | null>(null);
+
+/**
+ * 字段警示（批四-F）：后端 `warnings` 的 `message` 原样展示 —— 不吞、不改写、不阻断填单。
+ * 按 `field/code` 去重（后端追加时已去过一次，这里兜预览/填单两条路径拼接后的重复）。
+ */
+const warnings = computed<FieldWarning[]>(() => {
+  const seen = new Set<string>();
+  const out: FieldWarning[] = [];
+  for (const w of props.extracted?.warnings ?? []) {
+    if (!w || !w.message) continue;
+    const key = `${w.field}/${w.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(w);
+  }
+  return out;
+});
+
+const badge = computed(() => {
+  const parts: string[] = [];
+  if (extractedCount.value) parts.push(`识别到 ${extractedCount.value} 项`);
+  // 折叠时也要让人看出「有字段要确认」，否则等于没提示
+  if (warnings.value.length) parts.push(`⚠ ${warnings.value.length} 条提示`);
+  return parts.join(" · ");
+});
+
+/** 有警示就自动展开面板：默认折叠（B 批既定行为）会让人看不到提示 */
+function openIfWarned() {
+  if (warnings.value.length) panel.value?.expand();
+}
+// 挂载即带警示（预览先于卡片返回）+ 之后才回来（父组件异步取预览）两种情况都要展开
+onMounted(openIfWarned);
+watch(warnings, openIfWarned);
 
 /** 引擎来源标签：让人知道这次是谁认出来的（云端更准、本地离线） */
 const engineLabel = computed(() => ocrEngineLabel(props.extracted?.engine));
@@ -41,7 +74,12 @@ const hasExtracted = computed(() => {
 </script>
 
 <template>
-  <CollapsiblePanel v-if="hasExtracted || fieldsBusy" title="识别结果" :badge="badge">
+  <CollapsiblePanel
+    ref="panel"
+    v-if="hasExtracted || fieldsBusy || warnings.length"
+    title="识别结果"
+    :badge="badge"
+  >
     <template #actions>
       <button class="btn btn-sm btn-primary" v-if="hasExtracted" @click="emit('applyAll')">
         <FluentIcon name="flash" :size="14" />全部填入
@@ -60,6 +98,19 @@ const hasExtracted = computed(() => {
           <span v-if="engineLabel" class="tag">{{ engineLabel }}</span>
           <span v-if="extracted.statementList">
             疑似流水/明细列表页：金额与对方已留空，请按实际业务手动填写。
+          </span>
+        </div>
+        <!-- 批四-F：字段警示（非阻断）。文案直接用后端 message，不吞不改写 -->
+        <div v-if="warnings.length" class="ext-warn" data-ocr-warnings>
+          <span
+            v-for="w in warnings"
+            :key="`${w.field}/${w.code}`"
+            class="ext-warn-item"
+            :data-warn-field="w.field"
+            :data-warn-code="w.code"
+          >
+            <FluentIcon name="warning" :size="14" />
+            {{ w.message }}
           </span>
         </div>
         <div class="ext-row">
@@ -190,5 +241,21 @@ const hasExtracted = computed(() => {
 
 .ext-note-warn {
   color: var(--warning);
+}
+
+/* 字段警示（批四-F）：非阻断提示，文案来自后端 message，颜色用警告令牌 */
+.ext-warn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 8px;
+  font-size: var(--fs-caption);
+  color: var(--warning);
+}
+
+.ext-warn-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

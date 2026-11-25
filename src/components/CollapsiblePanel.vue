@@ -32,7 +32,11 @@ function collapse() {
   open.value = false;
 }
 
-defineExpose({ collapse, isOpen: () => open.value });
+function expand() {
+  open.value = true;
+}
+
+defineExpose({ collapse, expand, isOpen: () => open.value });
 </script>
 
 <template>

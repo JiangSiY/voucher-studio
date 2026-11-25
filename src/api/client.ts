@@ -404,6 +404,21 @@ export interface ExtractedFields {
   engine?: string | null;
   /** v0.23.1：疑似流水/明细列表页 —— 金额与对方被刻意留空，请手动填写 */
   statementList?: boolean;
+  /**
+   * 不阻断填单的字段警示（批四-F）：OCR 照填，但要让用户看到「这字段要你确认」。
+   * 当前只有 `date` / `period_locked`（日期落在已锁期间）；缺省视为空数组。
+   */
+  warnings?: FieldWarning[];
+}
+
+/** 机器可读的字段警示：`code` 稳定可用于分支，`message` 是给用户看的中文原文 */
+export interface FieldWarning {
+  /** 出问题的字段名（目前只有 `date`） */
+  field: string;
+  /** 稳定代码（目前只有 `period_locked`），前端按 code 决定提示样式 */
+  code: string;
+  /** 中文提示，直接展示后端原文（不吞、不改写） */
+  message: string;
 }
 
 export interface RecoveryReport {
