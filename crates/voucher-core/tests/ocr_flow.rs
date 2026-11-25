@@ -526,3 +526,96 @@ fn import_runs_cloud_ocr_in_parallel_chunks() -> Result<()> {
         Ok(())
     })
 }
+
+/// 批四-D（2026-11-25 用户拍板「C 折中」）：OCR 日期落在已锁期间，
+/// 日期照填，但 `warnings` 必须带机器可读的 `date/period_locked`，不静默、不拒填。
+#[test]
+fn locked_period_date_annotation_carries_warning_and_keeps_date() -> Result<()> {
+    use voucher_core::services::{ocr_fields, period};
+
+    let (_dir, ctx) = test_ctx();
+    period::lock_period(&ctx, "2026-08")?;
+
+    let mut f = ocr_fields::ExtractedFields {
+        date: Some("2026-08-19".into()),
+        ..Default::default()
+    };
+    ocr_fields::annotate_period_lock(&ctx, &mut f)?;
+    assert_eq!(f.date.as_deref(), Some("2026-08-19"), "日期必须照填/照返回");
+    assert_eq!(f.warnings.len(), 1, "必须有机器可读警示：{:?}", f.warnings);
+    assert_eq!(f.warnings[0].field, "date");
+    assert_eq!(f.warnings[0].code, ocr_fields::WARNING_PERIOD_LOCKED);
+    assert_eq!(f.warnings[0].message, "期间已锁，请确认");
+
+    let json = serde_json::to_value(&f)?;
+    assert_eq!(json["warnings"][0]["code"], "period_locked");
+    assert_eq!(json["warnings"][0]["message"], "期间已锁，请确认");
+
+    // 未锁期间：同一日期不再带 warning
+    period::unlock_period(&ctx, "2026-08")?;
+    let mut f2 = ocr_fields::ExtractedFields {
+        date: Some("2026-08-19".into()),
+        ..Default::default()
+    };
+    ocr_fields::annotate_period_lock(&ctx, &mut f2)?;
+    assert!(f2.warnings.is_empty(), "未锁期间不得有 period warning");
+    Ok(())
+}
+
+#[test]
+fn locked_period_date_autofill_keeps_date_and_returns_warning() -> Result<()> {
+    use voucher_core::db::repos::{attachment_repo, ocr_field_cache_repo};
+    use voucher_core::services::{ocr_fields, period};
+
+    let (dir, ctx) = test_ctx();
+    let img = dir.path().join("locked-autofill.png");
+    make_png(&img);
+    let imported = ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false)?;
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    ctx.db.with_conn(|conn| {
+        attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some("日期 2026-08-19"))
+    })?;
+    ctx.db.with_conn(|conn| {
+        ocr_field_cache_repo::upsert(
+            conn,
+            &att.file_hash,
+            "deepseek",
+            "deepseek-flash",
+            r#"{"date":"2026-08-19","amount":"88.00"}"#,
+        )
+    })?;
+    period::lock_period(&ctx, "2026-08")?;
+
+    let applied =
+        ocr_fields::apply_for_attachment(&ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)?;
+    assert_eq!(applied.date.as_deref(), Some("2026-08-19"));
+    assert_eq!(applied.warnings.len(), 1, "自动填单也要返回 warning");
+    assert_eq!(applied.warnings[0].code, ocr_fields::WARNING_PERIOD_LOCKED);
+
+    let detail = voucher_mgr::get_detail(&ctx, v.voucher_id)?;
+    assert_eq!(detail.voucher.voucher_date, "2026-08-19", "日期必须照填");
+    Ok(())
+}
+
+#[test]
+fn unlocked_or_missing_date_has_no_period_warning() -> Result<()> {
+    use voucher_core::services::{ocr_fields, period};
+
+    let (_dir, ctx) = test_ctx();
+    period::lock_period(&ctx, "2026-08")?;
+
+    // 无日期
+    let mut no_date = ocr_fields::ExtractedFields::default();
+    ocr_fields::annotate_period_lock(&ctx, &mut no_date)?;
+    assert!(no_date.warnings.is_empty());
+
+    // 日期不在任何已锁期间
+    let mut unlocked = ocr_fields::ExtractedFields {
+        date: Some("2026-09-01".into()),
+        ..Default::default()
+    };
+    ocr_fields::annotate_period_lock(&ctx, &mut unlocked)?;
+    assert!(unlocked.warnings.is_empty());
+    Ok(())
+}

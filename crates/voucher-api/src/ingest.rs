@@ -68,7 +68,10 @@ pub fn ocr_preview_fields(
     ctx: &CoreContext,
     attachment_id: i64,
 ) -> ApiResult<ocr_fields::ExtractedFields> {
-    core(qsvc::ocr_preview(ctx, attachment_id))
+    // 期间锁只在预览结果上标注，不改变既有 `period::ensure_dates_open` 的拦截范围。
+    let mut fields = core(qsvc::ocr_preview(ctx, attachment_id))?;
+    core(ocr_fields::annotate_period_lock(ctx, &mut fields))?;
+    Ok(fields)
 }
 
 pub fn run_ocr_pending(ctx: &CoreContext, limit: Option<u32>) -> ApiResult<usize> {

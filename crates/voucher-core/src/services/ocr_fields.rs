@@ -13,7 +13,7 @@ use std::path::Path;
 
 use rusqlite::params;
 
-use crate::db::repos::{attachment_repo, snapshot_repo, voucher_repo};
+use crate::db::repos::{attachment_repo, period_repo, snapshot_repo, voucher_repo};
 use crate::models::{Attachment, VoucherUpdate};
 use crate::services::{naming, voucher_mgr};
 use crate::{CoreContext, Result};
@@ -59,6 +59,21 @@ pub struct FieldConfidence {
     pub merchant: Option<Confidence>,
 }
 
+/// 机器可读的字段警示（不阻断填单，供结果卡/调用方提示用户确认）
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldWarning {
+    /// 出问题的字段名（目前只有 `date`）
+    pub field: String,
+    /// 稳定代码，前端按 code 决定提示样式
+    pub code: String,
+    /// 中文提示
+    pub message: String,
+}
+
+/// 期间已锁的稳定 warning code
+pub const WARNING_PERIOD_LOCKED: &str = "period_locked";
+
 /// 从 OCR 文本中抽取的结构化字段
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +96,47 @@ pub struct ExtractedFields {
     /// 疑似「流水 / 明细列表页」：一张图里排着多笔交易，任何单一金额/对方都只是其中一行，
     /// 因此金额与对方被刻意留空、日期降为低置信（`should_autofill` 不会写），由用户自己判断。
     pub statement_list: bool,
+    /// 不阻断填单的机器可读警示（如 `date` 落在已锁期间）。
+    /// 默认空；只有预览/填单入口在拿到 `ctx` 后追加。
+    pub warnings: Vec<FieldWarning>,
+}
+
+/// 日期若落在已锁期间，追加 `date/period_locked` 警示；只读，不改日期。
+///
+/// 口径（2026-11-25 用户拍板「C 折中」）：OCR 自动填单照填，但必须让调用方/结果卡
+/// 看到「期间已锁，请确认」；`period::ensure_dates_open` 仍只拦人工写入口。
+pub fn annotate_period_lock_conn(
+    conn: &rusqlite::Connection,
+    fields: &mut ExtractedFields,
+) -> Result<()> {
+    let Some(date) = fields.date.as_deref() else {
+        return Ok(());
+    };
+    let Some(period) = crate::services::period::period_of(date) else {
+        return Ok(());
+    };
+    if !period_repo::is_locked(conn, &period)? {
+        return Ok(());
+    }
+    if fields
+        .warnings
+        .iter()
+        .any(|w| w.field == "date" && w.code == WARNING_PERIOD_LOCKED)
+    {
+        return Ok(());
+    }
+    fields.warnings.push(FieldWarning {
+        field: "date".to_string(),
+        code: WARNING_PERIOD_LOCKED.to_string(),
+        message: "期间已锁，请确认".to_string(),
+    });
+    Ok(())
+}
+
+/// [`annotate_period_lock_conn`] 的 `CoreContext` 版本（自行取短锁）。
+pub fn annotate_period_lock(ctx: &CoreContext, fields: &mut ExtractedFields) -> Result<()> {
+    ctx.db
+        .with_conn(|conn| annotate_period_lock_conn(conn, fields))
 }
 
 /// 金额标签优先级：靠前的优先命中。注意「价税合计」必须排在「合计」之前——
@@ -770,14 +826,14 @@ pub fn apply_for_attachment(
     voucher_id: i64,
     attachment_id: i64,
     mode: FillMode,
-) -> Result<()> {
+) -> Result<ExtractedFields> {
     let attachment = ctx.db.with_conn(|conn| {
         attachment_repo::get(conn, attachment_id)?
             .ok_or_else(|| crate::CoreError::NotFound(format!("附件 {attachment_id} 不存在")))
     })?;
     let text = attachment.ocr_text.as_deref().unwrap_or("");
     if text.trim().is_empty() {
-        return Ok(());
+        return Ok(ExtractedFields::default());
     }
 
     // 三层优先级（v0.23）：
@@ -817,9 +873,22 @@ pub fn apply_for_attachment(
         suppress_for_statement_list(&mut fields);
         log::info!("疑似流水/明细列表页，跳过金额与对方的自动填写（附件 {attachment_id}）");
     }
+    // 期间锁只做标注：日期照填，warning 随返回值/预览暴露给调用方，不阻断。
+    // 即便查锁失败也不能影响已完成的 OCR 填单。
+    if let Err(e) = annotate_period_lock(ctx, &mut fields) {
+        log::warn!("检查期间锁失败（附件 {attachment_id}），按未锁继续填单：{e}");
+    }
+    for w in &fields.warnings {
+        log::warn!(
+            "OCR 自动填单警示（凭证 {voucher_id}，附件 {attachment_id}）：{}/{} — {}",
+            w.field,
+            w.code,
+            w.message
+        );
+    }
     apply_fields(ctx, voucher_id, &fields, mode)?;
     semantic_rename(ctx, voucher_id, &attachment)?;
-    Ok(())
+    Ok(fields)
 }
 
 /// 云端结构化要素 → `ExtractedFields`（v0.23）
