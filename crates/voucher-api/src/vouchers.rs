@@ -33,7 +33,7 @@ pub fn create_record_with_attachment(
     ))
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoucherListResult {
     pub items: Vec<Voucher>,

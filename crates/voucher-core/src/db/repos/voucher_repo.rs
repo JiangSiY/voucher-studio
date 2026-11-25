@@ -6,6 +6,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{NewVoucher, Voucher, VoucherStatus, VoucherUpdate};
+use crate::services::doc_kind::DocKind;
 use crate::utils::paths::{now_iso, today};
 use crate::{CoreError, Result};
 
@@ -70,9 +71,28 @@ pub struct VoucherQuery {
     pub attachment_required: Option<bool>,
     /// 排序：`date_desc`（默认，与历史一致）| `date_asc` | `updated_desc` | `amount_desc` | `amount_asc`
     pub sort: Option<String>,
+    /// 批二：按文档类型筛选（七类小写代码；空串表示「未分类」= 无 voucher_ext 行或 doc_type 无法映射）。
+    /// 空数组 = 不按类型筛；元素在 `build_filter_where` 入口统一走白名单校验。
+    pub doc_kinds: Vec<String>,
 }
 
 impl VoucherQuery {
+    /// 校验 `doc_kinds` 白名单：七类小写代码或空串（未分类）。
+    /// 非法值返回 `Invalid`，并在消息里列出可用取值（与 `DocKind::parse` 的措辞一致）。
+    pub fn validate_doc_kinds(&self) -> Result<()> {
+        for kind in &self.doc_kinds {
+            if kind.is_empty() || DocKind::ALL.iter().any(|k| k.as_str() == kind) {
+                continue;
+            }
+            let available: Vec<&str> = DocKind::ALL.iter().map(|k| k.as_str()).collect();
+            return Err(CoreError::Invalid(format!(
+                "未知的 doc_kind 筛选「{kind}」（可用：{}；空串=未分类）",
+                available.join(" / ")
+            )));
+        }
+        Ok(())
+    }
+
     /// ORDER BY 子句（默认与历史行为完全一致：日期倒序 + id 倒序作稳定次序）
     fn order_by(&self) -> &'static str {
         match self.sort.as_deref() {
@@ -114,6 +134,8 @@ pub struct RowMeta {
     pub booked: bool,
     pub batch_id: Option<i64>,
     pub attachment_required: bool,
+    /// 批二：读时由 `voucher_ext.doc_type` 派生；无扩展行或无法映射时为 `""`（前端显示「未分类」）。
+    pub doc_kind: String,
 }
 
 /// 批量取行级元数据；ids 为空时返回空 map。
@@ -122,19 +144,26 @@ pub fn row_meta(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, RowMeta>>
     for chunk in ids.chunks(500) {
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!(
-            "SELECT id, ledger_booked_at IS NOT NULL, import_batch_id, attachment_required
-             FROM vouchers WHERE id IN ({placeholders})"
+            "SELECT vouchers.id, vouchers.ledger_booked_at IS NOT NULL, vouchers.import_batch_id,
+                    vouchers.attachment_required, COALESCE(ve.doc_type, '')
+             FROM vouchers
+             LEFT JOIN voucher_ext ve ON ve.voucher_id = vouchers.id AND ve.deleted_at IS NULL
+             WHERE vouchers.id IN ({placeholders})"
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
         while let Some(r) = rows.next()? {
             let booked: i64 = r.get(1)?;
+            let doc_type: String = r.get(4)?;
             out.insert(
                 r.get(0)?,
                 RowMeta {
                     booked: booked != 0,
                     batch_id: r.get(2)?,
                     attachment_required: r.get::<_, i64>(3)? != 0,
+                    doc_kind: DocKind::from_doc_type(&doc_type)
+                        .map(|k| k.as_str().to_string())
+                        .unwrap_or_default(),
                 },
             );
         }
@@ -337,7 +366,7 @@ pub fn set_attachment_required(conn: &Connection, id: i64, required: bool) -> Re
 
 /// 分页列表，返回 (当前页数据, 总条数)
 pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> {
-    let (where_sql, bind) = build_filter_where(q);
+    let (where_sql, bind) = build_filter_where(q)?;
 
     let total: u64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM vouchers {where_sql}"),
@@ -366,7 +395,7 @@ pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> 
 /// 用途（v0.18 仪表盘批）：列表页「按筛选全选 N 条」——跨页选择集只需 id，
 /// 不必把整页对象拉回前端；批删/批改仍是既有写路径，不新增写命令。
 pub fn list_ids(conn: &Connection, q: &VoucherQuery) -> Result<Vec<i64>> {
-    let (where_sql, bind) = build_filter_where(q);
+    let (where_sql, bind) = build_filter_where(q)?;
     let sql = format!("SELECT id FROM vouchers {where_sql} ORDER BY voucher_date DESC, id DESC");
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
@@ -403,7 +432,8 @@ pub fn get_many(conn: &Connection, ids: &[i64]) -> Result<Vec<Voucher>> {
 
 /// 构造筛选 WHERE 子句（list 与 neighbor 共用同一口径，保证编辑页导航与列表所见一致）。
 /// 返回 ("WHERE ..." 或空串, 绑定参数列表)。
-fn build_filter_where(q: &VoucherQuery) -> (String, Vec<String>) {
+fn build_filter_where(q: &VoucherQuery) -> Result<(String, Vec<String>)> {
+    q.validate_doc_kinds()?;
     let mut where_clauses: Vec<String> = Vec::new();
     let mut bind: Vec<String> = Vec::new();
 
@@ -553,6 +583,35 @@ fn build_filter_where(q: &VoucherQuery) -> (String, Vec<String>) {
         None => {}
     }
 
+    // 批二：按 doc_kind 筛选。SQL 必须与 `DocKind::from_doc_type` 的读时映射完全同口径：
+    // - 七类各自对应既有 doc_type；仓库属台账维度，映射为未分类（§3.6）；
+    // - 空串 = 无 voucher_ext 行、doc_type 为空、或 doc_type 无法映射（历史遗留值如「项目」）。
+    if !q.doc_kinds.is_empty() {
+        // 等价子查询（不用 JOIN）：避免 `updated_at` / `id` 等列名与 `voucher_ext` 冲突，
+        // 也让「不传 doc_kinds」时 SQL 与历史逐字一致。
+        let ext_doc_type = "(SELECT ve.doc_type FROM voucher_ext ve \
+             WHERE ve.voucher_id = vouchers.id AND ve.deleted_at IS NULL)";
+        let mut groups: Vec<String> = Vec::new();
+        for kind in &q.doc_kinds {
+            match kind.as_str() {
+                "" => groups.push(format!(
+                    "({ext_doc_type} IS NULL OR TRIM({ext_doc_type}) = '' OR {ext_doc_type} NOT IN ('应收','应付','电费','合同','发票','资金收','资金付'))"
+                )),
+                "receivable" => groups.push(format!("{ext_doc_type} = '应收'")),
+                // §3.6：仓库是台账维度（11 仓库下拉 / 01 类型选项），不并入 payable。
+                "payable" => groups.push(format!("{ext_doc_type} = '应付'")),
+                "utility" => groups.push(format!("{ext_doc_type} = '电费'")),
+                "contract" => groups.push(format!("{ext_doc_type} = '合同'")),
+                "invoice" => groups.push(format!("{ext_doc_type} = '发票'")),
+                "receipt" => groups.push(format!("{ext_doc_type} = '资金收'")),
+                "payment" => groups.push(format!("{ext_doc_type} = '资金付'")),
+                // validate_doc_kinds 已拦截；这里保留兜底，避免未来新增 DocKind 时静默漏筛。
+                _ => groups.push("0 = 1".to_string()),
+            }
+        }
+        where_clauses.push(format!("({})", groups.join(" OR ")));
+    }
+
     // v0.22.3：无图凭证——没有任何附件。`attachments.voucher_id` 唯一索引保证每张最多一图，
     // 因此 EXISTS 即"有图"，NOT EXISTS 即"无图"。
     if q.no_image {
@@ -593,7 +652,7 @@ fn build_filter_where(q: &VoucherQuery) -> (String, Vec<String>) {
     } else {
         format!("WHERE {}", where_clauses.join(" AND "))
     };
-    (where_sql, bind)
+    Ok((where_sql, bind))
 }
 
 /// 相邻凭证信息（编辑页上下文导航用）
@@ -622,7 +681,7 @@ pub fn neighbor(conn: &Connection, id: i64, q: &VoucherQuery) -> Result<VoucherN
         )
         .map_err(|_| CoreError::NotFound(format!("凭证 {id} 不存在")))?;
 
-    let (where_sql, filter_bind) = build_filter_where(q);
+    let (where_sql, filter_bind) = build_filter_where(q)?;
     // 键参数（日期/ID）追加在筛选参数之后；同一条 SQL 内编号参数可复用
     let di = filter_bind.len() + 1;
     let ii = filter_bind.len() + 2;
