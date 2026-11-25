@@ -4,7 +4,6 @@
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { isTauri } from "../../api/env";
 import { useInboxStore } from "../../stores/inbox";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
@@ -119,7 +118,7 @@ async function logout() {
           <FluentIcon name="help" :size="14" /> 帮助与快捷键
         </button>
         <button
-          v-if="!isTauri && session.authRequired"
+          v-if="session.authRequired"
           class="shell-menu-item"
           type="button"
           role="menuitem"

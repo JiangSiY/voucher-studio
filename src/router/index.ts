@@ -79,7 +79,7 @@ export const router = createRouter({
 });
 
 /**
- * 网页版会话守卫：桌面版（isTauri）永远放行；网页版未登录一律回 /login。
+ * 会话守卫：纯 Web 未登录一律回 /login（桌面壳的"免登录放行"分支已随壳退役）。
  * `session.refresh()` 只在首次导航时 await 一次，之后只看内存状态。
  */
 router.beforeEach(async (to) => {

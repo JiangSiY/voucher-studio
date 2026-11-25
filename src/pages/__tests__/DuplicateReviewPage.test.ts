@@ -25,11 +25,6 @@ vi.mock("../../api/client", () => ({
   },
 }));
 
-// 无桌面宿主：asset 转换与事件监听都 mock 掉
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: (p: string) => `asset://localhost/${p}`,
-}));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: vi.fn() }),

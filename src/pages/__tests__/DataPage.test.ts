@@ -22,13 +22,9 @@ vi.mock("../../api/client", () => ({
     listImportBatches: vi.fn(),
     setLedgerBooked: vi.fn(),
   },
-  isTauri: false,
 }));
 
-// 无桌面宿主：资源地址与路由都 mock 掉
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: (p: string) => `asset://localhost/${p}`,
-}));
+// 路由 mock 掉（DataPage 只用到 useRoute/useRouter）
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),

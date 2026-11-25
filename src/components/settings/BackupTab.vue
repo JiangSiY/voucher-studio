@@ -18,12 +18,15 @@ import { useSettingsDraft } from "../../stores/settingsDraft";
 const { cfg: draftCfg } = storeToRefs(useSettingsDraft());
 const configStore = useConfigStore();
 
-async function pickSecondaryDir() {
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const dir = await open({ directory: true });
-  if (typeof dir === "string") {
-    draftCfg.value.backup.secondaryDir = dir;
-  }
+// 网页版没有系统目录对话框：直接填服务器上的绝对路径（备份文件写在跑服务的那台机器上）。
+// 空串 = 不启用异盘双写；保存后由服务端校验目录可写。
+function pickSecondaryDir() {
+  const dir = window.prompt(
+    "异盘双写目录：填服务器上的绝对路径（留空表示不启用）",
+    draftCfg.value.backup.secondaryDir ?? "",
+  );
+  if (dir === null) return;
+  draftCfg.value.backup.secondaryDir = dir.trim();
 }
 
 // WebDAV 密码写入凭据库后同步 passwordSet 标记（草稿在「密钥管理」Tab 录入；

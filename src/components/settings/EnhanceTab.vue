@@ -6,9 +6,8 @@
  * Tab 不再接收可变 cfg prop，而是读写共享 store 状态，保存由设置页整体提交。
  */
 import { onMounted, onUnmounted, ref } from "vue";
-import { safeListen } from "../../composables/safeListen";
+import { safeListen, type UnlistenFn } from "../../composables/safeListen";
 import { storeToRefs } from "pinia";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   api,
   errMsg,

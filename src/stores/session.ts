@@ -1,5 +1,5 @@
 /**
- * 登录会话（网页版专有；桌面版 `loggedIn` 恒为 true，不显示登录页）。
+ * 登录会话（纯 Web：登录是唯一入口，桌面壳退役后不再有"免登录"分支）。
  *
  * 服务端是单用户 + Cookie 会话（见 crates/center-server/src/auth.rs）：
  * - 首次打开：`needsSetup=true`，引导设置访问密码；
@@ -9,7 +9,6 @@
  */
 import { acceptHMRUpdate, defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { isTauri } from "../api/env";
 
 interface AuthStatus {
   needsSetup: boolean;
@@ -18,12 +17,12 @@ interface AuthStatus {
 
 export const useSessionStore = defineStore("session", () => {
   const needsSetup = ref(false);
-  const loggedIn = ref(isTauri);
-  const checking = ref(!isTauri);
+  const loggedIn = ref(false);
+  const checking = ref(true);
   const error = ref("");
 
-  /** 网页版才需要登录；桌面版永远放行 */
-  const authRequired = computed(() => !isTauri);
+  /** 纯 Web：任何页面都要求登录（保留成 computed 是为了路由守卫的读取形状不变） */
+  const authRequired = computed(() => true);
   const ready = computed(() => !checking.value);
 
   async function request(path: string, body?: unknown): Promise<void> {
@@ -47,11 +46,6 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   async function refresh(): Promise<void> {
-    if (!authRequired.value) {
-      loggedIn.value = true;
-      checking.value = false;
-      return;
-    }
     try {
       const resp = await fetch("/api/auth/status", { credentials: "same-origin" });
       const data = (await resp.json()) as AuthStatus;
@@ -87,7 +81,7 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   function markExpired(): void {
-    if (authRequired.value) loggedIn.value = false;
+    loggedIn.value = false;
   }
 
   // 会话过期广播来自 api/client.ts 的 401 分支；store 是单例，但 dev HMR 会重跑 setup，

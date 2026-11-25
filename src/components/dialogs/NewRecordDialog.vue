@@ -10,7 +10,6 @@ import { computed, reactive, ref, watch } from "vue";
 import Dialog from "../ui/Dialog.vue";
 import FluentIcon from "../FluentIcon.vue";
 import { api, type NewVoucherInput, type Voucher } from "../../api/client";
-import { isTauri } from "../../api/env";
 import { parseYuanToCents } from "../../composables/money";
 import { toast, toastError } from "../../stores/toast";
 
@@ -56,15 +55,7 @@ function close() {
   if (!busy.value) emit("close");
 }
 
-async function pick() {
-  if (isTauri) {
-    const picked = await api.pickImagePaths();
-    if (picked?.length) {
-      paths.value = picked.slice(0, 1);
-      fileName.value = picked[0].split(/[\\/]/).pop() ?? "凭证";
-    }
-    return;
-  }
+function pick() {
   fileInput.value?.click();
 }
 

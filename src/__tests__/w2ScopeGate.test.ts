@@ -27,10 +27,7 @@ const mocks = vi.hoisted(() => ({
   wpsSyncStatus: vi.fn(),
 }));
 
-vi.mock("../api/client", () => ({ api: mocks, isTauri: true }));
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: (p: string) => `asset://localhost/${p}`,
-}));
+vi.mock("../api/client", () => ({ api: mocks }));
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),

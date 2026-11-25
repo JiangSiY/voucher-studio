@@ -5,8 +5,7 @@
  * 一图一凭证的默认导出形态：「按天分组」——每天一份凭证日报（汇总表 + 图片附录）。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import type { UnlistenFn } from "@tauri-apps/api/event";
-import { safeListen } from "../composables/safeListen";
+import { safeListen, type UnlistenFn } from "../composables/safeListen";
 import { assetUrl } from "../api/asset";
 import { pickCandidate } from "../composables/useAttachmentFallback";
 import {
@@ -272,6 +271,7 @@ let unlistenImportDone: UnlistenFn | null = null;
 
 onMounted(async () => {
   load();
+  // 别处导入完成后刷新候选（服务端当前只广播 progress/backup:*，事件接上即生效）
   unlistenImportDone = await safeListen("import:done", () => loadVouchers());
 });
 

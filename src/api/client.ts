@@ -1,31 +1,18 @@
 /**
- * 后端 API 封装：类型与 Tauri invoke 一一对应（src-tauri/src/commands）
+ * 后端 API 封装：一条命令 = `POST /api/cmd/{cmd}`（服务端 `voucher_api::dispatch`，
+ * 纯 Web，桌面壳已退役）。
  */
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { errMsg } from "./errors";
-import { isTauri } from "./env";
 
 // 错误归一工具（结构化 ApiError{code,message} 解析）；独立纯模块便于 node 环境测试
 export { asApiError, errMsg, type ApiErrorPayload } from "./errors";
 
-/** 是否运行在 Tauri 桌面壳内（纯浏览器打开 dev URL 时为 false） */
-export { isTauri } from "./env";
-
 /**
- * 统一 invoke 封装：纯浏览器环境（如误开 dev URL）下返回可读的中文错误，
- * 避免 UI 弹出 "Cannot read properties of undefined (reading 'invoke')" 这类裸 JS 错误。
- */
-function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (isTauri) return tauriInvoke<T>(cmd, args);
-  return webInvoke<T>(cmd, args);
-}
-
-/**
- * 网页版命令通道：`POST /api/cmd/{cmd}`（服务端 `voucher_api::dispatch`，与桌面版同一套业务代码）。
+ * 统一 invoke 封装：`POST /api/cmd/{cmd}`。
  * 错误体统一是 `{ error: { code, message, fields? } }`，这里原样抛出对象，
  * 让 `asApiError` / `errMsg` 继续工作，调用方一行都不用改。
  */
-async function webInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const resp = await fetch(`/api/cmd/${cmd}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1292,8 +1279,8 @@ export const api = {
   wpsSyncStatus: () => invoke<WpsSyncStatus>("wps_sync_status"),
   devW2MockSync: (action: "pull" | "write" | "auth_recover", scenario?: string) =>
     invoke<DevW2Result>("dev_w2_mock_sync", { action, scenario }),
-  openPath: (path: string) => (isTauri ? invoke<void>("open_path", { path }) : openInBrowser(path)),
-  restartApp: () => invoke<void>("restart_app"),
+  /** 打开服务端上的文件/目录：网页版只能给出下载/预览地址，由浏览器接管 */
+  openPath: (path: string) => openInBrowser(path),
 
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
@@ -1404,16 +1391,10 @@ export const api = {
   searchVouchers: (keyword: string, filters?: SearchFilters, limit?: number) =>
     invoke<SearchHit[]>("search_vouchers", { keyword, filters: filters ?? null, limit }),
 
-  /** Rust 侧对话框选图并直接导入（绕开 JS 对话框桥的竞态）。null = 用户取消 */
-  pickAndImport: (runOcr: boolean) =>
-    isTauri
-      ? invoke<ImportSummary | null>("pick_and_import", { runOcr })
-      : webPickAndImport(runOcr),
-  /** Rust 侧对话框选图更换凭证图片（换图不换卡）。null = 用户取消 */
-  pickAndReplaceImage: (voucherId: number) =>
-    isTauri
-      ? invoke<VoucherDetail | null>("pick_and_replace_image", { voucherId })
-      : webPickAndReplaceImage(voucherId),
+  /** 浏览器选图并导入（一次上传即入库）。null = 用户取消 */
+  pickAndImport: (runOcr: boolean) => webPickAndImport(runOcr),
+  /** 浏览器选图更换凭证图片（换图不换卡）。null = 用户取消 */
+  pickAndReplaceImage: (voucherId: number) => webPickAndReplaceImage(voucherId),
   /** 附件绝对路径（打开原图用） */
   attachmentAbsPath: (id: number) => invoke<string>("attachment_abs_path", { id }),
   /** v0.12：手动裁剪/旋转（旋转→裁剪→覆盖写增强版；原图不动）。rect 为旋转后图像像素坐标 */
@@ -1423,8 +1404,7 @@ export const api = {
     rotationDeg: number,
   ) => invoke<Attachment>("crop_attachment", { attachmentId, rect, rotationDeg }),
   /** v0.13：选账单 CSV → 对账（只读匹配；报告自动落 exports/）。null = 用户取消 */
-  pickAndReconcile: () =>
-    isTauri ? invoke<ReconcileReport | null>("pick_and_reconcile") : webPickAndReconcile(),
+  pickAndReconcile: () => webPickAndReconcile(),
   /**
    * 台账清单（收款/付款/计提 CSV）导入为凭证：ledger_ref 幂等，坏行记错误不中断。
    * dryRun 只统计不落库。路径由调用方给出（CLI 侧选文件）。
@@ -1435,13 +1415,11 @@ export const api = {
   listPendingLedger: () => invoke<PendingLedgerItem[]>("cli_list_pending"),
 
   // ---- 台账（数据页「导入批次」视图的「导入台账 CSV」入口）：选 CSV → 预演 → 写入 → 补附件 → 已入账 ----
-  /** 选一份台账清单 CSV（Rust 侧对话框）。null = 用户取消 */
-  pickLedgerCsv: () => (isTauri ? invoke<string | null>("pick_ledger_csv") : webPickLedgerCsv()),
+  /** 选一份台账清单 CSV（浏览器选文件 → stage 到服务端）。null = 用户取消 */
+  pickLedgerCsv: () => webPickLedgerCsv(),
   /** 给**已有**凭证挂一张票据（台账凭证补附件）。null = 用户取消 */
   pickAndAttachImage: (voucherId: number, runOcr = true) =>
-    isTauri
-      ? invoke<ImportSummary | null>("pick_and_attach_image", { voucherId, runOcr })
-      : webPickAndAttachImage(voucherId, runOcr),
+    webPickAndAttachImage(voucherId, runOcr),
   /** 台账概览：待补附件 / 待入账 / 有效批次 */
   // ---- v0.26 Center：台账字段与会计投影 ----
   getBizFields: (voucherId: number) => invoke<BizDetail>("get_biz_fields", { voucherId }),
@@ -1505,7 +1483,6 @@ export const api = {
   listExportBatches: (limit?: number) => invoke<ExportBatch[]>("list_export_batches", { limit }),
 
   runBackup: () => invoke<BackupInfo>("run_backup"),
-  skipClosingBackup: () => invoke<void>("skip_closing_backup"),
   /** v0.8：批量重新增强存量附件（autocrop 修复后重算） */
   reEnhanceAll: () => invoke<{ ok: number; failed: number }>("re_enhance_all"),
   listBackups: () => invoke<BackupInfo[]>("list_backups"),
@@ -1544,14 +1521,10 @@ export const api = {
     invoke<Voucher>("create_memo_voucher", { newVoucher }),
 
   /**
-   * v0.27：建条目 + 必填凭证。网页端先 `uploadStage` 拿服务端路径，桌面端先
-   * `pickImagePaths` 复制到 temp/uploads，两侧共用这一条写路径。
+   * v0.27：建条目 + 必填凭证。网页端先 `uploadStage` 拿服务端路径，再走这一条写路径。
    */
   createRecordWithAttachment: (newVoucher: NewVoucherInput, paths: string[], runOcr = true) =>
     invoke<VoucherDetail>("create_record_with_attachment", { newVoucher, paths, runOcr }),
-  /** v0.27：桌面端选凭证图并复制到 temp/uploads；网页端返回 null（走 uploadStage） */
-  pickImagePaths: () =>
-    isTauri ? invoke<string[] | null>("pick_image_paths") : Promise.resolve(null),
   /** v0.27：网页端 stage 上传，返回服务端临时路径 */
   uploadStage: async (files: File[]): Promise<string[]> => {
     const out = (await uploadFiles(files, { mode: "stage" })) as { paths?: string[] };

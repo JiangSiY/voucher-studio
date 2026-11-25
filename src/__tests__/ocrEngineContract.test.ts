@@ -3,7 +3,11 @@
  *
  * 源码级断言（不挂载组件）：设置页必须能选区 `auto / cloud / local` 三种策略、
  * 云端协议可选 `deepseek / custom`；旧的「本地模型未安装 / PP-OCRv5」文案与模型状态字段
- * 必须清干净；命令层要暴露 `ocr_health` 并在 Tauri 侧注册。
+ * 必须清干净；命令层要暴露 `ocr_health` / `local_ocr_status`。
+ *
+ * 桌面壳退役后，「这台机器能不能跑本地 OCR」不再由 `src-tauri` 注册命令来证明，
+ * 而是由服务端 `GET /api/capabilities`（crates/center-server/src/rpc.rs）下发能力位。
+ * Apple Vision 的下线与 `local_ocr_status` 命令本身的移除属于批二，本文件只锁现状。
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -47,10 +51,21 @@ describe("OCR 引擎设置契约（云端优先 + 本地 Vision）", () => {
     expect(client).toContain('invoke<LocalOcrStatus>("local_ocr_status")');
     expect(client).toContain("lastCloudError");
 
-    const tauriSrc = read("src-tauri/src/main.rs");
-    for (const cmd of ["commands::ocr_health", "commands::local_ocr_status"]) {
-      expect(tauriSrc).toContain(cmd);
+    // 命令层的真源是服务端 dispatch（纯 Web 后前端只发 POST /api/cmd/{cmd}）
+    const dispatch = read("crates/voucher-api/src/lib.rs");
+    for (const cmd of ['"ocr_health"', '"local_ocr_status"']) {
+      expect(dispatch).toContain(cmd);
     }
+  });
+
+  it("本地 OCR 能力位由 RPC capabilities 下发（不再依赖桌面壳注册命令）", () => {
+    const rpc = read("crates/center-server/src/rpc.rs");
+    expect(rpc).toContain("pub fn capabilities");
+    expect(rpc).toContain('"localOcr"');
+
+    // 能力位走要求登录的 HTTP 入口，前端据此决定「仅本地」档是否可选
+    const http = read("crates/center-server/src/http.rs");
+    expect(http).toContain("/api/capabilities");
   });
 
   it("附件面板在「已识别」旁显示引擎来源标签", () => {

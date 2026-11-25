@@ -1,19 +1,16 @@
 // @vitest-environment node
 /**
- * assetProtocol scope ↔ 附件目录一致性守卫（**单平台：macOS**）。
+ * 附件路径与资源服务守卫（**纯 Web 形态**，2026-11-25 桌面壳退役后改写）。
  *
- * 背景（2026-09-17 → 2026-09-23）：scope 曾缺失/多出 `data` 一层——
- * `ProjectDirs::data_dir()` 只对 Windows 追加 `data`，macOS 是
- * `~/Library/Application Support/<app>`（无 `data`）。2026-09-23 首次 macOS
- * 打包时 scope 仍是 Windows 形态，于是 macOS 上匹配不到任何附件 →
- * 所有 `convertFileSrc` 请求被 asset protocol 拒绝 → 缩略图/预览**全站空白**。
+ * 历史（2026-09-17 → 2026-09-23）：桌面壳时代靠 Tauri `assetProtocol.scope` 放行
+ * `$DATA/<app>/attachments/**`。scope 写成 Windows 形态（多了 `data` 一层）时，
+ * macOS 上匹配不到任何附件 → 所有 `convertFileSrc` 请求被拒 → 缩略图/预览**全站空白**。
+ * 那份平台配置随桌面壳（`src-tauri/`）退役，本测试不再读 `tauri.conf.json`。
  *
- * 当时靠两份平台配置（基础 + `tauri.windows.conf.json`）解决。**自 v0.17.0 起
- * 项目只支持 macOS**，Windows 专属配置与资源已移除，因此 scope 只保留一种形态：
- * `$DATA/<app>/attachments/` 之下的全部层级（macOS/Linux 形态，Linux 用于 CI 的快门禁 job）。
- *
- * 本测试把「scope 等于 macOS 数据根形态」「前端不得自行拼附件路径」「Windows
- * 平台配置/脚本不得回归」固化成断言。
+ * 纯 Web 后放行边界改由服务端把守，因此断言改为三件仍成立的事：
+ * 1. `/api/asset`、`/api/download` 只允许读**数据目录内**的文件（`resolve_in_data_dir`）；
+ * 2. 附件根仍是 macOS 形态 `$DATA/<app>/attachments`，**不得**多出 `data` 一层；
+ * 3. 前端一律消费后端下发的绝对路径，不得自行拼附件目录或分隔符。
  */
 import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,7 +18,8 @@ import { describe, expect, it } from "vitest";
 import { repoFile } from "./helpers/designGuard";
 
 const pathsSrc = repoFile("crates/voucher-core/src/utils/paths.rs");
-const baseConf = repoFile("src-tauri/tauri.conf.json");
+const filesSrc = repoFile("crates/center-server/src/files.rs");
+const httpSrc = repoFile("crates/center-server/src/http.rs");
 
 /** 从 paths.rs 提取 ProjectDirs::from 的应用名（附件目录的根段） */
 function projectDirName(): string {
@@ -30,31 +28,24 @@ function projectDirName(): string {
   return m[1];
 }
 
-/** 提取配置里的 assetProtocol.scope 数组（未配置 scope 时返回空数组） */
-function assetScopes(src: string): string[] {
-  const m = src.match(/"assetProtocol"[\s\S]*?"scope"\s*:\s*\[([^\]]*)\]/);
-  if (!m) return [];
-  return m[1]
-    .split(",")
-    .map((s) => s.trim().replace(/^"|"$/g, ""))
-    .filter(Boolean);
-}
-
 const app = projectDirName();
 
-describe("assetProtocol scope ↔ 附件目录一致性（单平台）", () => {
-  it("scope = macOS 形态：$DATA/<app>/attachments/**/*（无 data 层）", () => {
-    const scopes = assetScopes(baseConf);
-    expect(scopes).toContain(`$DATA/${app}/attachments/**/*`);
-    expect(scopes).not.toContain(`$DATA/${app}/data/attachments/**/*`);
+describe("资源服务边界 ↔ 附件目录形态（纯 Web）", () => {
+  it("服务端只放行数据目录内的路径（resolve_in_data_dir 是唯一入口）", () => {
+    // 守的具体实现：越界判定函数必须存在，且 /api/asset 走它
+    expect(filesSrc).toContain("pub fn resolve_in_data_dir");
+    expect(filesSrc).toMatch(/fn resolve_in_data_dir\([\s\S]*?starts_with/);
+    // 两条路径型接口在路由表里都必须存在（否则「走守卫」这件事无从谈起）
+    expect(httpSrc).toContain('"/api/asset"');
+    expect(httpSrc).toContain('"/api/download"');
   });
 
-  it("scope 收窄到附件子树（不得回退为 ** 或整盘/家目录）", () => {
-    const scopes = assetScopes(baseConf);
-    expect(scopes.length).toBeGreaterThan(0);
-    expect(scopes).not.toContain("**");
-    expect(scopes.some((s) => s.includes("$HOME") || s.includes("$DATA/**"))).toBe(false);
-    expect(scopes.every((s) => s.includes("/attachments/"))).toBe(true);
+  it("附件根 = $DATA/<app>/attachments（不得回退为多一层 data）", () => {
+    expect(app).toBe("VoucherStudio");
+    // paths.rs 只有这一处拼附件根，形态即 macOS/Linux 的 <app>/attachments
+    expect(pathsSrc).toMatch(/attachments:\s*base\.join\("attachments"\)/);
+    expect(pathsSrc).not.toMatch(/attachments:\s*base\.join\("data"\)/);
+    expect(pathsSrc).not.toMatch(/attachments:\s*base\.join\("data"\)\.join\("attachments"\)/);
   });
 
   it("前端一律消费后端下发的绝对路径（不得自行拼分隔符）", () => {
@@ -74,21 +65,15 @@ describe("assetProtocol scope ↔ 附件目录一致性（单平台）", () => {
     }
   });
 
-  it("Windows 平台配置与脚本不得回归（v0.17.0 起只支持 macOS）", () => {
+  it("Windows 平台遗留不得回归（v0.17.0 起只支持 macOS）", () => {
     const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-    // 平台覆盖配置：Tauri 不会自动发现，历史上靠它做 Windows 形态，现已删除
+    // 平台覆盖配置随桌面壳退役；这里断言的是「即使壳还在，也不许有 Windows 形态」
     expect(existsSync(`${repoRoot}src-tauri/tauri.windows.conf.json`)).toBe(false);
     expect(existsSync(`${repoRoot}src-tauri/tauri.macos.conf.json`)).toBe(false);
-    // Windows 开发环境脚本（被 AGENTS.md 引用过，删了必须同步改文档）
+    // Windows 开发环境脚本（曾被 AGENTS.md 引用过，删了必须同步改文档）
     expect(existsSync(`${repoRoot}activate-dev.ps1`)).toBe(false);
     // 常见落点不得再出现 .ps1（不做全仓递归——那会白扫 node_modules/target）
-    const dirs = [
-      repoRoot,
-      `${repoRoot}spikes`,
-      `${repoRoot}spikes/ocr-poc`,
-      `${repoRoot}spikes/print-poc`,
-      `${repoRoot}src-tauri`,
-    ];
+    const dirs = [repoRoot, `${repoRoot}spikes`, `${repoRoot}spikes/ocr-poc`, `${repoRoot}spikes/print-poc`];
     const ps1 = dirs
       .filter((d) => existsSync(d))
       .flatMap((d) =>

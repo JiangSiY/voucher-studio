@@ -6,9 +6,8 @@
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { storeToRefs } from "pinia";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errMsg, type LocalOcrStatus, type OcrHealth } from "../../api/client";
-import { safeListen } from "../../composables/safeListen";
+import { safeListen, type UnlistenFn } from "../../composables/safeListen";
 import FluentIcon from "../FluentIcon.vue";
 import { toast, toastError } from "../../stores/toast";
 import { useTaskStore } from "../../stores/tasks";
@@ -67,7 +66,8 @@ async function runOcrPending() {
   }
 }
 
-// 批量识别进度（后端逐张推送 ocr:progress 事件）
+// 批量识别进度：服务端 SSE 的 `progress`（phase=ocr，percent）由 safeListen 映射成
+// `ocr:progress {done,total}`，组件这一层不用关心传输方式
 let unlistenOcrProgress: UnlistenFn | null = null;
 
 onMounted(async () => {

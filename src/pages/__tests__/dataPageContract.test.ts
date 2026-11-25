@@ -59,7 +59,9 @@ describe("新建条目：数据为主、凭证必填", () => {
   it("字段在前、凭证必填，未选凭证不能保存", () => {
     expect(dialogSrc).toContain("createRecordWithAttachment");
     expect(dialogSrc).toContain("uploadStage");
-    expect(dialogSrc).toContain("pickImagePaths");
+    // 纯 Web：文件只能从浏览器 <input type=file> 选，再 stage 到服务端
+    expect(dialogSrc).toContain("fileInput");
+    expect(dialogSrc).not.toContain("pickImagePaths");
     expect(dialogSrc).toContain("凭证图片");
     expect(dialogSrc).toContain("不能入账 / 导出");
     expect(dialogSrc).toMatch(/canSave[\s\S]*paths\.value\.length > 0/);

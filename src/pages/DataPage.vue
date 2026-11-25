@@ -12,7 +12,6 @@ import VoucherEditor from "../components/voucher/VoucherEditor.vue";
 import { assetUrl } from "../api/asset";
 import {
   api,
-  isTauri,
   type DevW2Outcome,
   type DevW2Result,
   type ImportBatch,
@@ -71,7 +70,9 @@ const detailBusy = ref(0);
 const { open } = useModalRoute();
 const router = useRouter();
 const newOpen = ref(route.query.new === "1");
-const isDev = import.meta.env.DEV && isTauri;
+// dev W2 面板仍是开发模式专属（面板本身与 dev_w2_mock_sync 的整块退役属方案
+// §8.8#1，留给批二）；这里只摘掉"桌面壳内"这一层判定，面板在 Web 开发模式仍可用
+const isDev = import.meta.env.DEV;
 const w2Busy = ref(false);
 const w2Error = ref("");
 const w2Result = ref<DevW2Result | null>(null);

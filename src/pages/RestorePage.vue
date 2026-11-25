@@ -1,8 +1,11 @@
 <script setup lang="ts">
-/** 备份与恢复（restore_panel）：备份列表 / 立即备份 / 校验 / 演练 / 恢复（重启生效） / WebDAV 上传与下载 */
+/**
+ * 备份与恢复（restore_panel）：备份列表 / 立即备份 / 校验 / 演练 / 恢复 / WebDAV 上传与下载。
+ * 纯 Web：恢复只写「待恢复文件」，由**服务端下次启动**消费（center-server restore.rs），
+ * 浏览器里没有"重启应用"这个动作，只能提示运维在服务器上重启服务。
+ */
 import { onMounted, onUnmounted, ref } from "vue";
-import type { UnlistenFn } from "@tauri-apps/api/event";
-import { safeListen } from "../composables/safeListen";
+import { safeListen, type UnlistenFn } from "../composables/safeListen";
 import {
   api,
   errMsg,
@@ -53,12 +56,16 @@ async function backupNow() {
 }
 
 async function pickAndBackup() {
-  // 从外部选择一个备份 zip 校验（比如从网盘下载回来的）
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const file = await open({ filters: [{ name: "Voucher Studio 备份", extensions: ["zip"] }] });
-  if (typeof file !== "string") return;
+  // 校验一个外部备份 zip（比如从网盘下载回来的）。网页版没有系统文件对话框，
+  // 而且上传通道不收 zip（center-server upload 白名单只有图片/PDF/CSV），
+  // 所以这里让用户填**服务器上**的绝对路径——服务端直接读那份文件校验。
+  const file = window.prompt(
+    "外部备份 zip 在服务器上的绝对路径（例如 /Users/you/Downloads/voucher-backup.zip）",
+    "",
+  );
+  if (!file?.trim()) return;
   try {
-    const summary = await api.inspectBackup(file);
+    const summary = await api.inspectBackup(file.trim());
     toast.success(
       `有效备份：创建于 ${summary.createdAt}，含 ${summary.restoredFiles.length} 个文件`,
     );
@@ -77,14 +84,10 @@ async function doRestore() {
   if (!pendingRestore) return;
   try {
     staged.value = await api.restoreBackup(pendingRestore.path);
-    toast.success("备份已就绪，重启应用后生效");
+    toast.success("备份已就绪，服务端下次启动时生效");
   } catch (e) {
     toastError(e);
   }
-}
-
-async function restart() {
-  await api.restartApp();
 }
 
 async function runDrill() {
@@ -207,7 +210,7 @@ onUnmounted(() => unlistenBackupDone?.());
     <div class="ct">
       <strong>数据是生命线：</strong
       >恢复会用备份内容覆盖当前数据库与配置；<strong>备份含附件时</strong>才会同时替换附件目录（
-      快照只含原图，增强版属可重建缓存、不入备份）。流程为「就绪 → 重启应用 → 生效」。
+      快照只含原图，增强版属可重建缓存、不入备份）。流程为「就绪 → 重启服务 → 生效」。
       恢复前建议先做一次当前数据的备份。
     </div>
   </div>
@@ -219,21 +222,21 @@ onUnmounted(() => unlistenBackupDone?.());
       <template v-if="staged.attachmentsIncluded">含 {{ staged.attachmentCount }} 个附件</template>
       <template v-else><strong>不含附件实体</strong></template>
       {{ staged.checksumsVerified ? "，已通过完整性校验" : "" }}）。
-      <button class="btn btn-sm btn-primary" style="margin-left: 8px" @click="restart">
-        立即重启应用
-      </button>
+      <span style="display: block; margin-top: 6px">
+        生效方式：在<b>服务器上重启服务</b>（center-server 启动时才会替换数据库），然后刷新本页。
+      </span>
       <span
         v-if="staged.attachmentsIncluded"
         style="display: block; font-size: var(--fs-caption); margin-top: 4px; color: var(--text-3)"
       >
-        重启后自动替换数据库与附件目录；如需取消，重启前删除数据目录下 voucher.db.pending /
+        服务重启后自动替换数据库与附件目录；如需取消，重启前删除数据目录下 voucher.db.pending /
         attachments.pending 即可。
       </span>
       <span
         v-else
         style="display: block; font-size: var(--fs-caption); margin-top: 4px; color: var(--warning)"
       >
-        该备份不含附件实体：重启后只替换数据库与配置，附件目录保持不变。凭证信息可恢复，图片将自动回退到原图显示；
+        该备份不含附件实体：重启服务后只替换数据库与配置，附件目录保持不变。凭证信息可恢复，图片将自动回退到原图显示；
         如需增强版，可在 设置 → 扫描矫正 一键重建。如需取消，重启前删除数据目录下 voucher.db.pending
         即可。
       </span>
@@ -407,7 +410,7 @@ onUnmounted(() => unlistenBackupDone?.());
   <ConfirmDialog
     :visible="confirmVisible"
     title="恢复备份"
-    :body="`将用选中的备份覆盖当前数据库、配置与附件目录。这一步只把备份写成「待恢复文件」，点「立即重启应用」后才真正替换当前数据；重启前删掉待恢复文件即可取消。确定继续吗？`"
+    :body="`将用选中的备份覆盖当前数据库、配置与附件目录。这一步只把备份写成「待恢复文件」，服务端下次启动时才真正替换当前数据；重启前删掉待恢复文件即可取消。确定继续吗？`"
     confirm-text="写入待恢复文件"
     @confirm="doRestore"
     @cancel="confirmVisible = false"
