@@ -3,12 +3,15 @@
 #
 # 为什么做成脚本：这两道 guard 原先在 `.github/workflows/ci.yml` 与 `scripts/audit.sh`
 # 里各写了一份，而且已经漂移——audit.sh 的平台门禁漏了 `cfg(any(windows` 与
-# `tauri.windows.conf.json` 两项（2026-09-27 审计发现）。定义只能有一份。
+# 平台配置两项（2026-09-27 审计发现）。定义只能有一份。
 #
 # 用法：bash scripts/guards.sh <layering|platform|--selftest>
-#   layering    命令层（src-tauri/src）不得直连 db / 裸连接 / rusqlite
-#   platform    仅 macOS：不得出现 Windows 条件编译、平台配置、.ps1 脚本
+#   layering    HTTP 命令层（center-server/src）不得直连 db / 裸连接 / rusqlite
+#   platform    纯 Web 形态：不得出现 Windows 条件编译、平台配置、.ps1 脚本
 #   --selftest  用合成样本证明两条模式确实能命中、且不误报（守卫自身可证）
+#
+# 作用域可被同名环境变量覆盖（自证用）：
+#   LAYER_SCOPE=no-such-dir bash scripts/guards.sh layering   # 必须报错，不得真空通过
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,18 +25,44 @@ cd "${REPO_ROOT}"
 #   ③ `Database::new(conn)`（包装裸连接的类型，另有 `rusqlite` 直接使用）
 # 合法路径只有一条：经 `services::query` 门面与领域服务取数/写入。
 LAYER_PATTERN='db::|Database|rusqlite|\.with_(conn|tx)\('
-LAYER_SCOPE='src-tauri/src'
+# 纯 Web 形态下，命令层只剩 center-server 的 HTTP 路由/命令转接。
+# `auth.rs` 是服务端认证存储（auth_users/auth_sessions 的唯一读写点），不是 HTTP 命令
+# 处理层；它的 DB 访问集中在一个文件里，显式排除，避免把「认证存储」误判成「路由越层」。
+# 已知例外：auth 的 SQLite 访问是会话存储，非命令层，已登记为已知例外（批二评估下沉 core）。
+LAYER_SCOPE="${LAYER_SCOPE:-crates/center-server/src}"
+LAYER_EXCLUDE="${LAYER_EXCLUDE:-auth.rs}"
 
 # 平台范围：只查属性/配置形态，**不查注释里的历史叙述**（那些是有意保留的演进痕迹）。
 PLATFORM_PATTERN='#\[cfg\(windows\)\]|cfg\(target_os = "windows"\)|cfg\(any\(windows'
-PLATFORM_SCOPES='crates/*/src crates/*/tests src-tauri/src'
-PLATFORM_CONFIG='src-tauri/tauri.windows.conf.json'
+PLATFORM_SCOPES="${PLATFORM_SCOPES:-crates/*/src crates/*/tests}"
+# 纯 Web 后不再有 tauri.windows.conf.json；留空表示无平台配置需要禁止。
+PLATFORM_CONFIG="${PLATFORM_CONFIG:-}"
 
 # ---------- 守卫 ----------
 
+# 作用域必须真实存在且至少含一个 .rs 文件；否则 grep 空输出会被误判为「通过」。
+scope_check() {
+  local scope="$1" path found=0
+  for path in ${scope}; do
+    if ! compgen -G "${path}" >/dev/null 2>&1; then
+      printf '错误：作用域不存在：%s\n' "${path}" >&2
+      return 1
+    fi
+    if find "${path}" -name '*.rs' -print -quit 2>/dev/null | grep -q .; then
+      found=1
+    fi
+  done
+  if [ "${found}" -eq 0 ]; then
+    printf '错误：作用域内没有任何 .rs 文件：%s\n' "${scope}" >&2
+    return 1
+  fi
+  return 0
+}
+
 layering() {
   local hits
-  hits=$(grep -rnE "${LAYER_PATTERN}" ${LAYER_SCOPE} 2>/dev/null || true)
+  scope_check "${LAYER_SCOPE}" || return 1
+  hits=$(grep -rnE "${LAYER_PATTERN}" --exclude="${LAYER_EXCLUDE}" ${LAYER_SCOPE} 2>/dev/null || true)
   if [ -n "${hits}" ]; then
     printf '错误：命令层不得直连 db 层——应经 services::query 门面与领域服务\n' >&2
     printf '%s\n' "${hits}" >&2
@@ -44,12 +73,13 @@ layering() {
 
 platform() {
   local rc=0 hits
+  scope_check "${PLATFORM_SCOPES}" || return 1
   hits=$(grep -rnE "${PLATFORM_PATTERN}" ${PLATFORM_SCOPES} 2>/dev/null || true)
   if [ -n "${hits}" ]; then
-    printf '错误：Windows 平台条件编译不得回归（v0.17.0 起只支持 macOS）\n%s\n' "${hits}" >&2
+    printf '错误：Windows 平台条件编译不得回归（纯 Web 形态只支持服务端部署）\n%s\n' "${hits}" >&2
     rc=1
   fi
-  if [ -e "${PLATFORM_CONFIG}" ]; then
+  if [ -n "${PLATFORM_CONFIG}" ] && [ -e "${PLATFORM_CONFIG}" ]; then
     printf '错误：%s 不得回归\n' "${PLATFORM_CONFIG}" >&2
     rc=1
   fi
@@ -119,11 +149,24 @@ SAMPLES
 // 历史：v0.17.0 前曾支持 Windows（MSVC / WebView2），现已移除
 // 平台范围收窄：不再有 windows 专属脚本与配置
 SAMPLES
+  # 作用域自证：真实作用域必须通过；不存在的目录必须被拒绝（防「真空通过」）
+  if scope_check "${LAYER_SCOPE}" >/dev/null 2>&1; then
+    printf '  [OK]   作用域存在且非空：%s\n' "${LAYER_SCOPE}"
+  else
+    printf '  [FAIL] 作用域检查失败：%s\n' "${LAYER_SCOPE}"
+    bad=$((bad + 1))
+  fi
+  if scope_check "no-such-layer-dir-$$" >/dev/null 2>&1; then
+    printf '  [FAIL] 不存在的目录未被拒绝（真空通过）\n'
+    bad=$((bad + 1))
+  else
+    printf '  [OK]   不存在的目录被拒绝\n'
+  fi
   if [ "${bad}" -gt 0 ]; then
     printf '\n自测失败：%s 项与预期不符——守卫模式可能已失效，先修模式再谈通过\n' "${bad}" >&2
     return 1
   fi
-  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行\n'
+  printf '\n自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝\n'
   return 0
 }
 

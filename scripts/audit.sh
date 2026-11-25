@@ -51,11 +51,18 @@ if [ "${FAST}" -eq 0 ]; then
   else
     fail "cargo clippy -D warnings 未通过"
   fi
-  if cargo test --workspace --no-fail-fast -- --include-ignored >/dev/null 2>&1; then
-    ok "cargo test --workspace（含 #[ignore]）"
+  # 无图形会话时 macOS Keychain 读写会阻塞（服务端生产路径本就由
+  # CENTER_SECRETS_FILE 切文件后端）；审计用临时文件后端，并串行执行，
+  # 避免多个测试并发写同一个凭据文件。
+  AUDIT_SECRETS_FILE="$(mktemp "${TMPDIR:-/tmp}/voucher-audit-secrets.XXXXXX")"
+  printf '{}' >"${AUDIT_SECRETS_FILE}"
+  if CENTER_SECRETS_FILE="${AUDIT_SECRETS_FILE}" \
+     cargo test --workspace --no-fail-fast -- --include-ignored --test-threads=1 >/dev/null 2>&1; then
+    ok "cargo test --workspace（含 #[ignore]，文件凭据后端）"
   else
     fail "cargo test 未通过"
   fi
+  rm -f "${AUDIT_SECRETS_FILE}"
 else
   section "1. 门禁（--fast：已跳过）"
   warn "跳过门禁（--fast）"
@@ -85,8 +92,7 @@ section "3. 用例数三处口径（README / 清单1 / 开发日志）"
 # Rust：单元 = crates/voucher-core/src 里的 #[test]；集成 = crates/voucher-core/tests
 RUST_UNIT=$(grep -rhoE '#\[test\]' crates/voucher-core/src | wc -l | tr -d ' ')
 RUST_INTEG=$(grep -rhoE '#\[test\]' crates/voucher-core/tests | wc -l | tr -d ' ')
-RUST_TAURI=$(grep -rhoE '#\[test\]' src-tauri/src | wc -l | tr -d ' ')
-RUST_TOTAL=$((RUST_UNIT + RUST_INTEG + RUST_TAURI))
+RUST_TOTAL=$((RUST_UNIT + RUST_INTEG))
 # 前端：vitest **实测**（`--reporter=json`）。
 # 为什么不用 grep `it(`：有动态生成用例（`for … { it(…) }`），静态计数会长期少 1，
 # 文档又要求写实测值（AGENTS.md 文档纪律第 3 条），两边对不上就是一条永久 WARN。
@@ -105,8 +111,8 @@ if [ -z "${FE_TESTS}" ]; then
   warn "vitest 实测不可用，前端用例数退回静态计数（可能少算动态用例）"
 fi
 
-printf '  实测：Rust %s（单元 %s + 集成 %s + 壳 %s）；前端 %s 文件 %s 用例（vitest 实测）\n' \
-  "${RUST_TOTAL}" "${RUST_UNIT}" "${RUST_INTEG}" "${RUST_TAURI}" "${FE_FILES}" "${FE_TESTS}"
+printf '  实测：Rust %s（单元 %s + 集成 %s）；前端 %s 文件 %s 用例（vitest 实测）\n' \
+  "${RUST_TOTAL}" "${RUST_UNIT}" "${RUST_INTEG}" "${FE_FILES}" "${FE_TESTS}"
 
 # 期望：README 的 "cargo test" 注释行、清单1 修订注记、开发日志最新条目三者与实测一致
 README_N=$(grep -oE '共 [0-9]+ 用例' README.md | head -1 | grep -oE '[0-9]+' | head -1 || echo "")
@@ -115,11 +121,9 @@ README_N=$(grep -oE '共 [0-9]+ 用例' README.md | head -1 | grep -oE '[0-9]+' 
 Q1_N=$(grep -oE '测试 \*\*[0-9]+ 个[^*]*\*\*' docs/验收基线/清单1-非GUI测试映射.md | head -1 | grep -oE '[0-9]+' | head -1 || echo "")
 LOG_N=$(grep -oE 'voucher-core \*\*[0-9]+' docs/开发日志.md | tail -1 | grep -oE '[0-9]+' || echo "")
 RUST_CORE=$((RUST_UNIT + RUST_INTEG))
-# README 的写法是「voucher-core：… 共 N 用例；加 src-tauri 3 用例共 M」——N 对 voucher-core，M 对总数
-# README 的 voucher-core 数字后面可能带「（含 1 例挂账失败 #65）」；总数取「加 src-tauri 3 用例共 N」。
-README_TOTAL=$(grep -oE '加 src-tauri 3 用例共 [0-9]+' README.md | head -1 | grep -oE '[0-9]+$' || echo "")
+# README 仍保留历史「加 src-tauri 3 用例共 N」的旧口径，纯 Web 后不再作为门禁判据；
+# 只核对 voucher-core 的用例数（README 由 captain 在批一收口时统一同步）。
 [ -n "${README_N}" ] && { [ "${README_N}" = "${RUST_CORE}" ] && ok "README 的 voucher-core 数与实测一致（${README_N}）" || warn "README 写 voucher-core ${README_N}，实测 ${RUST_CORE}"; } || warn "README 未找到用例数"
-[ -n "${README_TOTAL}" ] && { [ "${README_TOTAL}" = "${RUST_TOTAL}" ] && ok "README 的总数含壳与实测一致（${README_TOTAL}）" || warn "README 总数写 ${README_TOTAL}，实测 ${RUST_TOTAL}"; } || warn "README 未找到含壳总数"
 [ -n "${Q1_N}" ] && { [ "${Q1_N}" = "${RUST_CORE}" ] && ok "清单1 与实测一致（${Q1_N}）" || warn "清单1 写 ${Q1_N}，实测 voucher-core ${RUST_CORE}"; } || warn "清单1 未找到用例数"
 [ -n "${LOG_N}" ] && { [ "${LOG_N}" = "${RUST_CORE}" ] && ok "开发日志 与实测一致（${LOG_N}）" || warn "开发日志写 ${LOG_N}，实测 voucher-core ${RUST_CORE}"; } || warn "开发日志 未找到用例数"
 
@@ -146,23 +150,22 @@ while IFS= read -r f; do
   [ -z "${cut}" ] && cut=$(( $(wc -l < "${f}") + 1 ))
   n=$(head -n $((cut - 1)) "${f}" | grep -cE '\.unwrap\(\)|\.expect\(' || true)
   prod_unwrap=$((prod_unwrap + n))
-done < <(find crates/voucher-core/src src-tauri/src -name '*.rs')
-# 基线：批次 4（2026-09-27）把生产 unwrap/expect 从 7 处清到 **1 处**——仅剩
-# `src-tauri/src/main.rs` 的启动 `expect`（main 无返回错误的调用方，有意保留，见该处注释）。
+done < <(find crates/voucher-core/src -name '*.rs')
+# 基线：批一删壳后 `src-tauri` 的启动 expect 随目录退役，生产 unwrap/expect 基线降为 **0**。
 # 超出基线即视为回归，需逐处复核。
-if [ "${prod_unwrap}" -le 1 ]; then
-  ok "生产 unwrap/expect 共 ${prod_unwrap} 处（基线 ≤1：仅启动 expect 有意保留）"
+if [ "${prod_unwrap}" -le 0 ]; then
+  ok "生产 unwrap/expect 共 ${prod_unwrap} 处（基线 0：壳退役后无保留项）"
 else
-  warn "生产 unwrap/expect 共 ${prod_unwrap} 处（超出基线 1，逐处复核是否可消除）"
+  warn "生产 unwrap/expect 共 ${prod_unwrap} 处（超出基线 0，逐处复核是否可消除）"
 fi
 
-n=$(grep -rcE '\bpanic!\(' crates/voucher-core/src src-tauri/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE '\bpanic!\(' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 [ "${n}" -le 1 ] && ok "panic! 共 ${n} 处" || warn "panic! 共 ${n} 处（应在测试或不可达分支）"
 
-n=$(grep -rcE '\bunsafe\b' crates/voucher-core/src src-tauri/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE '\bunsafe\b' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 printf '  [OK]   unsafe 共 %s 处（逐处需有注释说明安全性）\n' "${n}"
 
-n=$(grep -rcE 'unwrap_or_default\(' crates/voucher-core/src src-tauri/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE 'unwrap_or_default\(' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 warn "unwrap_or_default 共 ${n} 处（静默容错：确认是「有意」还是「掩盖损坏」）"
 
 n=$(grep -rcE 'format!\("[^"]*(SELECT|INSERT|UPDATE|DELETE)' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
@@ -296,12 +299,14 @@ else
 fi
 
 # ---------- 9. 平台与打包抽查 ----------
-section "9. 平台与打包"
-if [ -f package-macos.sh ]; then
-  for key in "自包含检查" "部署目标" "codesign"; do
-    grep -q "${key}" package-macos.sh && ok "package-macos.sh 含 ${key} 自检" || warn "package-macos.sh 缺 ${key} 自检"
-  done
+section "9. 纯 Web 发版链"
+if [ -f scripts/release.sh ]; then
+  grep -q 'center-server' scripts/release.sh && ok "release.sh 构建 center-server" || fail "release.sh 未构建 center-server"
+  grep -q 'sha256sums.txt' scripts/release.sh && ok "release.sh 产出 sha256sums.txt" || fail "release.sh 缺 sha256sums.txt"
+else
+  fail "scripts/release.sh 不存在"
 fi
+[ -f package-macos.sh ] && fail "package-macos.sh 应随桌面链退役" || ok "package-macos.sh 已删除"
 if command -v pkg-config >/dev/null 2>&1; then
   v=$(PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-${HOME}/.local/opencv-4.10/lib/pkgconfig}" pkg-config --modversion opencv4 2>/dev/null || echo "")
   [ "${v}" = "4.10.0" ] && ok "OpenCV = 4.10.0" || warn "OpenCV 版本为 '${v}'（应为 4.10.0）"

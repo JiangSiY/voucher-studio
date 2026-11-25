@@ -22,6 +22,8 @@
     <string>info</string>
     <key>CENTER_COOKIE_SECURE</key>
     <string>1</string>
+    <key>CENTER_SECRETS_FILE</key>
+    <string>__DATA_DIR__/config/secrets.json</string>
   </dict>
 
   <key>WorkingDirectory</key>

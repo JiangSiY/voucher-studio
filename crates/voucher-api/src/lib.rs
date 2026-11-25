@@ -443,24 +443,6 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         // 恢复要重启进程才生效：服务端只落 restore.pending，由启动时执行
         "restore_backup" => to_value(backup::restore_backup(ctx, get(&args, "path")?)?)?,
 
-        // ---------- 仅桌面端有意义的命令 ----------
-        // 网页端由前端换实现（上传 / 浏览器下载），这些名字只在桌面壳里被调用；
-        // 真被调到（例如旧前端缓存）时给一句人话，而不是「未知命令」。
-        "open_path"
-        | "restart_app"
-        | "skip_closing_backup"
-        | "pick_and_import"
-        | "pick_and_replace_image"
-        | "pick_and_reconcile"
-        | "pick_and_attach_image"
-        | "pick_image_paths"
-        | "pick_ledger_csv" => {
-            return Err(ApiError::plain(
-                "unsupported",
-                "该操作只在桌面版可用；网页版请用页面上传或浏览器下载",
-            ));
-        }
-
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
         "wps_credentials_status" => to_value(wps_credentials::status()?)?,
 

@@ -73,7 +73,12 @@ describe("资源服务边界 ↔ 附件目录形态（纯 Web）", () => {
     // Windows 开发环境脚本（曾被 AGENTS.md 引用过，删了必须同步改文档）
     expect(existsSync(`${repoRoot}activate-dev.ps1`)).toBe(false);
     // 常见落点不得再出现 .ps1（不做全仓递归——那会白扫 node_modules/target）
-    const dirs = [repoRoot, `${repoRoot}spikes`, `${repoRoot}spikes/ocr-poc`, `${repoRoot}spikes/print-poc`];
+    const dirs = [
+      repoRoot,
+      `${repoRoot}spikes`,
+      `${repoRoot}spikes/ocr-poc`,
+      `${repoRoot}spikes/print-poc`,
+    ];
     const ps1 = dirs
       .filter((d) => existsSync(d))
       .flatMap((d) =>

@@ -48,6 +48,27 @@ jobs:
       - name: Build
         run: npm run build
 
+  # 独立排版门禁：与 frontend job 里的 format:check 同一条命令。
+  # 保留两处调用是为了让 `toolingContract` 的「单一真源不漂移」断言继续成立
+  # （原第二处在 macOS 桌面 job；桌面链退役后由这个轻量 job 承接，
+  #  也便于排版问题先于类型检查/测试单独失败）。
+  format:
+    name: Format (prettier)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Format check
+        run: npm run format:check
+
   # 依赖漏洞扫描（2026-09-27 批次 6 引入；挂账 #10/#27④ 的"缺自动化"收口）。
   #
   # **非阻塞**：上游 advisory 更新频繁，一上来就卡门禁会让"与本项目无关的告警"阻断提交。
@@ -83,10 +104,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # opencv-rust 0.100 通过 pkg-config 探测系统 OpenCV 4.x；
+      # opencv-rust 0.100 通过 pkg-config 探测系统 OpenCV 4.x（批二删增强时一并去掉）；
       # clang/libclang 供 bindgen 生成绑定；libssl-dev 供 reqwest 默认 TLS；
-      # fonts-noto-cjk 供 PDF 导出测试的中文字体需求；
-      # webkit2gtk/appindicator/librsvg 系 Tauri 2 壳（src-tauri）在 Linux 的编译依赖
+      # fonts-noto-cjk 供 PDF 导出测试的中文字体需求。
+      # 纯 Web 后不再有 Tauri 壳，因此不再安装 webkit2gtk/appindicator/librsvg/libxdo。
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -101,11 +122,7 @@ jobs:
             build-essential \
             curl \
             wget \
-            file \
-            libxdo-dev \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+            file
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable（分支引用，2026-09-27 时点）
         with:
@@ -116,18 +133,22 @@ jobs:
       - name: Format check
         run: cargo fmt --all --check
 
-      # Q-28：clippy 覆盖全 workspace（含 src-tauri 命令层）
+      # Q-28：clippy 覆盖全 workspace（纯 Web：core / api / cli / center-server）
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # B2 #11 / 2026-09-27 审计：命令层越层门禁——GUI 壳不得直连 db 层（仓储类型、
+      # 服务端是唯一发布形态，release 构建必须能过（含 OpenCV 链接）
+      - name: Build center-server (release)
+        run: cargo build --release -p center-server --locked
+
+      # B2 #11 / 2026-09-27 审计：命令层越层门禁——HTTP 命令层不得直连 db 层（仓储类型、
       # db::connection::open、Database::new、rusqlite），查询经 services::query 门面、
-      # 写路径经领域服务（UoW with_tx）。定义在 scripts/guards.sh（与 scripts/audit.sh 同源，
-      # 此前两处各写一份且已漂移）；`--selftest` 证明模式能命中四种历史盲区写法
+      # 写路径经领域服务（UoW with_tx）。定义在 scripts/guards.sh（与 scripts/audit.sh 同源）；
+      # `--selftest` 证明模式能命中四种历史盲区写法，且作用域不存在/为空时必须报错。
       - name: Layering guard (no db layer in command layer)
         run: bash scripts/guards.sh layering
 
-      # v0.17.0 平台范围收窄门禁：项目只支持 macOS，Windows 专属代码/配置不得回归
+      # 纯 Web 形态门禁：不得回归 Windows 条件编译、平台配置或 .ps1 脚本
       # （只查属性/配置形态，不查注释里的历史叙述——那些是有意保留的）
       - name: Platform scope guard (no Windows cfg / platform config)
         run: bash scripts/guards.sh platform
@@ -137,124 +158,3 @@ jobs:
       # 会让排在失败目标之后的测试目标根本不执行——加此参数一次跑出完整失败清单
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast -- --include-ignored
-
-  # 2026-09-23 审计残余⑥：双平台矩阵的 macOS 一侧。
-  #
-  # **按需触发**：只在手动 workflow_dispatch 或打 v* tag 时跑。私有仓库的 macOS runner
-  # 计费是 Linux 的 10 倍，而本岗位要源码编译 OpenCV 4.10（首次 ~20 分钟；之后靠 cache
-  # 命中恢复，约 3 分钟），日常 push 跑它性价比太低。
-  #
-  # 为什么必须源码编译：`opencv` crate 按**本机已装头文件**生成绑定，而代码依赖 4.10 的
-  # API 面（imgproc::bounding_rect/contour_area/approx_poly_dp、ImreadModes::IMREAD_COLOR、
-  # cvt_color/HoughLines 参数个数）。brew 现在给的是 5.x（`opencv@4` 亦已 4.14），
-  # 这些点在 4.11+ 全变了——用它会让 Rust 侧直接编译失败。
-  # 构建参数与本机验证通过的那套保持一致（见 docs/开发日志.md 2026-09-23 条目）。
-  macos:
-    name: macOS (Rust + frontend)
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Build tools
-        run: brew install cmake ninja pkg-config
-
-      - name: Cache OpenCV 4.10
-        id: opencv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          # 改下面的构建参数时请 bump 末尾版本号，否则会命中旧缓存（静默用旧产物）。
-          # 刻意不用 `hashFiles(本文件)`：那会让任何 CI 文案改动都触发 20 分钟重建。
-          path: ~/.local/opencv-4.10
-          key: opencv-4.10-macos14-v1
-
-      - name: Build OpenCV 4.10
-        if: steps.opencv-cache.outputs.cache-hit != 'true'
-        env:
-          # cmake 4.x 已移除对 `cmake_minimum_required(VERSION <3.5)` 的兼容，
-          # 而 OpenCV 4.10 的 OpenCVGenPkgconfig.cmake 仍是 2.8 写法；
-          # 该变量必须进**环境**（那一步是独立 `cmake -P` 脚本，`-D` 传不进去）。
-          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-        run: |
-          set -euo pipefail
-          curl -sSL --retry 3 -o "$RUNNER_TEMP/opencv-4.10.0.tar.gz" \
-            https://github.com/opencv/opencv/archive/refs/tags/4.10.0.tar.gz
-          tar xzf "$RUNNER_TEMP/opencv-4.10.0.tar.gz" -C "$RUNNER_TEMP"
-          cmake -S "$RUNNER_TEMP/opencv-4.10.0" -B "$RUNNER_TEMP/ocv-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$HOME/.local/opencv-4.10" \
-            -DBUILD_LIST=core,imgproc,imgcodecs,calib3d \
-            -DBUILD_SHARED_LIBS=ON \
-            -DOPENCV_GENERATE_PKGCONFIG=ON \
-            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF \
-            -DBUILD_DOCS=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python2=OFF -DBUILD_opencv_python3=OFF \
-            -DWITH_OPENEXR=OFF -DWITH_IPP=OFF -DWITH_OPENCL=OFF -DWITH_FFMPEG=OFF -DWITH_QT=OFF \
-            -DWITH_GTK=OFF -DWITH_PROTOBUF=OFF -DWITH_CUDA=OFF -DWITH_OPENVINO=OFF -DWITH_ITT=OFF \
-            -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_GSTREAMER=OFF -DWITH_1394=OFF -DWITH_V4L=OFF \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DCMAKE_INSTALL_NAME_DIR="$HOME/.local/opencv-4.10/lib" \
-            -DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON
-          cmake --build "$RUNNER_TEMP/ocv-build" -j "$(sysctl -n hw.ncpu)"
-          cmake --install "$RUNNER_TEMP/ocv-build"
-
-      - name: Setup build environment
-        run: |
-          {
-            echo "PKG_CONFIG_PATH=$HOME/.local/opencv-4.10/lib/pkgconfig"
-            echo "LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib"
-          } >> "$GITHUB_ENV"
-          # opencv crate 的 build script 按 @rpath 加载 libclang，而
-          # DYLD_FALLBACK_LIBRARY_PATH 会被 /bin/bash（CI 的 shell）剥离——
-          # 放进 dyld 的默认回退目录 $HOME/lib 才稳（与本机 .zshenv 方案一致）。
-          mkdir -p "$HOME/lib"
-          ln -sf /Library/Developer/CommandLineTools/usr/lib/libclang.dylib "$HOME/lib/libclang.dylib"
-
-      - name: Verify OpenCV 4.10 is the one being used
-        run: |
-          pkg-config --modversion opencv4
-          v=$(pkg-config --modversion opencv4)
-          [ "$v" = "4.10.0" ] || { echo "预期 4.10.0，实际 $v（brew 的 opencv/opencv@4 会破坏绑定生成，勿安装）"; exit 1; }
-
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable（分支引用，2026-09-27 时点）
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-
-      - name: Format check
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test --workspace --locked --no-fail-fast -- --include-ignored
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Frontend gates
-        run: |
-          npm run typecheck
-          npm run lint
-          npm run format:check
-          npm run test
-          npm run build
-
-      # 打包冒烟：直出 .app + dmg（含 OpenCV dylib 自包含与重签名收尾）。
-      # 这一步能抓住"本机能跑、换机器起不来"的一类问题（dylib 未收进包、install_name
-      # 未改 @rpath、部署目标高于主程序等），而它们只有打包后才暴露。
-      - name: Packaging smoke (app + dmg)
-        run: |
-          # 在 shell 里 export 才能展开 $HOME（Actions 的 env: 块不做变量展开）
-          export OPENCV_LIB="$HOME/.local/opencv-4.10/lib"
-          # 只让 tauri CLI 出 .app：它内置的 dmg 步骤依赖 AppleScript/Finder，
-          # 在 GitHub 的 headless runner 上会随机失败（v0.22.4 tag run 39094049678 即此）；
-          # dmg 由 package-macos.sh 自己用 hdiutil 生成，那才是真实发布路径。
-          npm run tauri build -- --bundles app
-          bash package-macos.sh
