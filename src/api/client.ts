@@ -286,6 +286,12 @@ export interface VoucherQuery {
   directionNone?: boolean | null;
   /** v0.22.3：只筛**无图凭证**（没有附件）——洞察「数据健康」卡「无图凭证」下钻 */
   noImage?: boolean;
+  /**
+   * 批三：只筛**至少有一个附件**的凭证（不筛 mime，图片与 PDF 都算），与 `noImage` 互为反面。
+   * 「待入账」视图 = `booked:false` + `hasAttachment:true`；「有附件」筛选也走它。
+   * 有了服务端条件，前端不许再按 `thumbs` 逐行剔除——那会让显示条数与 `total` 对不上。
+   */
+  hasAttachment?: boolean;
   /** v0.27：入账标记（ledger_booked_at 非空） */
   booked?: boolean | null;
   /** v0.27：导入批次 */

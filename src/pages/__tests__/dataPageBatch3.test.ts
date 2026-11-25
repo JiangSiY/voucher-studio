@@ -10,7 +10,9 @@
  * - 单元格内编辑双击进入、失焦提交：金额非法就地回滚并提示、改日期重算必填闸门、
  *   保存失败回滚并透出后端原文案；
  * - 分组用服务端 `groups`/`groupKeys` 渲染组头，跨页延续的组不重复组头，
- *   折叠只影响显示（不重新请求、不改 `total`）。
+ *   折叠只影响显示（不重新请求、不改 `total`）；
+ * - 「待入账」= `booked:false + hasAttachment:true` 两条服务端条件，前端不再按
+ *   thumbs/booked 剔除当前页（t44 补口），故渲染行数 == 该页 items 数、条数 == `total`。
  * 不能证什么：真实 SQL 的分组/排序语义（见 t40 的 EXPLAIN 证据与隔离环境联调）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -160,18 +162,88 @@ describe("筛选增强：条件只下发后端", () => {
     expect(wrapper.find("[data-filter-count]").text()).toBe("8");
   });
 
-  it("「应有附件」用 attachment_required，非法金额（负数）不下发", async () => {
+  it("「有附件」只发 hasAttachment，「无附件」只发 noImage", async () => {
     const wrapper = await mountPage();
     await wrapper.find("[data-filter-toggle]").trigger("click");
-    await wrapper.find('[data-filter="attachment"]').setValue("required");
+
+    const select = wrapper.find('[data-filter="attachment"]');
+    // 文案口径：「附件」= 凭证上挂的文件，图片与 PDF 都算（title 里写明）
+    expect(select.attributes("title")).toContain("PDF");
+    expect(select.findAll("option").map((o) => o.text())).toEqual(["全部", "有附件", "无附件"]);
+
+    await select.setValue("has");
+    await wrapper.find("[data-filters]").trigger("submit");
+    await flushPromises();
+    let q = lastQuery();
+    expect(q.hasAttachment).toBe(true);
+    expect(q.noImage).toBeUndefined();
+    expect(q.attachmentRequired).toBeUndefined();
+
+    // 查询后面板会自动收起，再开一次才能改第二组条件
+    await wrapper.find("[data-filter-toggle]").trigger("click");
+    await wrapper.find('[data-filter="attachment"]').setValue("no_image");
+    await wrapper.find("[data-filters]").trigger("submit");
+    await flushPromises();
+    q = lastQuery();
+    expect(q.noImage).toBe(true);
+    expect(q.hasAttachment).toBeUndefined();
+    expect(q.attachmentRequired).toBeUndefined();
+  });
+
+  it("非法金额（负数）不下发", async () => {
+    const wrapper = await mountPage();
+    await wrapper.find("[data-filter-toggle]").trigger("click");
     await wrapper.find('[data-filter="amountFrom"]').setValue("-5");
     await wrapper.find("[data-filters]").trigger("submit");
     await flushPromises();
 
+    expect(lastQuery().amountFrom).toBeUndefined();
+  });
+});
+
+describe("「待入账」视图：服务端两条条件，前端不再剔除", () => {
+  /** total 比当前页 items 多，且 thumbs 为空（旧前端剔除会让这些行整页消失） */
+  function bookedPage(total: number, ids: number[]): VoucherListResult {
+    const items = ids.map((id) => v({ id, voucherNo: `记-${id}` }));
+    return plain(items, total);
+  }
+
+  it("只发 booked:false + hasAttachment:true，渲染行数不被前端过滤（thumbs 全空也不掉行）", async () => {
+    mockApi.listVouchers.mockResolvedValue(bookedPage(5, [1, 2]) as never);
+    const wrapper = await mountPage();
+
+    const chip = wrapper.findAll(".data-chips button").find((b) => b.text() === "待入账");
+    expect(chip, "视图 chip 应有「待入账」").toBeTruthy();
+    await chip!.trigger("click");
+    await flushPromises();
+
     const q = lastQuery();
-    expect(q.attachmentRequired).toBe(true);
-    expect(q.noImage).toBeUndefined();
-    expect(q.amountFrom).toBeUndefined();
+    expect(q.booked).toBe(false);
+    expect(q.hasAttachment).toBe(true);
+    // 旧实现会因 thumbs 为空把两行全剔掉；现在行数 = 服务端返回的 items
+    expect(wrapper.findAll(".data-row")).toHaveLength(2);
+    expect(wrapper.find(".data-pager").text()).toContain("共 5 条");
+  });
+
+  it("翻页第 2 页仍只发这两个条件，行数等于服务端该页 items", async () => {
+    mockApi.listVouchers.mockResolvedValue(bookedPage(120, [1, 2]) as never);
+    const wrapper = await mountPage();
+
+    const chip = wrapper.findAll(".data-chips button").find((b) => b.text() === "待入账");
+    await chip!.trigger("click");
+    await flushPromises();
+
+    const next = wrapper.findAll(".data-pager button").find((b) => b.text() === "下一页");
+    expect(next, "总数 120 > 一页 50，应可翻页").toBeTruthy();
+    await next!.trigger("click");
+    await flushPromises();
+
+    const q = lastQuery();
+    expect(q.page).toBe(2);
+    expect(q.booked).toBe(false);
+    expect(q.hasAttachment).toBe(true);
+    expect(wrapper.find(".data-pager").text()).toContain("第 2 页");
+    expect(wrapper.findAll(".data-row")).toHaveLength(2);
   });
 });
 

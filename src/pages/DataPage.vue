@@ -34,6 +34,7 @@ import {
 } from "../composables/docKind";
 import { toast, toastError } from "../stores/toast";
 import { useModalRoute } from "../composables/useModalRoute";
+
 import NewRecordDialog from "../components/dialogs/NewRecordDialog.vue";
 import LedgerImportDialog from "../components/ledger/LedgerImportDialog.vue";
 
@@ -150,11 +151,11 @@ const filters = reactive({
   /** "" = 全部；never = 未导出；any = 有导出记录 */
   exported: "" as "" | "never" | "any",
   /**
-   * 有无附件：UI 只有后端能表达的三种口径（方案 §5.1）——
-   * "" 全部 / no_image 无附件（`no_image=true`）/ required 应有附件（`attachment_required=true`）。
-   * 列表契约没有 `has_image`，所以「只看有附件的」不能在前端假装筛出来。
+   * 有无附件：全部走服务端条件（方案 §5.1）——
+   * "" 全部 / has 有附件（`hasAttachment=true`）/ no_image 无附件（`noImage=true`）。
+   * 「有附件」不再靠前端按 `thumbs` 假装筛（那样 total 会与实际行数错位）。
    */
-  attachment: "" as "" | "no_image" | "required",
+  attachment: "" as "" | "has" | "no_image",
 });
 const filterOpen = ref(false);
 /**
@@ -239,7 +240,9 @@ function viewQuery(base: VoucherQuery): VoucherQuery {
     case "legacy":
       return { ...base, noImage: true, attachmentRequired: false };
     case "booked":
-      return { ...base, booked: false };
+      // 「待入账」= 未入账 **且** 有附件：两条都由服务端筛（t43 的 hasAttachment），
+      // 前端不再拿 thumbs 逐行剔除——那样会让 total 与渲染行数对不上。
+      return { ...base, booked: false, hasAttachment: true };
     case "draft":
       return { ...base, statuses: ["draft"] };
     case "month": {
@@ -273,8 +276,8 @@ function withFilters(q: VoucherQuery): VoucherQuery {
   const kw = f.keyword.trim();
   if (kw) out.keyword = kw;
   if (f.exported) out.exported = f.exported;
+  if (f.attachment === "has") out.hasAttachment = true;
   if (f.attachment === "no_image") out.noImage = true;
-  if (f.attachment === "required") out.attachmentRequired = true;
   return out;
 }
 
@@ -365,14 +368,13 @@ async function loadBatches() {
   }
 }
 
-function viewRows(): Voucher[] {
-  if (activeView.value === "booked") {
-    return items.value.filter((v) => !!thumbs.value[v.id] && !meta.value[v.id]?.booked);
-  }
-  return items.value;
-}
-
-const rows = computed(() => viewRows());
+/**
+ * 渲染行 = 服务端返回的当前页，**不做任何前端剔除**。
+ * 「待入账」的 booked=false + hasAttachment=true 已经下发给后端，
+ * 前端再按 thumbs/booked 过滤会让「显示条数」与 `total` 二次错位
+ * （t44：删掉重构前遗留的 `items.filter(v => !!thumbs[v.id] && !meta[v.id]?.booked)`）。
+ */
+const rows = computed(() => items.value);
 
 function metaOf(id: number): VoucherRowMeta {
   return meta.value[id] ?? { booked: false, batchId: null, attachmentRequired: true, docKind: "" };
@@ -1027,10 +1029,15 @@ watch(query, load);
       </label>
       <label class="data-field">
         <span>附件</span>
-        <select v-model="filters.attachment" class="input" data-filter="attachment">
+        <select
+          v-model="filters.attachment"
+          class="input"
+          data-filter="attachment"
+          title="「附件」指凭证上挂的文件，图片与 PDF 都算"
+        >
           <option value="">全部</option>
+          <option value="has">有附件</option>
           <option value="no_image">无附件</option>
-          <option value="required">应有附件</option>
         </select>
       </label>
       <div class="data-filter-actions">
