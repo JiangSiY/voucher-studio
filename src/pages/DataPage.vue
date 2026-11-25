@@ -223,13 +223,28 @@ function monthRange(): { from: string; to: string } {
   return { from: ymd(first), to: ymd(last) };
 }
 
-/** 「元」→「分」（后端金额单位）；非数字/负数/空返回 null（= 该条件不下发） */
+/**
+ * 「元」→「分」（后端金额单位）。
+ * 金额区间允许负数（数据层已允许负金额，按负数区间找红字/退款凭证是真实需求）：
+ * `-100`、`(100)`、`（1,234.56）` 都按负数解析（小括号是会计红字写法，千分位逗号忽略）。
+ * 空串 = 该条件不下发（返回 null）；非数字同样返回 null——脏输入不发给后端。
+ */
 function toCents(value: string | number): number | null {
-  const t = String(value ?? "").trim();
+  let t = String(value ?? "").trim();
   if (!t) return null;
-  const yuan = Number(t);
-  if (!Number.isFinite(yuan) || yuan < 0) return null;
-  return Math.round(yuan * 100);
+  let sign = 1;
+  const red = /^[(（]\s*(.+?)\s*[)）]$/.exec(t);
+  if (red) {
+    sign = -1;
+    t = red[1].trim();
+    // 「(-100)」是双重否定、语义含糊，按非法输入处理，不猜用户意图
+    if (/^[-－]/.test(t)) return null;
+  }
+  t = t.replace(/[,，]/g, "").replace(/^[＋+]/, "");
+  if (!/^[-－]?\d+(?:\.\d+)?$/.test(t)) return null;
+  const yuan = Number(t.replace(/^[－]/, "-"));
+  if (!Number.isFinite(yuan)) return null;
+  return sign * Math.round(yuan * 100);
 }
 
 /** 视图 chip 的既有条件：语义与重构前完全一致（只把「前端剔除」换成服务端条件） */
@@ -993,9 +1008,10 @@ watch(query, load);
         <input
           v-model="filters.amountFrom"
           class="input"
-          type="number"
-          min="0"
-          step="0.01"
+          type="text"
+          inputmode="decimal"
+          placeholder="-100 或 (100)"
+          title="可填负数：-100 或会计红字写法 (100)"
           data-filter="amountFrom"
         />
       </label>
@@ -1004,9 +1020,10 @@ watch(query, load);
         <input
           v-model="filters.amountTo"
           class="input"
-          type="number"
-          min="0"
-          step="0.01"
+          type="text"
+          inputmode="decimal"
+          placeholder="-100 或 (100)"
+          title="可填负数：-100 或会计红字写法 (100)"
           data-filter="amountTo"
         />
       </label>

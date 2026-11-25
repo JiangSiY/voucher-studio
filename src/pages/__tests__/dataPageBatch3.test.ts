@@ -190,14 +190,74 @@ describe("筛选增强：条件只下发后端", () => {
     expect(q.attachmentRequired).toBeUndefined();
   });
 
-  it("非法金额（负数）不下发", async () => {
+  it("负数金额区间照常下发：按负数区间查红字/退款凭证是真实需求", async () => {
     const wrapper = await mountPage();
     await wrapper.find("[data-filter-toggle]").trigger("click");
-    await wrapper.find('[data-filter="amountFrom"]').setValue("-5");
+    await wrapper.find('[data-filter="amountFrom"]').setValue("-5000");
+    await wrapper.find('[data-filter="amountTo"]').setValue("-100.5");
     await wrapper.find("[data-filters]").trigger("submit");
     await flushPromises();
 
-    expect(lastQuery().amountFrom).toBeUndefined();
+    const q = lastQuery();
+    // 下限/上限都接受负号：-5000 元 = -500000 分，-100.5 元 = -10050 分
+    expect(q.amountFrom).toBe(-500_000);
+    expect(q.amountTo).toBe(-10_050);
+  });
+
+  it("小括号红字写法等价于负数：`(1,234.56)` 与全角 `（100）` 都按负数解析", async () => {
+    const wrapper = await mountPage();
+    await wrapper.find("[data-filter-toggle]").trigger("click");
+    // 输入框不再是 type=number + min=0（浏览器会挡掉负号与小括号）
+    const from = wrapper.find('[data-filter="amountFrom"]');
+    expect(from.attributes("type")).toBe("text");
+    expect(from.attributes("min")).toBeUndefined();
+    await from.setValue("(1,234.56)");
+    await wrapper.find('[data-filter="amountTo"]').setValue("（100）");
+    await wrapper.find("[data-filters]").trigger("submit");
+    await flushPromises();
+
+    const q = lastQuery();
+    expect(q.amountFrom).toBe(-123_456);
+    expect(q.amountTo).toBe(-10_000);
+  });
+
+  it("非数字仍不下发：脏输入不发给后端（空串同样表示不筛）", async () => {
+    const wrapper = await mountPage();
+    await wrapper.find("[data-filter-toggle]").trigger("click");
+    await wrapper.find('[data-filter="amountFrom"]').setValue("abc");
+    await wrapper.find('[data-filter="amountTo"]').setValue("(-100)");
+    await wrapper.find("[data-filters]").trigger("submit");
+    await flushPromises();
+
+    const q = lastQuery();
+    expect(q.amountFrom).toBeUndefined();
+    // 「(-100)」双重否定语义含糊，按非法处理
+    expect(q.amountTo).toBeUndefined();
+  });
+
+  it("按负数区间能筛出红字凭证：行按服务端返回渲染，负金额显示 ¥-100.00", async () => {
+    mockApi.listVouchers.mockResolvedValue(
+      plain(
+        [v({ id: 9, voucherNo: "记-2026-08-099", description: "红字冲销", amountCents: -10_000 })],
+        1,
+      ) as never,
+    );
+    const wrapper = await mountPage();
+    await wrapper.find("[data-filter-toggle]").trigger("click");
+    await wrapper.find('[data-filter="amountFrom"]').setValue("-200");
+    await wrapper.find('[data-filter="amountTo"]').setValue("-50");
+    await wrapper.find("[data-filters]").trigger("submit");
+    await flushPromises();
+
+    const q = lastQuery();
+    expect(q.amountFrom).toBe(-20_000);
+    expect(q.amountTo).toBe(-5_000);
+    // 金额只作参数下发，前端不再对当前页过滤：服务端给几行就渲染几行
+    const rows = wrapper.findAll("tbody .data-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text()).toContain("红字冲销");
+    expect(wrapper.find("td[data-col='金额']").text()).toContain("¥-100.00");
+    expect(wrapper.find(".data-pager").text()).toContain("共 1 条");
   });
 });
 
