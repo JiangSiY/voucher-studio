@@ -152,6 +152,7 @@
 | 134 | **三处用例数同步（批四收口）** | `README.md:142`、`docs/验收基线/清单1-非GUI测试映射.md:8`、`docs/开发日志.md` 第一百五十二笔 | 统一为 **35 组 585 passed / 0 failed / 2 ignored（静态 587）**、`voucher-core` **478**（328 单元 + 150 集成）、CLI 54、api 33、center-server 22、前端 **53 文件 297 用例**；写清「585 + 2 = 587」的 ignored 口径；`audit.sh --fast` 四项计数全 `[OK]` | closed（待 captain 复核） |
 | 135 | **开发日志第一百五十二笔** | `docs/开发日志.md` 即时区（`## A. 活区` 之前） | 新增「批四·字号与导出筛选、门禁定稿」7 字段（日期/类型/触发/内容/门禁证据/产出物/遗留与挂账），门禁证据含 `voucher-core` **478**、35 组 585/0/2、前端 53/297 | closed（待 captain 复核） |
 | 136 | **挂账表同步（批四）** | `docs/开发日志.md` 挂账表 | #86 标 **✅ 已销账**（负数已放行，`a1c7fb6`）；#87/#88/#89 状态就地更新（均仍未收口，说明本轮未动）；#90/#91 保持已登记（#90 由批四-D 落地）；新增 **#92**（`run_ocr` 自动填单路径只写日志、`VoucherDetail` 不带 `warnings`）、**#93**（金额负数的后端约束未加，按用户拍板先放开） | closed（待 captain 复核） |
+| 137 | **M-01 门禁加固落地（2026-11-25）** | §9 批四执行结果「复核发现」行 | `70c972a` 把 `backup_guard` 改成剔除注释+行首锚定+词边界，`backup:done/failed` 要求 3 行内有真实 `events::publish(`；`--selftest` 增 backup-comment / backup-rename 两段反向自证（6 注入拒绝 + 6 撤销通过）；两条绕过（注释 spawn / 改名 backup_tick）实测 EXIT=1，撤销后 EXIT=0 —— 结论 `closed（captain 复现）` |
 
 ## 0. 一页结论
 
@@ -988,7 +989,7 @@
 >   ④ **负数放宽**（批三挂账 #86 **销账**）：API 写 `-500` 读回 `-500`；UI 双击金额格输 `-100` → 显示 `¥-100.00`、API 读回 `-10000`；区间 `-10~-1` 元 → 共 1 条；输入框由 `type=number min=0` 改 `type=text inputmode=decimal`（原控件会挡负号与小括号），会计红字写法 `(100)` / `（1,234.56）` 等价负数。
 >   ⑤ **OCR 期锁标注**（§6.4 第 3 条「C 折中」，#90 落地）：`ExtractedFields.warnings` + `WARNING_PERIOD_LOCKED`（`code:"period_locked"`、`message:"期间已锁，请确认"`），预览与自动填单两条路径都带；`period::ensure_dates_open` **未改**，仍只拦人工写入口。
 > - **实测用例数（2026-11-25 22:11，本机 HEAD）**：`cargo test --workspace --no-fail-fast` **35 组 / 585 passed / 0 failed / 2 ignored**；静态 `#[test]` 合计 **587**（`voucher-core` **478** ＝ 328 单元 + 150 集成；CLI 54；`voucher-api` 33；`center-server` 22 含 4 个 `#[tokio::test]`）；前端 **53 文件 297 例**（`npm run test` 实测）。`585 + 2 = 587` 是同一批用例的两种口径：两个 `#[ignore]`（`crates/voucher-core/tests/voucher_flow.rs:229` / `:1240`）在 `--include-ignored`（CI 口径）下会真跑。
-> - **复核发现（本轮未修，如实登记）**：**M-01（medium）** `backup_guard` 可被绕过——把 `crates/center-server/src/main.rs:164` 的 `tokio::spawn(jobs::backup_loop(…))` 整行注释掉仍 EXIT=0（grep 命中的是注释），把 `jobs.rs` 的 `pub fn backup_tick` 改名 `backup_tick_disabled` 仍 EXIT=0（子串前缀）→ 建议改「行首锚定 + 词边界 + `--selftest` 两段反向自证」，属门禁加固、另行排期。**L-02（low）** 状态维度的端到端需先有凭证图片（无图条目复核报「还没有凭证图片，不能复核」）。
+> - **复核发现（M-01 已修，2026-11-25）**：**M-01（medium）** `backup_guard` 曾被绕过——把 `crates/center-server/src/main.rs:164` 的 `tokio::spawn(jobs::backup_loop(…))` 整行注释掉仍 EXIT=0（grep 命中的是注释），把 `jobs.rs` 的 `pub fn backup_tick` 改名 `backup_tick_disabled` 仍 EXIT=0（子串前缀）。**已修（`70c972a`）**：断言改走「剔除整行注释 + 行首锚定 + 词边界」，`backup:done|failed` 另要求 3 行内有真实 `events::publish(`，`--selftest` 增 backup-comment / backup-rename 两段反向自证（摘要「Web 四门 6 注入拒绝 + 6 撤销通过（备份调度 3+3）」）；两条绕过实测均 EXIT=1。**L-02（low）** 状态维度的端到端需先有凭证图片（无图条目复核报「还没有凭证图片，不能复核」）。
 > - **未验证（不得当成已过）**：①生产库规模下的导出/分组性能（现网 `vouchers` 368 行，性能数字来自合成数据）；②真实 WPS 端点与真实台账迁移仍**零发网**（附录 C.2）；③冷装（`npm ci`）后的前端五门未跑（挂账 #83）；④CI 口径 `--include-ignored` 全量未复跑（挂账 #84）；⑤页面级状态维度端到端（见 L-02）。
 
 ### 批次依赖图
