@@ -139,7 +139,7 @@ npm run typecheck          # 前端类型检查
 npm run format             # 全量排版（Prettier；提交前跑一次）
 npm run format:check       # 只检查排版是否合规（门禁用，CI 同款）
 npm run test               # 前端单元测试（Vitest）
-cargo test --workspace     # 后端测试（2026-11-25 批二实测：32 组 567 passed / 0 failed / 2 ignored；voucher-core 327 单元 + 147 集成，共 474 用例；另 CLI 54、api 19、center-server 22；桌面壳已退役，无「加壳 3 例」）
+cargo test --workspace     # 后端测试（2026-11-25 批三实测：34 组 575 passed / 0 failed / 2 ignored；voucher-core 327 单元 + 147 集成，共 474 用例；另 CLI 54、api 27、center-server 22；桌面壳已退役，无「加壳 3 例」）
 cargo test --workspace --no-fail-fast -- --include-ignored  # 与 CI 同口径（含 #[ignore] 真跑；单目标失败不中止其余）
 cargo clippy --workspace --all-targets  # Lint
 cargo fmt --all            # 格式化

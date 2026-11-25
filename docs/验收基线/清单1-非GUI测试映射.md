@@ -5,6 +5,8 @@
 > migration 类测试（test_migration / test_migrate_ledger）随旧数据路径退役，不迁移。
 > 基线（**G1 固化时点**，2026-08-20）：**45 个测试全绿**（lib 18 + core_flow 23 + spike_a_print 4）。**截至 v0.14.0（2026-09-17）实为 212 个**（121 单元 + 91 集成）——见下方修订注记。
 
+> **2026-11-25 批三·数据页六项能力**：排序白名单扩到 17 值、分组/排序在 SQL 侧下推（C1-14 B 案，先分组再分页）、`biz_fields_batch` 批量取字段、服务端 `has_attachment`；前端接分组/排序/筛选增强/列显隐/单元格内编辑。用例口径（**2026-11-25 实跑**）：Rust `cargo test --workspace` **34 组、575 passed / 0 failed / 2 ignored**；`voucher-core` 测试 **474 个**（327 单元 + 147 集成）；CLI 54、`voucher-api` 27、`center-server` 22；前端 **51 文件 278 用例**。独立复核（`f423d73` + `f49b62f`）结论通过，报告见 [`2026-11-25-Web实施取证/批三复核.md`](证据/2026-11-25-Web实施取证/批三复核.md)。
+
 > **2026-11-25 批二·附件类型与删除面收口**：`doc_kind` 七类与合同名 H-1′ 落地；删除面（WPS 写三段 / dev W2 / Apple Vision / 增强整链 / `wps_c5` / `wps_http` / `wps_credentials_status`）全部退役，表结构按 C1-13 保留。用例口径（**2026-11-25 实跑**）：Rust `cargo test --workspace` **32 组、567 passed / 0 failed / 2 ignored**；`voucher-core` 测试 **474 个**（327 单元 + 147 集成）；CLI 54、`voucher-api` 19、`center-server` 22（含 4 个 `#[tokio::test]`）；WPS 侧 **9 文件 131 例**（删前 186 → −55）；前端 **49 文件 256 用例**。两个 `#[ignore]`（`crates/voucher-core/tests/voucher_flow.rs:229` / `:1240`）在 `--include-ignored`（CI 口径）下会真跑，故本行的「567 passed」与 CI 的 569 是同一批用例的两种口径。
 
 > **2026-11-25 批一·删壳（桌面壳退役）**：`src-tauri/` 整目录删除（16 个 `.rs` / 2645 行 + 3 例），`Cargo.toml` members 5 → 4，九条桌面专属命令与 `capabilities` 分发一并移除。用例口径随之改：**Rust 工作区 33 组、`653 passed / 0 failed / 5 ignored`**（`--include-ignored` 为 **658 passed / 0 failed / 0 ignored**）；`voucher-core` 测试 **563 个**（388 单元 + 175 集成），**不再有「加壳 3 共 N」句式**（壳已不存在）；`center-server` 从 **0 → 21 例**（批一新增备份调度/恢复落位/扫描调度/SSE/登录限速用例）；前端 **47 文件 252 用例**（实测，删 `updaterContract` 5 例、增 `safeListen` 8 例、`ocrEngineContract` +1）。账目自洽：632 − 3 + 29 = 658。
