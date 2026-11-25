@@ -325,6 +325,7 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             ctx,
             get(&args, "voucher_ids")?,
             get(&args, "options")?,
+            get(&args, "filter")?,
         )?)?,
         "pack_build" => to_value(pack::pack_build(
             ctx,
@@ -335,6 +336,7 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             ctx,
             get(&args, "voucher_ids")?,
             get(&args, "format")?,
+            get(&args, "filter")?,
         )?)?,
         "list_export_batches" => to_value(export::list_export_batches(ctx, get(&args, "limit")?)?)?,
         "export_batch_vouchers" => {

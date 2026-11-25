@@ -783,7 +783,9 @@ pub fn post_period(ctx: &crate::CoreContext, period: &str) -> Result<PostResult>
                     params![
                         period,
                         line.entry_date,
-                        format!("{}-{:03}", v.kind, vouchers),
+                        // 批四-A：凭证字号统一为 `记-NNN`（三位、期间内连续）。
+                        // 所有 kind 共用同一递增计数器，只改前缀，不改编号序列。
+                        format!("记-{:03}", vouchers),
                         line.summary,
                         line.account_code,
                         line.account_name,
@@ -819,6 +821,8 @@ pub fn export_kis_csv(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf>
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("KIS引入_{period}.csv"));
     let mut out = String::from("\u{feff}");
+    // 批四-A：字段结构核对（8 列，顺序固定）；KIS/台账粘贴目标的真实列序与
+    // 是否需要调整，须以一次真实观察为准——本批不猜未取证格式。
     out.push_str("日期,凭证字号,摘要,科目代码,科目名称,借方,贷方,项目\n");
     for e in &entries {
         out.push_str(&format!(
@@ -1405,6 +1409,24 @@ mod tests {
         assert_eq!(r.debit_cents, 12_850);
         let entries = list_entries(&c, "2026-11").unwrap();
         assert_eq!(entries.len(), 2);
+        // 同一字号下不得出现完全重复的分录行（同号只允许借/贷两行各一条）。
+        let duplicate_lines: i64 = c
+            .db
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM (
+                        SELECT period, voucher_no, entry_date, account_code, debit_cents, credit_cents
+                        FROM gl_entries WHERE period = '2026-11'
+                        GROUP BY period, voucher_no, entry_date, account_code, debit_cents, credit_cents
+                        HAVING COUNT(*) > 1
+                     )",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(duplicate_lines, 0, "同一字号下不得有重复分录行");
+
         let csv = export_kis_csv(&c, "2026-11").unwrap();
         let text = std::fs::read_to_string(&csv).unwrap();
         assert!(text.contains("1122"));
@@ -1416,5 +1438,66 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["来源类型"], "流水");
+    }
+
+    #[test]
+    fn posted_voucher_numbers_are_ji_prefixed_and_unique_per_voucher() {
+        let c = ctx();
+        // 三笔收款 → 三张凭证，共用同一递增序列。
+        for (i, date) in ["2026-11-03", "2026-11-04", "2026-11-05"]
+            .iter()
+            .enumerate()
+        {
+            add(
+                &c,
+                i + 1,
+                date,
+                1_000 + i as i64,
+                "张帅",
+                BizFields {
+                    doc_type: DOC_TYPE_CASH_IN.into(),
+                    category: "电费".into(),
+                    flow_dir: "收".into(),
+                    account: "银行转账".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let r = post_period(&c, "2026-11").unwrap();
+        assert_eq!(r.vouchers, 3);
+
+        let rows: Vec<(String, i64, i64)> =
+            c.db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT voucher_no, COUNT(*), COUNT(DISTINCT source_ref)
+                     FROM gl_entries WHERE period = '2026-11' AND status = 'draft'
+                     GROUP BY voucher_no ORDER BY voucher_no",
+                )?;
+                let mut rows = stmt.query([])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push((row.get(0)?, row.get(1)?, row.get(2)?));
+                }
+                Ok(out)
+            })
+            .unwrap();
+
+        // 同期间内字号唯一：3 张凭证 = 3 个不同字号；每个字号只对应一笔凭证
+        // （`gl_entries` 是分录行表，一张凭证有借/贷两行，故行数为 2；「至多 1 行」按
+        // 凭证口径断言为「一个字号只属于一个 source_ref」，行数断言单列在下方）。
+        assert_eq!(rows.len(), r.vouchers);
+        let expected: Vec<String> = (1..=3).map(|n| format!("记-{n:03}")).collect();
+        let got: Vec<String> = rows.iter().map(|(no, _, _)| no.clone()).collect();
+        assert_eq!(got, expected);
+        for (no, line_count, source_count) in &rows {
+            assert!(no.starts_with("记-"), "字号格式错误: {no}");
+            assert_eq!(*line_count, 2, "一张凭证应有借/贷两行: {no}");
+            assert_eq!(*source_count, 1, "同一字号不得跨多笔来源凭证: {no}");
+        }
+
+        let csv = export_kis_csv(&c, "2026-11").unwrap();
+        let text = std::fs::read_to_string(&csv).unwrap();
+        assert!(text.contains("记-001"), "KIS CSV 凭证字号列应为记-001");
+        assert!(!text.contains("收款-"), "不得再出现收款- 前缀");
     }
 }

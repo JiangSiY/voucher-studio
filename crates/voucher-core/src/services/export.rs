@@ -7,13 +7,14 @@
 //!
 //! 两种模式的状态流转、快照口径一致：非归档凭证 → 已导出（先落快照）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::repos::{attachment_repo, export_repo, snapshot_repo, voucher_repo};
 use crate::models::{Attachment, EnhanceSource, ExportBatch, ExportFormat, Voucher, VoucherStatus};
 use crate::services::pdf::{self, DailyInput, PdfCard, PdfImage, PdfOptions};
+use crate::services::query::VoucherQuery;
 use crate::{CoreContext, CoreError, Result};
 
 /// D-6：PDF 附录取图规则——扫描件/拍照件优先增强版（5 步矫正后更清晰可印）；
@@ -153,6 +154,29 @@ pub fn export_daily_with_defaults(
     export_vouchers_daily(ctx, voucher_ids, &opts)
 }
 
+/// 批四-A：按 `VoucherQuery` 的四类筛选（日期/状态多选/有无附件/是否已导出）先取记录，
+/// 再按默认打印配置导出。`selected` 为空 = 导出全部筛选结果；非空 = 只导出其中同时满足
+/// 筛选条件的记录（筛选是安全边界，不允许绕过）。
+pub fn export_daily_with_defaults_filtered(
+    ctx: &CoreContext,
+    selected: &[i64],
+    filter: &VoucherQuery,
+) -> Result<Vec<ExportBatch>> {
+    let opts = ExportOptions::from_print_config(&ctx.config().print);
+    export_vouchers_daily_filtered(ctx, selected, filter, &opts)
+}
+
+/// 批四-A：带显式打印选项的筛选导出（日报）。
+pub fn export_vouchers_daily_filtered(
+    ctx: &CoreContext,
+    selected: &[i64],
+    filter: &VoucherQuery,
+    opts: &ExportOptions,
+) -> Result<Vec<ExportBatch>> {
+    let ids = resolve_filtered_ids(ctx, selected, filter)?;
+    export_vouchers_daily(ctx, &ids, opts)
+}
+
 /// 按天分组导出：每个日期一份「凭证日报」PDF + 各自一条批次记录。
 /// 返回值按日期升序（旧日期在前，便于按日归档）。
 pub fn export_vouchers_daily(
@@ -216,6 +240,38 @@ pub fn export_vouchers_daily(
         )?);
     }
     Ok(batches)
+}
+
+/// 批四-A：表格式导出的筛选入口（语义同 `export_daily_with_defaults_filtered`）。
+pub fn export_vouchers_table_filtered(
+    ctx: &CoreContext,
+    selected: &[i64],
+    filter: &VoucherQuery,
+    format: ExportFormat,
+) -> Result<ExportBatch> {
+    let ids = resolve_filtered_ids(ctx, selected, filter)?;
+    export_vouchers_table(ctx, &ids, format)
+}
+
+/// 把「筛选条件」解析成导出 id 集合：`selected` 为空取全部命中；否则取交集。
+/// 只读，不落批次；导出函数随后按 id 取凭证并落库。
+pub fn resolve_filtered_ids(
+    ctx: &CoreContext,
+    selected: &[i64],
+    filter: &VoucherQuery,
+) -> Result<Vec<i64>> {
+    let matched = ctx
+        .db
+        .with_conn(|conn| voucher_repo::list_ids(conn, filter))?;
+    if selected.is_empty() {
+        return Ok(matched);
+    }
+    let allowed: HashSet<i64> = matched.into_iter().collect();
+    Ok(selected
+        .iter()
+        .copied()
+        .filter(|id| allowed.contains(id))
+        .collect())
 }
 
 pub fn list_batches(ctx: &CoreContext, limit: u32) -> Result<Vec<ExportBatch>> {
