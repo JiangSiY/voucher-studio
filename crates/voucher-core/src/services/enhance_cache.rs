@@ -43,7 +43,7 @@ pub struct EnhanceStatusV2 {
 
 /// v1 增强缓存摘要（历史命令 enhance_status 的返回形状；新 UI 走 status_v2）
 ///
-/// B2 #11：原 DTO 定义在命令层 src-tauri/commands/enhance.rs，命令层直连仓储
+/// B2 #11：原 DTO 定义在历史桌面壳命令层（已退役），命令层直连仓储
 /// 统计后自组 DTO——现收敛到领域服务，命令层仅透传，JSON 契约不变。
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]

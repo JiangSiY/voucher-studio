@@ -21,7 +21,7 @@ use directories::ProjectDirs;
 /// └── temp/
 /// ```
 /// 真实日志位置：`~/Library/Logs/<identifier>/`（`tauri-plugin-log` 的 `TargetKind::LogDir`，
-/// 由壳层 `src-tauri/src/main.rs` 配置），**不在**数据目录的 `logs/` 下——排查问题时别去那里找。
+/// 由历史桌面壳配置；壳已退役），**不在**数据目录的 `logs/` 下——排查问题时别去那里找。
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub base: PathBuf,

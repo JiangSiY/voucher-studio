@@ -1,8 +1,8 @@
 //! 常驻后台调度：定时备份、退出前备份、WPS 只读扫描。
 //!
-//! 桌面壳的对应逻辑在 `src-tauri/src/platform/mod.rs:21-54`（每 300s 查 `backup_due`）
-//! 与 `src-tauri/src/main.rs:414-450`（`RunEvent::ExitRequested` 关前备份）。网页版没有
-//! 「窗口关闭」事件，改成：常驻调度 + 收到 SIGTERM/SIGINT 时先补一次本地备份再退出。
+//! 历史：桌面壳曾在 `platform` 每 300s 查 `backup_due`，并在 `RunEvent::ExitRequested`
+//! 做关前备份；桌面壳已于批一退役。网页版没有「窗口关闭」事件，改成：常驻调度 +
+//! 收到 SIGTERM/SIGINT 时先补一次本地备份再退出。
 //!
 //! 可测试性：所有「判定 + 执行一次」都抽成同步函数（[`backup_tick`]、[`scan_tick`]），
 //! 测试直接调，不睡 5 分钟；异步循环只负责定时与 `spawn_blocking`，单次失败绝不退出循环。
@@ -250,7 +250,23 @@ mod tests {
         dir
     }
 
+    /// 强制文件凭据后端：无图形会话时 macOS Keychain 读取会永久阻塞。
+    ///
+    /// 进程级只设一次，所有测试共用同一个文件；测试只读凭据，不写，故无并发写冲突。
+    fn force_file_secrets() {
+        use std::sync::OnceLock;
+        static INIT: OnceLock<()> = OnceLock::new();
+        INIT.get_or_init(|| {
+            let path = std::env::temp_dir().join(format!(
+                "voucher-center-test-secrets-{}.json",
+                std::process::id()
+            ));
+            std::env::set_var("CENTER_SECRETS_FILE", path);
+        });
+    }
+
     fn temp_ctx(tag: &str) -> (PathBuf, CoreContext) {
+        force_file_secrets();
         let dir = temp_dir(tag);
         let ctx = CoreContext::init(Some(dir.clone())).expect("init temp ctx");
         (dir, ctx)

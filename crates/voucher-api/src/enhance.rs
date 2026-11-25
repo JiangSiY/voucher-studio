@@ -1,4 +1,4 @@
-//! 增强缓存管理命令（与 `src-tauri/src/commands/enhance.rs` 对应）。
+//! 增强缓存管理命令（历史桌面壳同名命令已随批一退役）。
 
 use voucher_core::services::enhance_cache::{
     self as cache, ClearStrategy, ClearSummary, EnhanceStatusV1, EnhanceStatusV2, HitTrend,

@@ -1,4 +1,4 @@
-//! 凭证关联 / 事项组命令（与 `src-tauri/src/commands/links.rs` 对应）。
+//! 凭证关联 / 事项组命令（历史桌面壳同名命令已随批一退役）。
 
 use voucher_core::models::enums::VoucherLinkKind;
 use voucher_core::models::{

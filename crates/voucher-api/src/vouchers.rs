@@ -1,4 +1,4 @@
-//! 凭证域命令（与 `src-tauri/src/commands/vouchers.rs` 一一对应）。
+//! 凭证域命令（历史桌面壳同名命令已随批一退役）。
 
 use std::collections::HashMap;
 

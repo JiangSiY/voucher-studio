@@ -210,7 +210,7 @@ fn clear_enhance_cache_resets_db_and_removes_files() {
     let abs = ctx.paths.attachment_abs(&rel);
     assert!(abs.exists());
 
-    // 模拟 src-tauri commands::clear_enhance_cache 的语义：
+    // 模拟历史桌面壳 clear_enhance_cache 的语义（壳已退役）：
     // 列出所有 enhanced → 逐条删物理文件（仅当位于 attachments 内）+ DB 字段置 NULL
     let enhanced_list = ctx
         .db

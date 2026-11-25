@@ -35,9 +35,13 @@ pub struct SecretStore {
 
 impl SecretStore {
     pub fn new(service: &str) -> Self {
+        #[cfg(test)]
+        let file = env_secrets_file().or_else(test_secrets_file);
+        #[cfg(not(test))]
+        let file = env_secrets_file();
         Self {
             service: service.to_string(),
-            file: env_secrets_file(),
+            file,
         }
     }
 
@@ -112,6 +116,18 @@ fn env_secrets_file() -> Option<PathBuf> {
         .ok()
         .filter(|p| !p.trim().is_empty())
         .map(PathBuf::from)
+}
+
+/// 单元测试默认走文件后端：无图形会话读取 Keychain 会永久阻塞（2026-11-25 批一教训）。
+///
+/// 只影响 `cfg(test)` 下的库单元测试；集成测试/生产进程不设该回退，仍按
+/// `CENTER_SECRETS_FILE` 或系统凭据库。测试只读凭据时不写文件，共用一份无并发写冲突。
+#[cfg(test)]
+fn test_secrets_file() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!(
+        "voucher-core-unit-secrets-{}.json",
+        std::process::id()
+    )))
 }
 
 fn load_file(path: &Path) -> Result<BTreeMap<String, String>> {

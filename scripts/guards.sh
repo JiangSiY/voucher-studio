@@ -42,25 +42,23 @@ PLATFORM_CONFIG="${PLATFORM_CONFIG:-}"
 
 # 作用域必须真实存在且至少含一个 .rs 文件；否则 grep 空输出会被误判为「通过」。
 scope_check() {
-  local scope="$1" path found=0
+  local scope="$1" path
   for path in ${scope}; do
     if ! compgen -G "${path}" >/dev/null 2>&1; then
       printf '错误：作用域不存在：%s\n' "${path}" >&2
       return 1
     fi
-    if find "${path}" -name '*.rs' -print -quit 2>/dev/null | grep -q .; then
-      found=1
+    # 每条路径单独判非空：多路径时任一路径为空都必须报错，不能被另一条掩盖。
+    if ! find "${path}" -name '*.rs' -print -quit 2>/dev/null | grep -q .; then
+      printf '错误：作用域内没有任何 .rs 文件：%s\n' "${path}" >&2
+      return 1
     fi
   done
-  if [ "${found}" -eq 0 ]; then
-    printf '错误：作用域内没有任何 .rs 文件：%s\n' "${scope}" >&2
-    return 1
-  fi
   return 0
 }
 
 layering() {
-  local hits
+  local hits scope path exempt_files=0 exempt_lines=0 n
   scope_check "${LAYER_SCOPE}" || return 1
   hits=$(grep -rnE "${LAYER_PATTERN}" --exclude="${LAYER_EXCLUDE}" ${LAYER_SCOPE} 2>/dev/null || true)
   if [ -n "${hits}" ]; then
@@ -68,6 +66,21 @@ layering() {
     printf '%s\n' "${hits}" >&2
     return 1
   fi
+  # 不把「整文件排除」伪装成零命中：显式打印豁免文件数与实际命中行数。
+  for scope in ${LAYER_SCOPE}; do
+    path="${scope}/${LAYER_EXCLUDE}"
+    if [ -f "${path}" ]; then
+      exempt_files=$((exempt_files + 1))
+      n=$(grep -cE "${LAYER_PATTERN}" "${path}" 2>/dev/null || true)
+      exempt_lines=$((exempt_lines + n))
+    fi
+  done
+  printf 'OK：越层门禁通过（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）'
+  if [ "${exempt_files}" -gt 0 ]; then
+    printf '；已豁免 %s 文件 / %s 行（%s：会话存储，非命令层；批二评估下沉 core）' \
+      "${exempt_files}" "${exempt_lines}" "${LAYER_EXCLUDE}"
+  fi
+  printf '\n'
   return 0
 }
 
@@ -174,7 +187,7 @@ SAMPLES
 
 case "${1:-}" in
   layering)
-    layering && printf 'OK：越层门禁通过（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）\n'
+    layering
     ;;
   platform)
     platform && printf 'OK：平台范围门禁通过（无 Windows cfg / 平台配置 / .ps1）\n'

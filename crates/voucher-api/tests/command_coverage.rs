@@ -2,7 +2,7 @@
 //!
 //! 为什么要这个测试：网页端把 Tauri `invoke` 换成了 `POST /api/cmd/{cmd}`，
 //! 前端 `src/api/client.ts` 是命令名的真源；一旦新增命令只改了桌面壳
-//! （`src-tauri/src/commands/`）而漏了 `voucher-api`，网页端就会在运行时
+//! （历史桌面壳命令层，已退役）而漏了 `voucher-api`，网页端就会在运行时
 //! 报「未知命令：xxx」（2026-11-18 `enhance_status_v2` 就是这样漏的）。
 
 const CLIENT: &str = include_str!("../../../src/api/client.ts");

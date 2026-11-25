@@ -1,4 +1,4 @@
-//! 导出域命令（与 `src-tauri/src/commands/export.rs` 对应）。
+//! 导出域命令（历史桌面壳同名命令已随批一退役）。
 
 use voucher_core::models::{ExportBatch, ExportFormat, Voucher};
 use voucher_core::services::export;

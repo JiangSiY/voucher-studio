@@ -121,7 +121,7 @@ README_N=$(grep -oE '共 [0-9]+ 用例' README.md | head -1 | grep -oE '[0-9]+' 
 Q1_N=$(grep -oE '测试 \*\*[0-9]+ 个[^*]*\*\*' docs/验收基线/清单1-非GUI测试映射.md | head -1 | grep -oE '[0-9]+' | head -1 || echo "")
 LOG_N=$(grep -oE 'voucher-core \*\*[0-9]+' docs/开发日志.md | tail -1 | grep -oE '[0-9]+' || echo "")
 RUST_CORE=$((RUST_UNIT + RUST_INTEG))
-# README 仍保留历史「加 src-tauri 3 用例共 N」的旧口径，纯 Web 后不再作为门禁判据；
+# README 仍保留历史「加壳 3 用例共 N」的旧口径，纯 Web 后不再作为门禁判据；
 # 只核对 voucher-core 的用例数（README 由 captain 在批一收口时统一同步）。
 [ -n "${README_N}" ] && { [ "${README_N}" = "${RUST_CORE}" ] && ok "README 的 voucher-core 数与实测一致（${README_N}）" || warn "README 写 voucher-core ${README_N}，实测 ${RUST_CORE}"; } || warn "README 未找到用例数"
 [ -n "${Q1_N}" ] && { [ "${Q1_N}" = "${RUST_CORE}" ] && ok "清单1 与实测一致（${Q1_N}）" || warn "清单1 写 ${Q1_N}，实测 voucher-core ${RUST_CORE}"; } || warn "清单1 未找到用例数"
@@ -151,7 +151,7 @@ while IFS= read -r f; do
   n=$(head -n $((cut - 1)) "${f}" | grep -cE '\.unwrap\(\)|\.expect\(' || true)
   prod_unwrap=$((prod_unwrap + n))
 done < <(find crates/voucher-core/src -name '*.rs')
-# 基线：批一删壳后 `src-tauri` 的启动 expect 随目录退役，生产 unwrap/expect 基线降为 **0**。
+# 基线：批一删壳后桌面壳的启动 expect 随目录退役，生产 unwrap/expect 基线降为 **0**。
 # 超出基线即视为回归，需逐处复核。
 if [ "${prod_unwrap}" -le 0 ]; then
   ok "生产 unwrap/expect 共 ${prod_unwrap} 处（基线 0：壳退役后无保留项）"

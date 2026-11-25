@@ -12,6 +12,19 @@ fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_voucher-cli")
 }
 
+/// 无图形会话时 macOS Keychain 读取会永久阻塞；备份链路（含子进程）一律走文件后端。
+fn force_file_secrets() {
+    use std::sync::OnceLock;
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "voucher-cli-restore-secrets-{}.json",
+            std::process::id()
+        ));
+        std::env::set_var("CENTER_SECRETS_FILE", path);
+    });
+}
+
 fn unique_root(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "voucher-cli-restore-{}-{}-{tag}",
@@ -44,6 +57,7 @@ fn seed_db(base: &Path) {
 
 /// 用真实备份链路造一份可被 `restore` 接受的 zip，避免手搓 zip 布局。
 fn make_backup(dir: &Path) -> PathBuf {
+    force_file_secrets();
     let src = dir.join("source");
     std::fs::create_dir_all(&src).expect("建源目录");
     let ctx = voucher_core::CoreContext::init(Some(src)).expect("源 ctx");

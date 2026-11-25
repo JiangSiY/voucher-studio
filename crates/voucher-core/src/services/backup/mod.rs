@@ -106,7 +106,7 @@ pub(super) struct Manifest {
 
 /// 校验一个「待落位的数据库文件」是否可用：非空 + 能作为 SQLite 打开 + `integrity_check` 通过。
 ///
-/// 恢复流程在**重启后落位**前调用（见 `src-tauri/src/platform::apply_pending_restore`）：
+/// 恢复流程在**重启后落位**前调用（见历史桌面壳的 `apply_pending_restore`，已退役）：
 /// 宁可放弃这次恢复，也不能用半截/损坏的文件覆盖活库——旧实现是「先删活库再改名」，
 /// 一旦 `.pending` 是半截（`fs::copy` 中途断电/写满）就会丢掉整库且没有任何报错。
 pub fn validate_db_file(path: &Path) -> std::result::Result<(), String> {
