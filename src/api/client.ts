@@ -202,19 +202,13 @@ export interface Attachment {
   mimeType: string;
   ocrStatus: "pending" | "running" | "done" | "failed";
   ocrText: string | null;
-  /** v0.6：5 步增强后的 JPEG 相对路径（null = 未增强，原图回退） */
-  enhancedPath: string | null;
   /**
    * 下发给界面的**绝对路径**（由 Rust 侧用平台原生分隔符拼好）。
    * 前端只把它交给 `convertFileSrc`，**不要自行拼接**——前端拼分隔符曾在 macOS
    * 上把路径拼成 `...VoucherStudio\attachments\...`，被 asset protocol 全部拒绝。
    */
   fileAbs?: string | null;
-  /** 增强版绝对路径（不可显示时为 null，与 enhancedPath 同口径） */
-  enhancedAbs?: string | null;
-  /** v0.6：来源分类（screenshot=截图 / scan=扫描件 / unknown=未识别） */
-  enhancedSource: "screenshot" | "scan" | "unknown";
-  /** v0.23.1：上一次识别由哪个引擎完成（deepseek / cloud / local；未识别过为 null） */
+  /** v0.23.1：上一次识别由哪个引擎完成（deepseek / cloud；未识别过为 null） */
   ocrEngine?: string | null;
   createdAt: string;
 }
@@ -327,12 +321,8 @@ export interface VoucherNeighbor {
 /** D-1 列表缩略图：相对路径（保留兼容）+ Rust 侧拼好的绝对路径（界面用这个） */
 export interface VoucherThumb {
   filePath: string;
-  enhancedPath: string | null;
-  enhancedSource: "screenshot" | "scan" | "unknown";
   /** 原图绝对路径（Rust 侧拼好；前端直接用，不要自行拼接） */
   fileAbs?: string | null;
-  /** 增强版绝对路径（不可显示时为 null） */
-  enhancedAbs?: string | null;
 }
 
 export interface VoucherStats {
@@ -384,7 +374,7 @@ export interface ExtractedFields {
     counterparty: "high" | "medium" | "low" | null;
     merchant: "high" | "medium" | "low" | null;
   };
-  /** v0.23.1：这次识别由哪个引擎完成（deepseek=云端 DeepSeek 视觉 / cloud=自建接口 / local=Apple Vision） */
+  /** v0.23.1：这次识别由哪个引擎完成（deepseek=云端 DeepSeek 视觉 / cloud=自建接口） */
   engine?: string | null;
   /** v0.23.1：疑似流水/明细列表页 —— 金额与对方被刻意留空，请手动填写 */
   statementList?: boolean;
@@ -398,8 +388,6 @@ export interface RecoveryReport {
   attachmentTotal: number;
   attachmentMissingCount: number;
   attachmentMissing: string[];
-  /** 增强版文件缺失数（可重建缓存；恢复快照后必然出现，界面自动回退原图） */
-  attachmentMissingEnhanced: number;
   lastBackup: BackupInfo | null;
 }
 
@@ -909,15 +897,11 @@ export interface ExportCoverage {
   byFormat: FormatCount[];
 }
 
-/** v0.18：存储占用（原图体积走 SQL；`enhancedBytes` 仅在显式请求时计算） */
+/** v0.18：存储占用（原图体积走 SQL） */
+/** v0.18：存储占用（原图体积走 SQL） */
 export interface StorageUsage {
   originalCount: number;
   originalBytes: number;
-  enhancedCount: number;
-  enhancedScreenshot: number;
-  enhancedScan: number;
-  enhancedUnknown: number;
-  enhancedBytes: number | null;
   ocrCacheCount: number;
 }
 
@@ -989,21 +973,14 @@ export interface AppConfig {
     sidebarCollapsed: boolean;
   };
   naming: { template: string };
-  /**
-   * OCR 引擎策略：
-   * - `auto`（默认）：云端优先，云端不可用（无 Key / 断网 / 返回异常）自动回退本地
-   * - `cloud`：只用云端（失败即报错）
-   * - `local`：只用本地（macOS 原生 Vision，完全离线）
-   */
+  /** OCR 引擎策略：`auto` 云端优先；`cloud` 只用云端（失败即报错） */
   ocr: {
-    engine: "auto" | "cloud" | "local";
+    engine: "auto" | "cloud";
     /** 云端协议：deepseek = DeepSeek 视觉（默认）；custom = 自建 {image_base64, model} → {text} */
     provider: "deepseek" | "custom";
     enabled: boolean;
     apiUrl: string;
     model: string;
-    /** 老配置（engine=local）已迁移为 auto 的一次性标记 */
-    migratedToAuto?: boolean;
   };
   backup: {
     autoEnabled: boolean;
@@ -1030,11 +1007,7 @@ export interface AppConfig {
     includeImages: boolean;
     /** v0.8 日报模板：compact（省纸）| archive（档案装订） */
     dailyTemplate: "compact" | "archive";
-    /** v0.8 打印是否优先增强版图片（仅扫描件；关闭始终用原图） */
-    preferEnhancedImages: boolean;
   };
-  /** v0.6：文档扫描矫正（5 步算法 + 2 占位） */
-  enhance: EnhanceConfig;
   /** v0.10：凭证录入辅助 */
   voucher: {
     /** 常用摘要模板（编辑页联想 = 模板 + 历史高频摘要合并去重） */
@@ -1043,22 +1016,6 @@ export interface AppConfig {
 }
 
 /** v0.6 文档扫描矫正设置 */
-export interface EnhanceConfig {
-  /** 总开关：关闭后导入图片不再跑流水线 */
-  enabled: boolean;
-  /** 仅对扫描件（非截图）走流水线；true = 截图跳过 */
-  onlyScans: boolean;
-  stepDeskew: boolean;
-  stepDewarp: boolean;
-  stepAutocrop: boolean;
-  stepGrayscale: boolean;
-  stepBinarize: boolean;
-  /** v0.6.1 评估：UI 占位，v0.6 不生效 */
-  stepSharpen: boolean;
-  /** v0.6.1 评估：UI 占位，v0.6 不生效 */
-  stepDenoise: boolean;
-}
-
 export interface AppInfo {
   version: string;
   dataDir: string;
@@ -1110,13 +1067,6 @@ export interface DrillReport {
 /** WebDAV 远端备份行（PROPFIND 解析结果） */
 export interface WebdavBackupRow {
   fileName: string;
-}
-
-export interface LocalOcrStatus {
-  /** 本地引擎是否可用（macOS 原生 Vision） */
-  available: boolean;
-  engineName: string;
-  note: string;
 }
 
 /** 最近一次 OCR 的实际引擎与云端失败原因（设置页展示，判断「为什么没走云端」） */
@@ -1202,71 +1152,6 @@ export interface NewVoucherInput {
   note?: string;
 }
 
-/** 开发态 W2 Mock（仅 debug + VOUCHER_W2_MOCK=1 + 临时数据目录可用） */
-export interface DevW2PullSheet {
-  sheetId: number;
-  recordType: string;
-  complete: boolean;
-  skipped: number;
-  rawRecords: number;
-  indexed: number;
-  error: string | null;
-}
-
-export interface DevW2Pull {
-  complete: boolean;
-  /** WPS list_records 无快照 token，当前实现恒为 false（C5）。 */
-  snapshotVerified: boolean;
-  writesBlocked: boolean;
-  /** 拉取阶段门阻断原因（如 C5 快照不可验证）；未阻断为 null。 */
-  blockedReason: string | null;
-  sheets: DevW2PullSheet[];
-}
-
-export interface DevW2Outcome {
-  sequence: number;
-  idempotencyKey: string;
-  status: "succeeded" | "unknown" | "rejected" | "pending_backfill" | "not_attempted";
-  remoteRecordId: string | null;
-  linkId: number | null;
-  linkState: string | null;
-  savedLink: boolean;
-  posted: boolean;
-  error: string | null;
-}
-
-export interface DevW2Batch {
-  runId: number | null;
-  stopped: boolean;
-  /** 本批因 400006/授权失效停止；待处理项已保留，恢复后不得自动重发。 */
-  authRequired: boolean;
-  /** 429 冷却截止时间（RFC3339）；冷却内不得发起新批次。 */
-  cooldownUntil: string | null;
-  outcomes: DevW2Outcome[];
-}
-
-/** 一次开发 Mock 调用的 transport 请求计数（含只读拉取）。 */
-export interface DevW2MockCounts {
-  total: number;
-  list: number;
-  create: number;
-  createKeys: string[];
-}
-
-export interface DevW2Result {
-  mode: string;
-  dataDir: string;
-  /** 前置阻断（授权失效/冷却中）时缺省：本次未拉取，transport 零请求。 */
-  pull?: DevW2Pull;
-  batch?: DevW2Batch;
-  mockRequests: DevW2MockCounts;
-}
-
-export interface WpsTokenStatus {
-  tokenSet: boolean;
-  tokenExpiresAt?: string | null;
-}
-
 /** 待处理队列的一条：只有码与状态，不含字段值/远端 payload（`wps_status.rs` 同形）。 */
 export interface WpsPendingItem {
   sheetId: number;
@@ -1296,11 +1181,8 @@ export interface WpsSyncStatus {
 
 export const api = {
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
-  wpsCredentialsStatus: () => invoke<WpsTokenStatus>("wps_credentials_status"),
   /** 只读：本机同步状态与待处理队列；零网络、不触发任何同步或重试。 */
   wpsSyncStatus: () => invoke<WpsSyncStatus>("wps_sync_status"),
-  devW2MockSync: (action: "pull" | "write" | "auth_recover", scenario?: string) =>
-    invoke<DevW2Result>("dev_w2_mock_sync", { action, scenario }),
   /** 打开服务端上的文件/目录：网页版只能给出下载/预览地址，由浏览器接管 */
   openPath: (path: string) => openInBrowser(path),
 
@@ -1385,10 +1267,8 @@ export const api = {
   /** v0.18：导出覆盖度（已导出 / 从未导出 + 格式分布） */
   exportCoverage: (dateFrom?: string | null, dateTo?: string | null) =>
     invoke<ExportCoverage>("export_coverage", { dateFrom, dateTo }),
-  /** v0.18：存储占用（withEnhancedBytes 开启才逐文件 stat，较慢） */
-  storageUsage: (withEnhancedBytes?: boolean) =>
-    invoke<StorageUsage>("storage_usage", { withEnhancedBytes }),
-
+  /** v0.18：存储占用（原图体积走 SQL） */
+  storageUsage: () => invoke<StorageUsage>("storage_usage"),
   /** v0.11：会计期间锁（period = YYYY-MM；锁定月凭证禁止增删改） */
   listPeriodLocks: () => invoke<PeriodLock[]>("list_period_locks"),
   lockPeriod: (period: string) => invoke<void>("lock_period", { period }),
@@ -1509,7 +1389,6 @@ export const api = {
   ocrPreviewFields: (attachmentId: number) =>
     invoke<ExtractedFields>("ocr_preview_fields", { attachmentId }),
   runOcrPending: (limit?: number) => invoke<number>("run_ocr_pending", { limit }),
-  getLocalOcrStatus: () => invoke<LocalOcrStatus>("local_ocr_status"),
   /** 最近一次 OCR 的实际引擎 / 云端失败原因 */
   ocrHealth: () => invoke<OcrHealth>("ocr_health"),
 

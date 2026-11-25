@@ -43,10 +43,6 @@ pub enum CoreError {
     Xlsx(#[from] rust_xlsxwriter::XlsxError),
     #[error("未实现: {0}")]
     NotImplemented(&'static str),
-    #[error("本地 OCR: {0}")]
-    LocalOcr(String),
-    #[error("OpenCV 错误: {0}")]
-    Cv(#[from] opencv::Error),
     #[error("数据未找到: {0}")]
     NotFound(String),
     #[error("无效操作: {0}")]

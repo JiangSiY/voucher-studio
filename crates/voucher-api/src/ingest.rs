@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use voucher_core::models::{Attachment, ImportBatch};
 use voucher_core::services::query as qsvc;
-use voucher_core::services::{enhance, ingestion, ledger as lsvc, ocr, ocr_fields, voucher_mgr};
+use voucher_core::services::{ingestion, ledger as lsvc, ocr, ocr_fields, voucher_mgr};
 
 use crate::{core, ApiError, ApiResult, CoreContext};
 
@@ -94,51 +94,6 @@ pub fn run_ocr_pending(ctx: &CoreContext, limit: Option<u32>) -> ApiResult<usize
         format!("识别完成，共 {done} 张"),
     ));
     Ok(done)
-}
-
-pub fn re_enhance_all(ctx: &CoreContext) -> ApiResult<serde_json::Value> {
-    crate::progress::emit(crate::progress::ProgressEvent::new(
-        "re_enhance_all",
-        "enhance",
-        0,
-        "开始重新增强附件".to_string(),
-    ));
-    let (ok, failed) = core(enhance::re_enhance_all(ctx, &|done, total| {
-        crate::progress::emit(crate::progress::ProgressEvent::from_counts(
-            "re_enhance_all",
-            "enhance",
-            done,
-            total,
-        ));
-    }))?;
-    crate::progress::emit(crate::progress::ProgressEvent::new(
-        "re_enhance_all",
-        "enhance",
-        100,
-        format!("增强完成：成功 {ok}，失败 {failed}"),
-    ));
-    Ok(serde_json::json!({ "ok": ok, "failed": failed }))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalOcrStatus {
-    pub available: bool,
-    pub engine_name: String,
-    pub note: String,
-}
-
-pub fn local_ocr_status() -> LocalOcrStatus {
-    let macos = cfg!(target_os = "macos");
-    LocalOcrStatus {
-        available: macos,
-        engine_name: "Apple Vision".to_string(),
-        note: if macos {
-            "本地识别使用 macOS 原生 Vision 框架，无需下载模型".to_string()
-        } else {
-            "本地识别仅 macOS 可用；其它平台请使用云端识别".to_string()
-        },
-    }
 }
 
 pub fn ocr_health(ctx: &CoreContext) -> voucher_core::OcrHealth {

@@ -9,14 +9,12 @@
 //! - 命令名与 Tauri 命令**逐字相同**（`list_vouchers` / `get_voucher` …），参数名走 camelCase；
 //! - 函数体只调 `voucher-core` 服务，不碰 Tauri（无 `State` / `AppHandle` / 对话框 / 事件）；
 //! - 对话框类命令（`pick_*`）在网页端不存在——浏览器用 `<input type=file>` + `/api/upload` 取代；
-//! - 事件推送（`ocr:progress` / `enhance:progress` / `dup:changed`）由服务端用 SSE 补，
+//! - 事件推送（`ocr:progress` / `dup:changed`）由服务端用 SSE 补，
 //!   本层只返回结果。
 
 pub mod accounting;
 pub mod backup;
 pub mod biz;
-pub mod dev_w2;
-pub mod enhance;
 pub mod export;
 pub mod ingest;
 pub mod ledger_check;
@@ -26,7 +24,6 @@ pub mod pack;
 pub mod progress;
 pub mod settings;
 pub mod vouchers;
-pub mod wps_credentials;
 pub mod wps_p2_web;
 pub mod wps_status;
 
@@ -59,8 +56,6 @@ impl ApiError {
             CoreError::Zip(_) => "zip",
             CoreError::Xlsx(_) => "xlsx",
             CoreError::NotImplemented(_) => "not_implemented",
-            CoreError::LocalOcr(_) => "local_ocr",
-            CoreError::Cv(_) => "cv",
             CoreError::NotFound(_) => "not_found",
             CoreError::Invalid(_) => "invalid",
             CoreError::RequiredMissing(_) => "required_missing",
@@ -269,8 +264,6 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             get(&args, "attachment_id")?,
         )?)?,
         "run_ocr_pending" => to_value(ingest::run_ocr_pending(ctx, get(&args, "limit")?)?)?,
-        "re_enhance_all" => to_value(ingest::re_enhance_all(ctx)?)?,
-        "local_ocr_status" => to_value(ingest::local_ocr_status())?,
         "ocr_health" => to_value(ingest::ocr_health(ctx))?,
         "cli_import_ledger" => to_value(ingest::cli_import_ledger(ctx, get(&args, "args")?)?)?,
         "cli_list_pending" => to_value(ingest::cli_list_pending(ctx)?)?,
@@ -409,24 +402,6 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         )?)?,
 
         // ---------- 增强缓存 ----------
-        "enhance_status" => to_value(enhance::enhance_status(ctx))?,
-        "enhance_status_v2" => to_value(enhance::enhance_status_v2(ctx)?)?,
-        "clear_enhance_cache_v2" => to_value(enhance::clear_enhance_cache_v2(
-            ctx,
-            get(&args, "strategy")?,
-            get(&args, "threshold")?,
-        )?)?,
-        "clear_enhance_cache" => to_value(enhance::clear_enhance_cache(ctx)?)?,
-        "enhance_hit_trend" => to_value(enhance::enhance_hit_trend(ctx, get(&args, "days")?)?)?,
-        "recent_enhanced" => to_value(enhance::recent_enhanced(ctx, get(&args, "limit")?)?)?,
-        "record_viewer_hit" => to_value(enhance::record_viewer_hit(
-            ctx,
-            get(&args, "attachment_id")?,
-        )?)?,
-        "delete_enhanced_one" => to_value(enhance::delete_enhanced_one(
-            ctx,
-            get(&args, "attachment_id")?,
-        )?)?,
 
         // ---------- 备份 / 恢复 / WebDAV ----------
         "run_backup" => to_value(backup::run_backup(ctx)?)?,
@@ -470,26 +445,17 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         "archive_rename_preview" => master_data::archive_rename_preview(ctx)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
-        "wps_credentials_status" => to_value(wps_credentials::status()?)?,
 
         // ---------- WPS 同步状态（只读本地库：最近同步/扫描时刻 + 待处理队列）----------
         "wps_sync_status" => to_value(wps_status::wps_sync_status(ctx)?)?,
         "wps_p2_status" => to_value(wps_p2_web::status(ctx)?)?,
         "wps_p2_scan" => to_value(wps_p2_web::scan(ctx, get(&args, "budget")?)?)?,
 
-        // ---------- 开发态 W2 Mock（守卫在 dev_w2::run；普通/生产运行返回 dev_only）----------
-        "dev_w2_mock_sync" => {
-            let action: Option<String> = get(&args, "action")?;
-            let scenario: Option<String> = get(&args, "scenario")?;
-            to_value(dev_w2::run(ctx, action.as_deref(), scenario.as_deref())?)?
-        }
-
         // ---------- 服务端元信息 ----------
         "get_app_info" => to_value(vouchers::app_info(ctx))?,
         "get_recovery_report" => to_value(vouchers::recovery_report(ctx)?)?,
         "capabilities" => json!({
             "platform": "web",
-            "localOcr": cfg!(target_os = "macos"),
             "upload": true,
         }),
 

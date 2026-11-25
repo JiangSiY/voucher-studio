@@ -52,7 +52,7 @@ export function defaultConfig(): AppConfig {
       sidebarCollapsed: SIDEBAR_COLLAPSED_DEFAULT,
     },
     naming: { template: DEFAULT_NAMING_TEMPLATE },
-    // OCR 默认云端优先（DeepSeek 视觉），云端不可用自动回退本地 Apple Vision。
+    // OCR 默认云端识别（DeepSeek 视觉）。
     // 与 Rust `OcrConfig::default()` 保持一致（apiUrl/model 留空 = 用 DeepSeek 默认值）。
     ocr: {
       engine: "auto",
@@ -83,18 +83,6 @@ export function defaultConfig(): AppConfig {
       title: DEFAULT_PRINT_TITLE,
       includeImages: true,
       dailyTemplate: "compact",
-      preferEnhancedImages: true,
-    },
-    enhance: {
-      enabled: true,
-      onlyScans: false,
-      stepDeskew: true,
-      stepDewarp: true,
-      stepAutocrop: true,
-      stepGrayscale: true,
-      stepBinarize: true,
-      stepSharpen: false,
-      stepDenoise: false,
     },
     voucher: { descriptionTemplates: [] },
   };

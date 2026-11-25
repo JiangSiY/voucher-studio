@@ -17,21 +17,17 @@ export const OCR_META: Record<string, { label: string; tag: string }> = {
 
 /**
  * v0.23.1：识别引擎的中文名（附件面板与识别结果卡共用一套口径）。
- * `deepseek` = 云端 DeepSeek 视觉；`cloud` = 自建旧协议；`local` = Apple Vision。
+ * `deepseek` = 云端 DeepSeek 视觉；`cloud` = 自建旧协议。
  */
 export const OCR_ENGINE_LABELS: Record<string, string> = {
   deepseek: "云端 DeepSeek 视觉",
   cloud: "云端自建接口",
-  local: "本地 Apple Vision",
 };
 
 /** 附件面板用的短名：一行里还要放状态与来源，长名会换行（完整名放 title） */
 export const OCR_ENGINE_SHORT: Record<string, string> = {
   deepseek: "DeepSeek",
   cloud: "云端自建",
-  // v0.23 之前的本地引擎是 PP-OCRv5、缓存里同样记 `local`：短名只写「本地」，
-  // 避免把历史记录错标成 Vision（完整名在结果卡与 title 里给）
-  local: "本地",
 };
 
 /** 引擎中文名（未知值原样返回，空值返回空串） */

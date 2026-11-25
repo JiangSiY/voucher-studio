@@ -6,8 +6,8 @@
  * 本模块把服务端事件统一成「事件名 + `{ payload }`」的形状，调用点一行都不用改：
  *
  * - 服务端事件名（`progress` / `backup:done` / `backup:failed`）原样投递；
- * - 旧壳的进度事件名（`ocr:progress` / `enhance:progress`）由 `progress` 按 `phase`
- *   映射：payload 统一是 `{ done, total }`（`percent` → `done`、`total = 100`）。
+ * - 旧壳的进度事件名（`ocr:progress`）由 `progress` 按 `phase` 映射：
+ *   payload 统一是 `{ done, total }`（`percent` → `done`、`total = 100`）。
  *
  * 断线策略（方案 §7.3 / C1-8）：`EventSource` 自带重连但间隔不可控，这里主动
  * `close()` 后按 **1s → 2s → 5s** 退避重连；连续 3 次仍连不上就**停止重连**
@@ -42,7 +42,7 @@ let degraded = false;
 
 /** 旧壳事件名 → 服务端 SSE 事件名（只有进度类需要映射） */
 function serverEventFor(event: string): string {
-  if (event === "ocr:progress" || event === "enhance:progress" || event === "progress") {
+  if (event === "ocr:progress" || event === "progress") {
     return "progress";
   }
   return event;
@@ -75,7 +75,6 @@ function onProgress(ev: MessageEvent): void {
   dispatch("progress", data);
   const percent = Math.max(0, Math.min(100, Math.round(data?.percent ?? 0)));
   if (data?.phase === "ocr") dispatch("ocr:progress", { done: percent, total: 100 });
-  if (data?.phase === "enhance") dispatch("enhance:progress", { done: percent, total: 100 });
 }
 
 function attach(es: EventSource, name: string): void {

@@ -13,8 +13,6 @@ import { assetUrl } from "../api/asset";
 import {
   api,
   type BizDetail,
-  type DevW2Outcome,
-  type DevW2Result,
   type DocKindList,
   type ImportBatch,
   type Voucher,
@@ -23,7 +21,6 @@ import {
   type VoucherRowMeta,
   type VoucherStatus,
   type VoucherThumb,
-  type WpsSyncStatus,
 } from "../api/client";
 import {
   columnType,
@@ -36,9 +33,6 @@ import { toast, toastError } from "../stores/toast";
 import { useModalRoute } from "../composables/useModalRoute";
 import NewRecordDialog from "../components/dialogs/NewRecordDialog.vue";
 import LedgerImportDialog from "../components/ledger/LedgerImportDialog.vue";
-import ReauthBanner from "../components/wps/ReauthBanner.vue";
-import ViewScopeDialog from "../components/wps/ViewScopeDialog.vue";
-import { fmtWpsMessage } from "../utils/wpsTime";
 
 type View = "all" | "missing" | "legacy" | "booked" | "draft" | "month" | "batches";
 
@@ -125,107 +119,9 @@ const bizMap = reactive<Record<number, BizDetail>>({});
 const { open } = useModalRoute();
 const router = useRouter();
 const newOpen = ref(route.query.new === "1");
-// dev W2 面板仍是开发模式专属（面板本身与 dev_w2_mock_sync 的整块退役属方案
-// §8.8#1，留给批二）；这里只摘掉"桌面壳内"这一层判定，面板在 Web 开发模式仍可用
-const isDev = import.meta.env.DEV;
-const w2Busy = ref(false);
-const w2Error = ref("");
-const w2Result = ref<DevW2Result | null>(null);
-// W2 面板的失效/冷却/待处理状态（S0-07/S0-08）：批次结束后保留，恢复后仍能看见待处理项。
-// 最后同步时间与待处理队列来自只读命令 wps_sync_status（本机 SQLite，零网络）。
-const syncStatus = ref<WpsSyncStatus | null>(null);
-const syncStatusUnavailable = ref(false);
-const cooldownUntil = ref<string | null>(null);
-const scopeDialogOpen = ref(false);
-const SCOPE_CONFIRMED_KEY = "voucher.w2.scopeConfirmed";
-const scopeConfirmed = ref(readScopeConfirmed());
-// 台账 CSV 导入向导（B5 清场后原「台账」页退役，向导接到「导入批次」视图）
-const ledgerImportOpen = ref(false);
 // 逐行「已入账」在途标记：同一行只允许一个请求，防连点重复写库
 const bookedBusy = ref<Set<number>>(new Set());
-
-const w2StatusLabel: Record<string, string> = {
-  succeeded: "成功",
-  unknown: "结果不明",
-  rejected: "整批拒绝",
-  pending_backfill: "待回填",
-  not_attempted: "未尝试",
-};
-
-function readScopeConfirmed(): boolean {
-  try {
-    return sessionStorage.getItem(SCOPE_CONFIRMED_KEY) === "1";
-  } catch {
-    // 隐私模式 / 会话存储不可用：退化为仅内存态，本次会话内仍只弹一次。
-    return false;
-  }
-}
-
-/**
- * 只读状态：本机最近同步时刻与待处理队列（`wps_sync_status`）。
- *
- * 只在挂载时调用一次，之后不因任何批次结果自动重查——拿到状态不得触发同步、重试或
- * 任何 WPS 请求。命令不可用（旧版桌面壳 / 裁剪的 api mock / 查询报错）时安静降级：
- * 时间显示「—（状态不可用）」、徽标隐藏，页面其余部分照常。
- */
-async function loadWpsSyncStatus() {
-  const call = api.wpsSyncStatus;
-  if (typeof call !== "function") return;
-  try {
-    syncStatus.value = await call();
-    syncStatusUnavailable.value = false;
-  } catch {
-    syncStatus.value = null;
-    syncStatusUnavailable.value = true;
-  }
-}
-
-/** 徽标只显示待回填条数（`pendingCount`）；结果不明（`unknownCount`）在横幅里单独成句。 */
-const pendingBadge = computed(() => {
-  if (syncStatusUnavailable.value || !syncStatus.value) return 0;
-  return syncStatus.value.pendingCount;
-});
-
-/** 查看范围二次确认：只记住本会话已确认，不发任何请求（S0-07 口径）。 */
-function confirmScope() {
-  scopeConfirmed.value = true;
-  scopeDialogOpen.value = false;
-  try {
-    sessionStorage.setItem(SCOPE_CONFIRMED_KEY, "1");
-  } catch {
-    // 同上：存储不可用不阻断只读浏览。
-  }
-}
-
-/** 「重新授权」：仅调用既有本地合成 auth_recover，真实 OAuth 未实现。 */
-function onReauth() {
-  void runDevW2("auth_recover");
-}
-
-async function runDevW2(action: "pull" | "write" | "auth_recover", scenario?: string) {
-  w2Busy.value = true;
-  w2Error.value = "";
-  try {
-    const result = await api.devW2MockSync(action, scenario);
-    w2Result.value = result;
-    if (result.batch) {
-      // 新批次自带冷却状态：有则更新，无则清掉旧提示，避免过期横幅长期驻留。
-      cooldownUntil.value = result.batch.cooldownUntil;
-    }
-    // 授权失效且本会话尚未确认查看范围：先确认「只能看本机缓存」，再继续。
-    if (result.batch?.authRequired && !scopeConfirmed.value) scopeDialogOpen.value = true;
-  } catch (e) {
-    w2Error.value = String(e);
-  } finally {
-    w2Busy.value = false;
-  }
-}
-
-function w2LinkText(o: DevW2Outcome): string {
-  if (!o.savedLink) return "未保存";
-  return o.linkState === "linked" ? "已关联" : "已保存（未认领）";
-}
-
+const ledgerImportOpen = ref(false);
 function ymd(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -613,8 +509,6 @@ onMounted(() => {
   void load();
   // 七类单据声明（列清单/展示名的唯一真源）：失败静默，列表照常用既有列
   void loadDocKindList();
-  // 同步状态只查一次（只读本地库）；查询失败由 loadWpsSyncStatus 内部降级，不影响列表。
-  void loadWpsSyncStatus();
 });
 watch(query, load);
 </script>
@@ -683,155 +577,6 @@ watch(query, load);
         </button>
       </div>
     </div>
-
-    <section v-if="isDev" class="dev-w2" aria-label="开发本地模拟同步">
-      <ViewScopeDialog
-        :visible="scopeDialogOpen"
-        :last-synced-at="syncStatus?.lastSyncAt ?? null"
-        :status-unavailable="syncStatusUnavailable"
-        @confirm="confirmScope"
-        @cancel="scopeDialogOpen = false"
-      />
-      <div class="dev-w2-head">
-        <div>
-          <strong class="dev-w2-title">
-            开发本地模拟同步（W2 Mock）
-            <span
-              v-if="pendingBadge > 0"
-              class="dev-w2-badge"
-              data-testid="w2-pending-badge"
-              :aria-label="`待处理 ${pendingBadge} 项`"
-              >{{ pendingBadge }}</span
-            >
-          </strong>
-          <p>仅在 debug + VOUCHER_W2_MOCK=1 + 临时数据目录可用；不连接真实 WPS。</p>
-        </div>
-        <div class="dev-w2-actions">
-          <button class="btn btn-sm" type="button" :disabled="w2Busy" @click="runDevW2('pull')">
-            拉取 11 表（只读）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'normal')"
-          >
-            模拟创建（正常）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'timeout_second')"
-          >
-            模拟创建（第二笔超时）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'missing_reference')"
-          >
-            模拟创建（缺引用）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'auth_expired')"
-          >
-            模拟创建（授权失效 400006）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'rate_limited')"
-          >
-            模拟创建（限流 429）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('write', 'c5_blocked')"
-          >
-            模拟创建（C5 阻断）
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="w2Busy"
-            @click="runDevW2('auth_recover')"
-          >
-            恢复授权（本地合成）
-          </button>
-        </div>
-      </div>
-      <p v-if="w2Error" class="dev-w2-error">{{ fmtWpsMessage(w2Error) }}</p>
-      <ReauthBanner
-        :auth-required="w2Result?.batch?.authRequired ?? false"
-        :last-sync-at="syncStatus?.lastSyncAt ?? null"
-        :pending-count="syncStatus?.pendingCount ?? 0"
-        :unknown-count="syncStatus?.unknownCount ?? 0"
-        :pending-items="syncStatus?.pendingItems ?? []"
-        :status-unavailable="syncStatusUnavailable"
-        :cooldown-until="cooldownUntil"
-        @reauth="onReauth"
-      />
-      <template v-if="w2Result">
-        <p class="dev-w2-meta">
-          {{ w2Result.mode }} · 数据目录 {{ w2Result.dataDir }} · 拉取
-          <template v-if="w2Result.pull">
-            {{ w2Result.pull.complete ? "完整" : "不完整" }}（{{ w2Result.pull.sheets.length }} 表）
-          </template>
-          <template v-else>已跳过（前置阻断，零请求）</template>
-          · Mock 请求 {{ w2Result.mockRequests.total }}（list {{ w2Result.mockRequests.list }} /
-          create {{ w2Result.mockRequests.create }}）<template
-            v-if="w2Result.mockRequests.createKeys.length"
-          >
-            · create 键 {{ w2Result.mockRequests.createKeys.join("、") }}
-          </template>
-        </p>
-        <p v-if="w2Result.pull?.writesBlocked" class="dev-w2-error">
-          {{ w2Result.pull.blockedReason ?? "索引不完整，写入已阻断。" }}
-        </p>
-        <p v-if="w2Result.pull?.writesBlocked && w2Result.pull.complete" class="dev-w2-warn">
-          create 请求 0：严格入口在预检前阻断，未进入写入。
-        </p>
-        <div v-if="w2Result.batch" class="dev-w2-tablewrap">
-          <table class="dev-w2-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>幂等键</th>
-                <th>结果</th>
-                <th>远端记录</th>
-                <th>保存关联</th>
-                <th>正式入账</th>
-                <th>错误</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="o in w2Result.batch.outcomes" :key="o.idempotencyKey">
-                <td>{{ o.sequence }}</td>
-                <td>{{ o.idempotencyKey }}</td>
-                <td>
-                  <span class="dev-w2-status" :data-status="o.status">{{
-                    w2StatusLabel[o.status] ?? o.status
-                  }}</span>
-                </td>
-                <td>{{ o.remoteRecordId ?? "—" }}</td>
-                <td>{{ w2LinkText(o) }}</td>
-                <td>{{ o.posted ? "已入账" : "未入账" }}</td>
-                <td class="dev-w2-err">{{ o.error ? fmtWpsMessage(o.error) : "—" }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="w2Result.batch.stopped" class="dev-w2-meta">本批已按停止规则终止。</p>
-        </div>
-      </template>
-    </section>
 
     <div v-if="activeView === 'batches'" class="data-batchbar">
       <button class="btn" type="button" @click="ledgerImportOpen = true">
@@ -1039,104 +784,6 @@ watch(query, load);
 </template>
 
 <style scoped>
-.dev-w2 {
-  margin-bottom: var(--s-3);
-  padding: var(--s-3);
-  border: 1px dashed var(--accent-soft);
-  border-radius: var(--radius-control);
-  background: var(--bg-card);
-}
-
-.dev-w2-head,
-.dev-w2-actions {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--s-2);
-  flex-wrap: wrap;
-}
-
-.dev-w2-head p,
-.dev-w2-meta {
-  margin: var(--s-1) 0 0;
-  color: var(--text-3);
-  font-size: var(--fs-caption);
-}
-
-.dev-w2-actions {
-  justify-content: flex-start;
-}
-
-.dev-w2-error {
-  margin: var(--s-2) 0 0;
-  color: var(--accent-strong);
-  font-size: var(--fs-caption);
-}
-
-.dev-w2-warn {
-  margin: var(--s-2) 0 0;
-  color: var(--warning);
-  font-size: var(--fs-caption);
-}
-
-.dev-w2-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-}
-
-.dev-w2-badge {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: var(--radius-pill);
-  background: var(--warning-soft);
-  color: var(--warning);
-  font-size: var(--fs-caption);
-  font-weight: 700;
-  line-height: 15px;
-  text-align: center;
-}
-
-.dev-w2-tablewrap {
-  margin-top: var(--s-2);
-  overflow-x: auto;
-}
-
-.dev-w2-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-caption);
-}
-
-.dev-w2-table th,
-.dev-w2-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--card-hairline);
-  text-align: left;
-  vertical-align: top;
-}
-
-.dev-w2-table th {
-  color: var(--text-3);
-  font-weight: 600;
-}
-
-.dev-w2-status[data-status="succeeded"] {
-  color: var(--success);
-}
-
-.dev-w2-status[data-status="unknown"],
-.dev-w2-status[data-status="pending_backfill"],
-.dev-w2-status[data-status="rejected"] {
-  color: var(--accent-strong);
-}
-
-.dev-w2-err {
-  max-width: 260px;
-  overflow-wrap: anywhere;
-}
-
 .data-actions {
   display: flex;
   align-items: center;

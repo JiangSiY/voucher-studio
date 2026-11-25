@@ -21,7 +21,6 @@ pub fn run(st: &Arc<AppState>, cmd: &str, args: Value) -> Result<Value, ApiErr> 
 pub fn capabilities(st: &Arc<AppState>) -> Value {
     json!({
         "server": true,
-        "localOcr": cfg!(target_os = "macos"),
         "platform": std::env::consts::OS,
         "version": env!("CARGO_PKG_VERSION"),
         "dataDir": st.ctx.paths.base.to_string_lossy(),

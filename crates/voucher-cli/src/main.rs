@@ -38,7 +38,6 @@ fn usage() -> &'static str {
 用法：
   voucher-cli import-ledger --csv <清单.csv> --kind <shoukuan|fukuan|jiti> [--dry-run] [--data-dir <目录>]
   voucher-cli list-pending [--json] [--data-dir <目录>]
-  voucher-cli c5-fingerprint [--json] [--data-dir <目录>]   # 本地索引全字段指纹（只读，不发网）
   voucher-cli restore --zip <备份.zip> --target <目录> [--allow-overwrite]
   voucher-cli wps-p2-read --grant <授权.json> [--state <状态.db>] [--check]
                           [--transport offline|loopback-tls --trust-root <ca.der>]
@@ -65,9 +64,9 @@ fn usage() -> &'static str {
                 不写 wps_links/幂等表/同步表（C5 写入阻断不变）
                 每条记录可选 required_refs（sheet_id + business_key）、required_ref_ids
                 （sheet_id + record_id）、target_voucher_id（整数或 null）
-  库路径守卫     list-pending / c5-fingerprint / import-ledger 只处理既有库：数据目录里没有
+  库路径守卫     list-pending / import-ledger 只处理既有库：数据目录里没有
                 voucher.db 时直接 exit 1（不建目录、不建库、不迁移）；初始化请走桌面端
-                首次启动或 restore --target；import-ledger 与 c5-fingerprint 的 JSON 带 database
+                首次启动或 restore --target；import-ledger 的 JSON 带 database
   --data-dir     指定数据目录（默认 ~/Library/Application Support/VoucherStudio）
 "
 }
@@ -1110,62 +1109,6 @@ fn is_date_like(value: &serde_json::Value) -> bool {
     separators >= 2 && digits >= 6
 }
 
-/// C5 辅助证据：打印本地索引的全字段指纹（只读，不发网）。
-///
-/// 这不是「源端与本地一致」的证明，只是「两次扫描之间本地索引是否逐字段不变」的比对基础；
-/// 详见 `voucher_core::services::wps_c5` 的模块注释。
-fn c5_fingerprint(args: &[String], data_dir: Option<std::path::PathBuf>) -> ExitCode {
-    let db_path = match existing_db_path("c5-fingerprint", &data_dir, true) {
-        Ok(path) => path,
-        Err(code) => return code,
-    };
-    let ctx = match CoreContext::init(data_dir) {
-        Ok(ctx) => ctx,
-        Err(err) => return fail(1, err),
-    };
-    let store = voucher_core::services::wps::WpsStore::new(&ctx);
-    let fingerprint = match store.c5_scan_fingerprint() {
-        Ok(fingerprint) => fingerprint,
-        Err(err) => return fail(1, err),
-    };
-    let payload = serde_json::json!({
-        "database": db_path.display().to_string(),
-        "records": fingerprint.records,
-        "combined": fingerprint.combined,
-        "sheets": fingerprint
-            .sheets
-            .iter()
-            .map(|sheet| serde_json::json!({
-                "sheet_id": sheet.sheet_id,
-                "records": sheet.records,
-                "digest": sheet.digest,
-            }))
-            .collect::<Vec<_>>(),
-        "note": "本地索引逐字段指纹；不能证明源端一致，不能解除 C5 写入阻断",
-    });
-    if args.iter().any(|arg| arg == "--json") {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).unwrap_or_default()
-        );
-    } else {
-        println!(
-            "记录 {} 条，全库指纹 {}",
-            fingerprint.records,
-            &fingerprint.combined[..12.min(fingerprint.combined.len())]
-        );
-        for sheet in &fingerprint.sheets {
-            println!(
-                "  表 {:>2}：{:>5} 条  {}",
-                sheet.sheet_id,
-                sheet.records,
-                &sheet.digest[..12.min(sheet.digest.len())]
-            );
-        }
-    }
-    ExitCode::SUCCESS
-}
-
 /// 离线干跑传输：任何初始化或调用都直接报错。
 ///
 /// 干跑只走本地预检，本来不会碰传输层；这个实现是「即便将来有人把预检改成发网，
@@ -1565,7 +1508,6 @@ fn main() -> ExitCode {
                 Err(e) => fail(1, e),
             }
         }
-        "c5-fingerprint" => c5_fingerprint(&args, data_dir.clone()),
         "list-pending" => {
             if let Err(code) = existing_db_path("list-pending", &data_dir, true) {
                 return code;

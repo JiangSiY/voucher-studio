@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::repos::attachment_repo;
 use crate::models::{Attachment, EnhanceSource, NewAttachment, NewImportBatch, NewVoucher};
-use crate::services::{dedup, enhance, imaging, naming, ocr, ocr_fields, voucher_mgr};
+use crate::services::{dedup, imaging, naming, ocr, ocr_fields, voucher_mgr};
 use crate::{CoreContext, CoreError, Result};
 
 /// 一次导入产生的一张凭证（一张图片）
@@ -265,29 +265,9 @@ pub fn import_files(
         // 判断是否为 PDF
         let is_pdf = ext == "pdf";
         let mut page_count: Option<u32> = None;
-        let mut enhanced_rel = None;
-        let mut db_source = EnhanceSource::Unknown;
-
         if is_pdf {
-            // PDF：解析页数，不做 OCR、不增强
+            // PDF：解析页数，不做 OCR
             page_count = parse_pdf_page_count(&dest);
-        } else {
-            // 图片：可选增强
-            let enhance_cfg = &cfg.enhance;
-            let source = enhance::classify_source(path);
-            let only_scans = enhance_cfg.only_scans;
-            enhanced_rel = if enhance_cfg.enabled
-                && !(only_scans && source == enhance::SourceKind::Screenshot)
-            {
-                let opts = enhance::PipelineOptions::from(enhance_cfg);
-                enhance::write_enhanced(&dest, &rel, &opts)
-            } else {
-                None
-            };
-            db_source = match source {
-                enhance::SourceKind::Screenshot => EnhanceSource::Screenshot,
-                enhance::SourceKind::PhotoOrScan => EnhanceSource::Scan,
-            };
         }
 
         // 凭证 + 附件行同一事务
@@ -308,23 +288,6 @@ pub fn import_files(
                 if voucher_id.is_some() {
                     attach_done = true;
                 }
-                // 写入增强版路径 + 来源分类（图片才有）
-                if !is_pdf {
-                    if let Some(rel) = enhanced_rel.as_ref() {
-                        if let Err(e) = ctx.db.with_conn(|conn| {
-                            attachment_repo::set_enhanced(conn, attachment.id, rel)
-                        }) {
-                            log::warn!("写入增强版路径失败（附件 {}）: {e}", attachment.id);
-                        }
-                    }
-                    if let Err(e) = ctx.db.with_conn(|conn| {
-                        attachment_repo::set_enhanced_source(conn, attachment.id, db_source)
-                    }) {
-                        log::warn!("写入增强来源失败（附件 {}）: {e}", attachment.id);
-                    }
-                    attachment.enhanced_path = enhanced_rel.clone();
-                    attachment.enhanced_source = db_source;
-                }
                 attachment.is_pdf = is_pdf;
                 attachment.page_count = page_count;
 
@@ -339,9 +302,6 @@ pub fn import_files(
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&dest);
-                if let Some(er) = &enhanced_rel {
-                    let _ = std::fs::remove_file(ctx.paths.attachment_abs(er));
-                }
                 summary.failed.push(ImportFailure {
                     reason: e.to_string(),
                     file_name,

@@ -44,7 +44,7 @@ fn write_csv(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[test]
-fn read_only_commands_refuse_a_missing_db_without_creating_dirs() {
+fn list_pending_refuses_a_missing_db_without_creating_dirs() {
     let root = unique_root("readonly");
     let data = root.join("data");
 
@@ -57,19 +57,6 @@ fn read_only_commands_refuse_a_missing_db_without_creating_dirs() {
     );
     assert!(
         stderr(&out).contains("voucher.db"),
-        "stderr：{}",
-        stderr(&out)
-    );
-    assert!(
-        !root.exists(),
-        "拒绝分支不得建目录：{} 被创建",
-        root.display()
-    );
-
-    let out = run(&["c5-fingerprint", "--data-dir", data.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1), "stderr：{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("只读命令不会新建库"),
         "stderr：{}",
         stderr(&out)
     );
@@ -168,22 +155,4 @@ fn import_ledger_output_carries_the_database_path() {
         "database 必须是绝对路径：{database}"
     );
     assert_eq!(database, root.join("voucher.db").display().to_string());
-}
-
-#[test]
-fn c5_fingerprint_output_carries_the_database_path() {
-    let root = unique_root("fingerprint");
-    seed_db(&root);
-
-    let out = run(&[
-        "c5-fingerprint",
-        "--json",
-        "--data-dir",
-        root.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(0), "stderr：{}", stderr(&out));
-    let payload: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stdout 应是 JSON");
-    let database = payload["database"].as_str().expect("必须带 database");
-    assert_eq!(database, root.join("voucher.db").display().to_string());
-    assert_eq!(payload["records"], serde_json::json!(0));
 }

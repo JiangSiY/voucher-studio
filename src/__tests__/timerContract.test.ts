@@ -4,7 +4,7 @@
  *
  * 背景：组件里 `setTimeout` 不接句柄、`addEventListener` 不配对，是"改动窗口/切页后偶发"
  * 这类问题的常见成因——回调仍持有已卸载组件的 ref、或同一个监听被叠加多次。此前
- * `DescriptionInput.vue`（blur 延迟收起）与 `EnhanceTab.vue`（5 秒撤销态）都没有句柄，
+ * `DescriptionInput.vue`（blur 延迟收起）没有句柄，
  * `stores/config.ts` 的 matchMedia 监听因用匿名函数**结构上无法移除**。
  *
  * 判据（可豁免，但必须写明理由，见文件末的标记约定）：

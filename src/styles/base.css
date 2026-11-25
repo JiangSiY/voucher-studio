@@ -1062,42 +1062,6 @@ select.input {
   cursor: default;
 }
 
-/* v0.6 增强状态角标（位于缩略图右上角） */
-.att-card .att-enhanced-badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: var(--radius-control);
-  background: var(--accent);
-  color: var(--label-on-accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  letter-spacing: 0.2px;
-  pointer-events: none;
-}
-
-/* D-1：原图/增强版切换器（左上角小按钮；不抢占看图点击） */
-.att-card .att-thumb-toggle {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: var(--radius-control);
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  background: rgba(0, 0, 0, 0.55);
-  color: var(--label-on-accent);
-  cursor: pointer;
-  letter-spacing: 0.2px;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-}
 .att-card .att-thumb-toggle:hover {
   background: rgba(99, 102, 241, 0.85);
 }
@@ -1492,17 +1456,6 @@ select.input {
   padding: 12px 16px 6px;
 }
 
-.enhance-hit-bar {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 8px 0 16px;
-  padding: 12px;
-  background: var(--bg-card-sunken);
-  border: 1px solid var(--separator);
-  border-radius: var(--radius-control);
-}
-
 .help-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1651,7 +1604,6 @@ select.input {
   }
 
   .recap-grid,
-  .enhance-hit-bar,
   .help-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1673,7 +1625,6 @@ select.input {
   }
 
   .recap-grid,
-  .enhance-hit-bar,
   .help-grid {
     grid-template-columns: 1fr;
   }

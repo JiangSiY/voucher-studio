@@ -1,5 +1,5 @@
 //! 图片处理基础能力（对应 v4.3 的 `imaging.py` 的基础部分；
-//! 透视矫正等 OpenCV 能力待后续阶段按需引入 opencv crate）
+//! 透视矫正等图像能力已随增强链下线）
 
 use std::path::Path;
 

@@ -9,9 +9,7 @@ use voucher_core::services::{ingestion, ocr, search, voucher_mgr};
 // 下面两项只被 `#[cfg(target_os = "macos")]` 的闭环用例用到：
 // 不加 cfg 就会在 CI 的 Linux rust job（clippy -D warnings）报 unused_import。
 #[cfg(target_os = "macos")]
-use voucher_core::models::VoucherStatus;
 #[cfg(target_os = "macos")]
-use voucher_core::services::export;
 use voucher_core::{CoreError, Result};
 #[test]
 fn import_images_dedups_and_ocr_text_searchable() -> Result<()> {
@@ -61,123 +59,6 @@ fn ocr_cache_hits_without_network() -> Result<()> {
     // 引擎未配置时直接识别应报错（证明不会绕过配置乱发请求）
     let err = ocr::run_for_attachment(&ctx, 1);
     assert!(err.is_err());
-    Ok(())
-}
-
-#[test]
-#[cfg(target_os = "macos")]
-#[ignore = "需要在真实 macOS 环境跑 Apple Vision（CI 的 macos job 以 --include-ignored 执行）"]
-fn vision_ocr_end_to_end() -> Result<()> {
-    let sample =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets/ocr_sample.png");
-    if !sample.is_file() {
-        eprintln!("跳过：测试图不存在");
-        return Ok(());
-    }
-
-    let lines = voucher_core::services::ocr_vision::recognize(&sample)?;
-    assert!(!lines.is_empty(), "Vision 应识别出文字行");
-    let all: String = lines
-        .iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join("");
-    let compact: String = all.chars().filter(|c| !c.is_whitespace()).collect();
-
-    // v01.png 的标准答案关键行（Spike B 数据集）
-    for expect in [
-        "报销凭证",
-        "凭证编号：20260819-001",
-        "金额：1234.56元",
-        "经办人：张三",
-    ] {
-        assert!(
-            compact.contains(expect),
-            "Vision 识别缺少「{expect}」，实际识别: {compact}"
-        );
-    }
-    // 坐标必须是原图像素、左上原点（转换错了几何配对全盘失效）
-    assert!(lines
-        .iter()
-        .all(|l| l.box_xyxy[0] >= 0.0 && l.box_xyxy[1] >= 0.0));
-    assert!(
-        lines
-            .iter()
-            .all(|l| l.box_xyxy[2] >= l.box_xyxy[0] && l.box_xyxy[3] >= l.box_xyxy[1]),
-        "bbox 应为 (x0,y0,x1,y1) 且 x1≥x0、y1≥y0"
-    );
-    Ok(())
-}
-
-/// G2 标准②直接证据：图片导入 → 本地 OCR 真实识别 → 全文搜索 → PDF 导出 全链路闭环。
-/// 与分段测试的区别：OCR 文本由本地引擎识别落库（非手工写 DB），导出走真实 PDF 生成。
-#[test]
-#[cfg(target_os = "macos")]
-#[ignore = "需要真实 macOS + Apple Vision（CI macos job 以 --include-ignored 执行）"]
-fn g2_closed_loop_import_ocr_pdf() -> Result<()> {
-    // 前置素材缺失时跳过（样张不随 git 走的环境，如精简 CI）
-    let sample =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets/ocr_sample.png");
-    if !sample.is_file() {
-        eprintln!("跳过：测试图不存在");
-        return Ok(());
-    }
-    if voucher_core::services::pdf::find_cjk_font().is_none() {
-        eprintln!("跳过：系统无中文字体（PDF 导出不可用）");
-        return Ok(());
-    }
-
-    let (dir, ctx) = test_ctx();
-
-    // 1. 显式选本地引擎（Apple Vision；不依赖模型文件，全新库即可用）
-    let mut cfg = ctx.config();
-    cfg.ocr.engine = "local".to_string();
-    ctx.set_config(cfg)?;
-
-    // 2. 导入样张并触发 OCR（默认配置 engine=local / enabled=true，走本地引擎）
-    let img = dir.path().join("ocr_sample.png");
-    std::fs::copy(&sample, &img)?;
-    let summary = ingestion::import_images(&ctx, &[img], None, true)?;
-    assert_eq!(summary.vouchers.len(), 1);
-
-    // 3. OCR 文本经引擎识别落库
-    let detail = voucher_mgr::get_detail(&ctx, summary.vouchers[0].voucher_id)?;
-    assert_eq!(detail.attachments.len(), 1);
-    let att = &detail.attachments[0];
-    assert_eq!(att.ocr_status, OcrStatus::Done, "OCR 状态应为 Done");
-    let text = att.ocr_text.as_deref().unwrap_or_default();
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    for expect in ["报销凭证", "金额：1234.56元"] {
-        assert!(
-            compact.contains(expect),
-            "本地（Vision）识别结果缺少「{expect}」，实际: {compact}"
-        );
-    }
-    // 识别走的是本地引擎且已落缓存（区别于旧测试手工写入 DB 的路径）
-    let cached_engine: String = ctx.db.with_conn(|conn| {
-        conn.query_row("SELECT engine FROM ocr_cache LIMIT 1", [], |r| r.get(0))
-            .map_err(CoreError::from)
-    })?;
-    assert_eq!(cached_engine, "local");
-
-    // 4. OCR 文本进入全文搜索
-    let hits = search::search_vouchers(&ctx, "报销", &Default::default(), 10)?;
-    assert_eq!(hits.len(), 1, "OCR 文本应可被全文搜索命中");
-    assert!(hits[0].matched_in.iter().any(|m| m == "OCR"));
-
-    // 5. 导出 PDF（打印默认配置）
-    let batches = export::export_daily_with_defaults(&ctx, &[summary.vouchers[0].voucher_id])?;
-    assert_eq!(batches.len(), 1);
-    let batch = &batches[0];
-    assert_eq!(batch.voucher_count, 1);
-    assert!(PathBuf::from(&batch.pdf_path).exists(), "PDF 应落盘");
-    assert!(std::fs::metadata(&batch.pdf_path)?.len() > 1000);
-
-    // 6. 批次记录 + 凭证状态流转「已导出」
-    let batches = export::list_batches(&ctx, 10)?;
-    assert_eq!(batches.len(), 1);
-    let detail = voucher_mgr::get_detail(&ctx, summary.vouchers[0].voucher_id)?;
-    assert_eq!(detail.voucher.status, VoucherStatus::Exported);
     Ok(())
 }
 
@@ -430,32 +311,6 @@ fn cloud_fields_take_priority_over_local_layout() -> Result<()> {
     assert_eq!(f.amount_cents, Some(8_800), "云端要素应优先于本地版面");
     assert_eq!(f.date.as_deref(), Some("2026-08-19"));
     assert_eq!(f.counterparty.as_deref(), Some("某某公司"));
-    Ok(())
-}
-
-/// v0.23：`auto` 下云端不可用（连接被拒）必须自动回退本地 Vision，并把失败原因记进健康状态。
-#[test]
-#[cfg(target_os = "macos")]
-#[ignore = "需要真实 macOS Vision（CI macos job 以 --include-ignored 执行）"]
-fn auto_mode_falls_back_to_local_when_cloud_fails() -> Result<()> {
-    let (dir, ctx) = test_ctx();
-    let img = dir.path().join("fallback.png");
-    make_png(&img);
-    let imported = ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false)?;
-    let att_id = imported.vouchers[0].attachment.id;
-
-    let mut cfg = ctx.config();
-    cfg.ocr.engine = "auto".to_string();
-    cfg.ocr.provider = "custom".to_string();
-    // 1 号端口上没有服务 → 云端连接失败
-    cfg.ocr.api_url = "http://127.0.0.1:1/ocr".to_string();
-    ctx.set_config(cfg)?;
-
-    let att = ocr::run_for_attachment(&ctx, att_id)?;
-    assert_eq!(att.ocr_status, OcrStatus::Done, "云端失败后应已回退本地");
-    let health = ctx.ocr_health();
-    assert_eq!(health.last_engine.as_deref(), Some("local"));
-    assert!(health.last_cloud_error.is_some(), "应记录云端失败原因");
     Ok(())
 }
 

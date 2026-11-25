@@ -15,7 +15,6 @@ const icons: Record<string, string> = {
   import: "image",
   export: "print",
   ocr: "sparkle",
-  enhance: "sparkle",
   backup: "save",
 };
 

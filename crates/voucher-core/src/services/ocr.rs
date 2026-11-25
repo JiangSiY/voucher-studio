@@ -1,13 +1,11 @@
-//! OCR 服务：**云端优先（DeepSeek 视觉）+ 本地兜底（Apple Vision）**
+//! OCR 服务：**仅云端（DeepSeek 视觉）**。
 //!
 //! 配置语义（`AppConfig.ocr.engine`）：
-//! - `auto`（默认）：先走云端；云端不可用（无 Key / 网络失败 / 返回异常）才用本地。
-//! - `cloud`：只走云端，失败即报错（用户显式选择，不做静默回退）。
-//! - `local`：只走本地（离线可用）。
+//! - `auto`（默认）：走云端；历史 `local` 值在加载时归一到 `auto`。
+//! - `cloud`：只走云端，失败即报错。
 //!
-//! 为什么改成云端优先：云端模型能一次给出「文本 + 日期/金额/对方/商家」结构化要素，
-//! 比本地正则抽取准；本地保留只为「断网/无 Key 也得能用」。本地引擎换成 Apple Vision
-//! 后零模型资产（原 PP-OCRv5 需 21MB 模型 + ONNX Runtime），实测快约 3.8×、要素命中持平。
+//! 历史：v0.23 曾加 Apple Vision 本地兜底，批二（2026-11-25）随本地 OCR 整链退役；
+//! 旧 `local` 引擎与 `ocr_vision.rs` 已删除，详见 git 历史。
 //!
 //! 缓存三层（都以图片内容哈希为键）：
 //! - `ocr_cache`：识别文本（含产出引擎名，用于「本地缓存 → 云端升级重试」判定）
@@ -29,7 +27,7 @@ use crate::db::repos::{
 };
 use crate::models::{Attachment, OcrLine, OcrStatus};
 use crate::utils::config::{
-    AppConfig, OCR_ENGINE_CLOUD, OCR_ENGINE_LOCAL, OCR_PROVIDER_DEEPSEEK, SECRET_OCR_API_KEY,
+    AppConfig, OCR_ENGINE_CLOUD, OCR_PROVIDER_DEEPSEEK, SECRET_OCR_API_KEY,
 };
 use crate::{CoreContext, CoreError, Result};
 
@@ -141,24 +139,18 @@ fn run_attachment(ctx: &CoreContext, attachment_id: i64, force: bool) -> Result<
     })
 }
 
-/// 并发识别路数：云端是网络等待（单张 1–3s），3 路并行；本地 Vision 走系统框架，
-/// 框架内部已并行，多个请求互相争抢反而更慢，故保持串行。
+/// 并发识别路数：云端是网络等待（单张 1–3s），固定 3 路并行。
 ///
 /// 导入与批量识别共用同一口径（导入 8 张从 40s 降到 ~15s）。
-pub fn import_ocr_workers(ctx: &CoreContext) -> usize {
-    if wants_cloud(&ctx.config().ocr.engine) {
-        3
-    } else {
-        1
-    }
+pub fn import_ocr_workers(_ctx: &CoreContext) -> usize {
+    3
 }
 
 /// 批量识别待处理附件，返回成功数（失败的逐个记为 failed，不中断批次）。
 /// 识别成功后自动填单（Manual 模式：只填空字段，不覆盖已录入内容）。
 /// `on_progress` 每处理完一张回调 (已完成数, 总数)，供上层做进度反馈（传 `&|_, _| {}` 忽略）。
 ///
-/// 并发：云端请求是网络等待（单张 1–3s），故 3 路并发；本地 Vision 走系统框架，
-/// 保持串行（框架内部已并行，多个请求互相争抢反而更慢）。
+/// 并发：云端请求是网络等待（单张 1–3s），故 3 路并发。
 pub fn run_pending(
     ctx: &CoreContext,
     limit: u32,
@@ -279,7 +271,10 @@ fn resolve_recognition(
     if let Some((engine, text)) = cached {
         // 缓存来自本地、而当前策略希望云端 → 升一次级（进程内每张图只试一次，
         // 断网时不会每张都白等 90s 超时）
-        if !is_cloud_engine(&engine) && wants_cloud(&cfg.ocr.engine) && upgrade_allowed(file_hash) {
+        if !is_cloud_engine(&engine)
+            && is_cloud_engine(&cfg.ocr.engine)
+            && upgrade_allowed(file_hash)
+        {
             match cloud_recognise(ctx, cfg, image) {
                 Ok(r) => {
                     store_recognition(ctx, file_hash, &r, false)?;
@@ -371,37 +366,14 @@ fn upgrade_allowed(file_hash: &str) -> bool {
     guard.insert(file_hash.to_string())
 }
 
-/// 引擎配置是否希望使用云端
-pub(crate) fn wants_cloud(engine: &str) -> bool {
-    engine != OCR_ENGINE_LOCAL
-}
-
-/// 引擎名是否属于云端家族（本地只有 `local`）
+/// 引擎名是否属于云端家族；`local` 只作为历史缓存标记识别（本地 OCR 已退役）。
 pub(crate) fn is_cloud_engine(engine: &str) -> bool {
-    engine != OCR_ENGINE_LOCAL
+    engine != "local"
 }
 
-/// **锁外推理**：按配置选择引擎（auto 含云端失败回退本地）
+/// **锁外推理**：批二起仅云端（本地 Apple Vision 已退役）。
 fn infer_ocr(ctx: &CoreContext, cfg: &AppConfig, image: &Path) -> Result<Recognised> {
-    match cfg.ocr.engine.as_str() {
-        OCR_ENGINE_LOCAL => local_recognise(ctx, image),
-        OCR_ENGINE_CLOUD => {
-            let r = cloud_recognise(ctx, cfg, image)?;
-            Ok(r)
-        }
-        // auto（含未知值，normalize 已收口到这里）
-        _ => match cloud_recognise(ctx, cfg, image) {
-            Ok(r) => Ok(r),
-            Err(e) => {
-                log::warn!("云端 OCR 不可用，回退本地识别: {e}");
-                let r = local_recognise(ctx, image);
-                if r.is_ok() {
-                    ctx.record_ocr_run("local", Some(&e.to_string()));
-                }
-                r
-            }
-        },
-    }
+    cloud_recognise(ctx, cfg, image)
 }
 
 // ---------- 引擎抽象 ----------
@@ -414,35 +386,6 @@ trait OcrEngine {
     fn model(&self) -> String;
     /// 识别：返回文本（本地引擎另带版面数据）
     fn recognize(&self, ctx: &CoreContext, image_path: &Path) -> Result<Recognised>;
-}
-
-/// 本地引擎：Apple Vision（macOS 系统框架）
-struct VisionEngine;
-
-impl OcrEngine for VisionEngine {
-    fn name(&self) -> &'static str {
-        "local"
-    }
-
-    fn model(&self) -> String {
-        String::new()
-    }
-
-    fn recognize(&self, _ctx: &CoreContext, image_path: &Path) -> Result<Recognised> {
-        let lines = crate::services::ocr_vision::recognize(image_path)?;
-        let text = lines
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        Ok(Recognised {
-            text,
-            lines: Some(lines),
-            fields: None,
-            engine: self.name(),
-            model: self.model(),
-        })
-    }
 }
 
 /// 云端引擎：DeepSeek 视觉（OpenAI 兼容 chat/completions）
@@ -503,14 +446,6 @@ fn cloud_recognise(ctx: &CoreContext, cfg: &AppConfig, image_path: &Path) -> Res
         })
     };
     engine.recognize(ctx, image_path)
-}
-
-/// 本地识别（Apple Vision）：行文本按阅读顺序拼接为纯文本
-fn local_recognise(ctx: &CoreContext, image_path: &Path) -> Result<Recognised> {
-    let engine = VisionEngine;
-    let r = engine.recognize(ctx, image_path)?;
-    ctx.record_ocr_run(engine.name(), None);
-    Ok(r)
 }
 
 // ---------- DeepSeek 视觉（OpenAI 兼容） ----------
@@ -817,16 +752,5 @@ mod tests {
         assert_eq!(json_text(&v), "2026-08-19\n1234.56");
         let v = serde_json::json!({"text": "整图文字"});
         assert_eq!(json_text(&v), "整图文字");
-    }
-
-    #[test]
-    fn engine_classification_and_cloud_preference() {
-        assert!(wants_cloud("auto"));
-        assert!(wants_cloud("cloud"));
-        assert!(!wants_cloud("local"));
-
-        assert!(!is_cloud_engine("local"));
-        assert!(is_cloud_engine("deepseek"));
-        assert!(is_cloud_engine("cloud"));
     }
 }

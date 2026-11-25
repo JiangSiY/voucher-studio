@@ -44,14 +44,6 @@ const SERVER_ONLY = [
   "wps_p2_status",
   "archive_rename_preview",
   // 批二下线（前端入口已无）
-  "re_enhance_all",
-  "enhance_status",
-  "clear_enhance_cache",
-  "enhance_status_v2",
-  "clear_enhance_cache_v2",
-  "delete_enhanced_one",
-  "recent_enhanced",
-  "enhance_hit_trend",
   "record_viewer_hit",
 ];
 

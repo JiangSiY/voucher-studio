@@ -50,8 +50,6 @@ pub const WPS_SCHEMA_VERSION: &str = "wps-1";
 /// 已由 W0 实测的 MCP 动作名（不新增未验证动作）。
 pub const ACTION_GET_SCHEMA: &str = "dbsheet.get_schema";
 pub const ACTION_LIST_RECORDS: &str = "dbsheet.list_records";
-pub const ACTION_CREATE_RECORDS: &str = "dbsheet.create_records";
-pub const ACTION_UPDATE_RECORDS: &str = "dbsheet.update_records";
 
 /// 只读重试默认参数（v0.28 定稿）：3 次尝试、1s 起、2x、30s 上限、full jitter。
 pub const READ_MAX_ATTEMPTS: usize = 3;
@@ -549,133 +547,6 @@ impl<T: WpsTransport> WpsClient<T> {
         }
         self.call_read(ACTION_LIST_RECORDS, &args)
     }
-
-    /// 逐条创建：每条记录必须携带独立幂等键；返回逐条结果。
-    ///
-    /// 本方法不发送 WPS 原生批量接口；每次 `tools/call` 只含一条记录。
-    ///
-    /// 缺少 key 的调用无法编译：
-    ///
-    /// ```compile_fail
-    /// use voucher_core::services::wps::{WpsClient, WpsError, WpsTransport};
-    /// use serde_json::Value;
-    /// struct T;
-    /// impl WpsTransport for T {
-    ///     fn initialize(&self, _: Option<&str>) -> Result<String, WpsError> { Ok("s".into()) }
-    ///     fn call(&self, _: &str, _: &str, _: &Value, _: Option<&str>) -> Result<Value, WpsError> {
-    ///         Ok(Value::Null)
-    ///     }
-    /// }
-    /// let client = WpsClient::new(T, "file-1");
-    /// client.create_records(1, &[serde_json::json!({"fields": {}})]);
-    /// ```
-    pub fn create_records(
-        &self,
-        sheet_id: i64,
-        records: &[KeyedRecord<'_>],
-    ) -> Vec<std::result::Result<Value, WpsError>> {
-        records
-            .iter()
-            .map(|record| self.create_record(sheet_id, record.record, record.idempotency_key))
-            .collect()
-    }
-
-    /// 创建单条记录；`idempotency_key` 放在 `tools/call` 的 arguments 顶层。
-    /// 写入不自动重试；超时/断连原样返回，由上层决定是否人工确认。
-    pub fn create_record(
-        &self,
-        sheet_id: i64,
-        record: &Value,
-        idempotency_key: &str,
-    ) -> std::result::Result<Value, WpsError> {
-        let args = build_create_args(
-            std::slice::from_ref(record),
-            &[idempotency_key],
-            &self.file_id,
-            sheet_id,
-        )?;
-        self.call(ACTION_CREATE_RECORDS, &args)
-    }
-
-    /// 更新不强制幂等键；调用方可选传入。
-    pub fn update_records(
-        &self,
-        sheet_id: i64,
-        records: &[Value],
-    ) -> std::result::Result<Value, WpsError> {
-        self.update_records_with_key(sheet_id, records, None)
-    }
-
-    pub fn update_records_with_key(
-        &self,
-        sheet_id: i64,
-        records: &[Value],
-        idempotency_key: Option<&str>,
-    ) -> std::result::Result<Value, WpsError> {
-        let mut args = json!({
-            "file_id": self.file_id,
-            "sheet_id": sheet_id,
-            "records": records,
-        });
-        if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
-            args["idempotency_key"] = Value::String(key.to_string());
-        }
-        self.call(ACTION_UPDATE_RECORDS, &args)
-    }
-}
-
-/// 构造单条/多条创建参数；记录数与键数不一致时本地拒绝，0 次请求。
-///
-/// 公共写方法只接收 `KeyedRecord`，不会产生长度不一致；这个函数保留计数校验，
-/// 作为内部防御与测试契约，防止未来有人用平行数组绕过每条记录必须有 key 的约束。
-pub(crate) fn build_create_args(
-    records: &[Value],
-    keys: &[&str],
-    file_id: &str,
-    sheet_id: i64,
-) -> std::result::Result<Value, WpsError> {
-    if records.len() != keys.len() {
-        return Err(WpsError::IdempotencyCountMismatch {
-            records: records.len(),
-            keys: keys.len(),
-        });
-    }
-    if records.is_empty() {
-        return Err(WpsError::Protocol("创建记录为空".into()));
-    }
-    if keys.iter().any(|key| key.trim().is_empty()) {
-        return Err(WpsError::IdempotencyMissing);
-    }
-    // 顶层只能承载一个 key；多记录调用由 `create_records` 逐条拆开。
-    if records.len() != 1 {
-        return Err(WpsError::Protocol(
-            "WPS_E_PROTOCOL: 创建路径只允许逐条发送，单次调用必须 1 条记录".into(),
-        ));
-    }
-    Ok(json!({
-        "file_id": file_id,
-        "sheet_id": sheet_id,
-        "records": records,
-        "idempotency_key": keys[0],
-    }))
-}
-
-/// 从 W0 已观测到的响应形状中提取记录 id；未知形状返回 `None`，由上层标记 unknown。
-pub(crate) fn extract_remote_record_id(value: &Value) -> Option<String> {
-    for pointer in [
-        "/records/0/id",
-        "/data/records/0/id",
-        "/record/id",
-        "/data/id",
-        "/id",
-    ] {
-        if let Some(id) = value.pointer(pointer).and_then(Value::as_str) {
-            if !id.trim().is_empty() {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// 解析 MCP 响应：支持纯 JSON 与 SSE `data:` 行（`content[0].text` 由调用方再解析）。
@@ -1043,58 +914,6 @@ impl<'a> WpsStore<'a> {
             )?)
         })
     }
-
-    /// 回填一条「WPS 记录 → 本地凭证」的关联骨架。
-    ///
-    /// 只写同步所需的展示字段：`origin='wps'`、`state='synced'`、`voucher_id` 留
-    /// NULL（认领/入账由后续流程处理），`base_json`/`targets_json` 写空对象。
-    /// 同一 `(sheet_id, record_id)` 重复回填按最新内容更新，保持幂等。
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_link(
-        &self,
-        sheet_id: i64,
-        record_id: &str,
-        doc_type: &str,
-        idempotency_key: &str,
-        fields: &Value,
-        remote_json: &str,
-    ) -> Result<i64> {
-        if record_id.trim().is_empty() {
-            return Err(CoreError::Invalid(
-                "WPS_E_REMOTE_ID: 回填关联时远端记录 id 为空".into(),
-            ));
-        }
-        self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO wps_links
-                    (voucher_id, sheet_id, record_id, doc_type, origin, fields_json,
-                     base_json, remote_json, targets_json, idempotency_key, state,
-                     created_at, updated_at)
-                 VALUES (NULL, ?1, ?2, ?3, 'wps', ?4, '{}', ?5, '{}', ?6, 'synced',
-                         datetime('now'), datetime('now'))
-                 ON CONFLICT(sheet_id, record_id) DO UPDATE SET
-                    doc_type = excluded.doc_type,
-                    fields_json = excluded.fields_json,
-                    remote_json = excluded.remote_json,
-                    idempotency_key = excluded.idempotency_key,
-                    state = excluded.state,
-                    updated_at = datetime('now')",
-                params![
-                    sheet_id,
-                    record_id,
-                    doc_type,
-                    fields.to_string(),
-                    remote_json,
-                    idempotency_key
-                ],
-            )?;
-            Ok(conn.query_row(
-                "SELECT id FROM wps_links WHERE sheet_id = ?1 AND record_id = ?2",
-                params![sheet_id, record_id],
-                |row| row.get(0),
-            )?)
-        })
-    }
 }
 
 /// SQLite 主库文件头的前 16 字节。
@@ -1223,235 +1042,6 @@ fn pending_journal(path: &Path) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-/// 回填 `wps_links` 的最小能力（写入路径的可注入缝）。
-///
-/// 抽 trait 的**唯一**目的是让「回填失败」这条分支能在测试里稳定触发：
-/// 生产路径由 [`WpsStore`] 实现，`WpsCreateFlow::new` 仍指向同一个 store，
-/// 行为与直接调用 [`WpsStore::insert_link`] 完全一致。
-pub trait LinkWriter {
-    /// 写入一条 `state='synced'` 的链接行并返回本地 id；失败原样上抛（不吞错）。
-    fn write_link_row(
-        &self,
-        sheet_id: i64,
-        record_id: &str,
-        doc_type: &str,
-        idempotency_key: &str,
-        fields: &Value,
-        remote_json: &str,
-    ) -> Result<i64>;
-}
-
-impl LinkWriter for WpsStore<'_> {
-    fn write_link_row(
-        &self,
-        sheet_id: i64,
-        record_id: &str,
-        doc_type: &str,
-        idempotency_key: &str,
-        fields: &Value,
-        remote_json: &str,
-    ) -> Result<i64> {
-        WpsStore::insert_link(
-            self,
-            sheet_id,
-            record_id,
-            doc_type,
-            idempotency_key,
-            fields,
-            remote_json,
-        )
-    }
-}
-
-/// 逐条写入会话：客户端 + 本地幂等键状态 + run_id。
-///
-/// 每条记录独立一次 `tools/call`；任一条失败立即停止，后续记录标记
-/// `NotAttempted`，已成功记录不回滚。WPS 原生批量创建不用于写入路径。
-pub struct WpsWriteSession<'a, T: WpsTransport> {
-    client: &'a WpsClient<T>,
-    store: &'a WpsStore<'a>,
-    run_id: i64,
-}
-
-impl<'a, T: WpsTransport> WpsWriteSession<'a, T> {
-    pub fn new(client: &'a WpsClient<T>, store: &'a WpsStore<'a>, run_id: i64) -> Self {
-        Self {
-            client,
-            store,
-            run_id,
-        }
-    }
-
-    /// 逐条创建；返回与输入等长的结果，`NotAttempted` 表示失败后未发起。
-    pub fn create_records(
-        &self,
-        sheet_id: i64,
-        record_type: &str,
-        records: &[KeyedRecord<'_>],
-    ) -> Vec<WriteOutcome> {
-        // 先做整体校验：任何空 key/重复 key 都在发请求前拒绝。
-        let mut seen = HashSet::new();
-        let invalid = records.iter().any(|record| {
-            let key = record.idempotency_key.trim();
-            key.is_empty() || !seen.insert(key.to_string())
-        });
-        if invalid {
-            return records
-                .iter()
-                .map(|record| WriteOutcome {
-                    idempotency_key: record.idempotency_key.to_string(),
-                    status: WriteStatus::Rejected,
-                    remote_record_id: None,
-                    remote_json: None,
-                    error: Some(if record.idempotency_key.trim().is_empty() {
-                        WpsError::IdempotencyMissing
-                    } else {
-                        WpsError::Protocol("WPS_E_IDEMPOTENCY_DUPLICATE: 同一批次幂等键重复".into())
-                    }),
-                })
-                .collect();
-        }
-
-        let mut outcomes = Vec::with_capacity(records.len());
-        for (index, record) in records.iter().enumerate() {
-            match self.store.idempotency_key(record.idempotency_key) {
-                Ok(Some(row)) if row.local_status == "succeeded" => {
-                    outcomes.push(WriteOutcome {
-                        idempotency_key: record.idempotency_key.to_string(),
-                        status: WriteStatus::Succeeded,
-                        remote_record_id: row.remote_record_id,
-                        remote_json: None,
-                        error: None,
-                    });
-                    continue;
-                }
-                Ok(Some(row)) => {
-                    outcomes.push(WriteOutcome {
-                        idempotency_key: record.idempotency_key.to_string(),
-                        status: WriteStatus::Rejected,
-                        remote_record_id: row.remote_record_id,
-                        remote_json: None,
-                        error: Some(WpsError::Protocol(format!(
-                            "WPS_E_IDEMPOTENCY_STATE: 幂等键状态为 {}，拒绝自动重试",
-                            row.local_status
-                        ))),
-                    });
-                    push_not_attempted(&mut outcomes, &records[index + 1..]);
-                    return outcomes;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    outcomes.push(WriteOutcome {
-                        idempotency_key: record.idempotency_key.to_string(),
-                        status: WriteStatus::Rejected,
-                        remote_record_id: None,
-                        remote_json: None,
-                        error: Some(WpsError::Protocol(format!(
-                            "WPS_E_IDEMPOTENCY_STATE: 读取本地幂等键失败: {err}"
-                        ))),
-                    });
-                    push_not_attempted(&mut outcomes, &records[index + 1..]);
-                    return outcomes;
-                }
-            }
-
-            if let Err(err) =
-                self.store
-                    .insert_idempotency_key(record.idempotency_key, self.run_id, record_type)
-            {
-                outcomes.push(WriteOutcome {
-                    idempotency_key: record.idempotency_key.to_string(),
-                    status: WriteStatus::Rejected,
-                    remote_record_id: None,
-                    remote_json: None,
-                    error: Some(WpsError::Protocol(format!(
-                        "WPS_E_IDEMPOTENCY_STATE: 写入本地幂等键失败: {err}"
-                    ))),
-                });
-                push_not_attempted(&mut outcomes, &records[index + 1..]);
-                return outcomes;
-            }
-
-            match self
-                .client
-                .create_record(sheet_id, record.record, record.idempotency_key)
-            {
-                Ok(value) => match extract_remote_record_id(&value) {
-                    Some(remote_id) => {
-                        let mark = self.store.mark_idempotency_key(
-                            record.idempotency_key,
-                            "succeeded",
-                            Some(&remote_id),
-                        );
-                        outcomes.push(WriteOutcome {
-                            idempotency_key: record.idempotency_key.to_string(),
-                            status: if mark.is_ok() {
-                                WriteStatus::Succeeded
-                            } else {
-                                WriteStatus::Unknown
-                            },
-                            remote_record_id: Some(remote_id),
-                            remote_json: Some(value.to_string()),
-                            error: mark.err().map(|err| {
-                                WpsError::Protocol(format!(
-                                    "WPS_E_IDEMPOTENCY_STATE: 回填成功状态失败: {err}"
-                                ))
-                            }),
-                        });
-                    }
-                    None => {
-                        let _ = self.store.mark_idempotency_key(
-                            record.idempotency_key,
-                            "unknown",
-                            None,
-                        );
-                        outcomes.push(WriteOutcome {
-                            idempotency_key: record.idempotency_key.to_string(),
-                            status: WriteStatus::Unknown,
-                            remote_record_id: None,
-                            remote_json: None,
-                            error: Some(WpsError::Protocol(
-                                "WPS_E_REMOTE_ID: 创建响应缺少记录 id，无法确认成功".into(),
-                            )),
-                        });
-                    }
-                },
-                Err(err) => {
-                    let _ =
-                        self.store
-                            .mark_idempotency_key(record.idempotency_key, "unknown", None);
-                    outcomes.push(WriteOutcome {
-                        idempotency_key: record.idempotency_key.to_string(),
-                        status: WriteStatus::Unknown,
-                        remote_record_id: None,
-                        remote_json: None,
-                        error: Some(err),
-                    });
-                }
-            }
-
-            if outcomes
-                .last()
-                .is_some_and(|outcome| outcome.status != WriteStatus::Succeeded)
-            {
-                push_not_attempted(&mut outcomes, &records[index + 1..]);
-                return outcomes;
-            }
-        }
-        outcomes
-    }
-}
-
-fn push_not_attempted(outcomes: &mut Vec<WriteOutcome>, records: &[KeyedRecord<'_>]) {
-    outcomes.extend(records.iter().map(|record| WriteOutcome {
-        idempotency_key: record.idempotency_key.to_string(),
-        status: WriteStatus::NotAttempted,
-        remote_record_id: None,
-        remote_json: None,
-        error: None,
-    }));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1462,6 +1052,17 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open memory db");
         schema::init(&conn).expect("init schema");
         Database::new(conn)
+    }
+
+    fn fast_policy() -> WpsRetryPolicy {
+        WpsRetryPolicy {
+            read_attempts: 3,
+            initial_backoff_ms: 1,
+            multiplier: 1,
+            max_backoff_ms: 1,
+            full_jitter: false,
+            write_attempts: 1,
+        }
     }
 
     #[test]
@@ -1551,13 +1152,13 @@ mod tests {
         );
         assert_eq!(
             client
-                .call(ACTION_CREATE_RECORDS, &json!({}))
+                .call(ACTION_LIST_RECORDS, &json!({}))
                 .expect_err("429"),
             WpsError::RateLimited
         );
         assert_eq!(
             client
-                .call(ACTION_UPDATE_RECORDS, &json!({}))
+                .call(ACTION_LIST_RECORDS, &json!({}))
                 .expect_err("timeout"),
             WpsError::Timeout
         );
@@ -1568,111 +1169,6 @@ mod tests {
         let calls = client.transport.calls();
         assert_eq!(calls.len(), 3);
         assert!(calls.iter().all(|call| call.session_id == "sess-1"));
-    }
-
-    #[test]
-    fn typed_methods_wrap_actions_and_args() {
-        let mock = MockTransport::new(
-            "sess-2",
-            vec![
-                Ok(json!({"sheets": []})),
-                Ok(json!({"records": []})),
-                Ok(json!({"records": [{"id": "r1"}]})),
-                Ok(json!({"records": [{"id": "r1"}]})),
-            ],
-        );
-        let client = WpsClient::new(mock, "file-abc");
-        client.initialize().expect("initialize");
-
-        client.get_schema(3).expect("get schema");
-        client
-            .list_records(3, Some("E"), 100, 50)
-            .expect("list records");
-        let created = json!({"fields": {"a": 1}});
-        client
-            .create_records(3, &[KeyedRecord::new(&created, "key-1")])
-            .into_iter()
-            .next()
-            .expect("one result")
-            .expect("create");
-        client
-            .update_records(3, &[json!({"id": "r1", "fields": {"a": 2}})])
-            .expect("update");
-
-        let calls = client.transport.calls();
-        assert_eq!(calls.len(), 4);
-        assert_eq!(calls[0].action, ACTION_GET_SCHEMA);
-        assert_eq!(calls[0].args["file_id"], "file-abc");
-        assert_eq!(calls[0].args["sheet_id"], 3);
-        assert_eq!(calls[1].action, ACTION_LIST_RECORDS);
-        assert_eq!(calls[1].args["view_id"], "E");
-        assert_eq!(calls[1].args["offset"], 100);
-        assert_eq!(calls[1].args["page_size"], 50);
-        assert_eq!(calls[2].action, ACTION_CREATE_RECORDS);
-        assert_eq!(calls[2].args["records"][0]["fields"]["a"], 1);
-        assert_eq!(calls[2].args["idempotency_key"], "key-1");
-        assert_eq!(calls[3].action, ACTION_UPDATE_RECORDS);
-        assert_eq!(calls[3].args["records"][0]["id"], "r1");
-        assert!(calls.iter().all(|call| call.session_id == "sess-2"));
-    }
-
-    fn fast_policy() -> WpsRetryPolicy {
-        WpsRetryPolicy {
-            read_attempts: 3,
-            initial_backoff_ms: 1,
-            multiplier: 2,
-            max_backoff_ms: 5,
-            full_jitter: false,
-            write_attempts: 1,
-        }
-    }
-
-    fn keyed<'a>(record: &'a Value, key: &'a str) -> KeyedRecord<'a> {
-        KeyedRecord::new(record, key)
-    }
-
-    #[test]
-    fn create_without_key_rejects_locally_without_request() {
-        let mock = MockTransport::new("sess-1", vec![Ok(json!({"records": []}))]);
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        let record = json!({"fields": {}});
-        let err = client
-            .create_record(3, &record, "   ")
-            .expect_err("missing key");
-        assert_eq!(err, WpsError::IdempotencyMissing);
-        assert_eq!(err.code(), "WPS_E_IDEMPOTENCY_MISSING");
-        assert!(client.transport.calls().is_empty());
-    }
-
-    #[test]
-    fn count_mismatch_rejects_locally_without_request() {
-        let mock = MockTransport::new("sess-1", vec![Ok(json!({"records": []}))]);
-        let client = WpsClient::new(mock, "file-1");
-        let records = vec![json!({"a": 1}), json!({"b": 2})];
-        let err = build_create_args(&records, &["k1"], "file-1", 3).expect_err("count mismatch");
-        assert_eq!(
-            err,
-            WpsError::IdempotencyCountMismatch {
-                records: 2,
-                keys: 1
-            }
-        );
-        assert_eq!(err.code(), "WPS_E_IDEMPOTENCY_COUNT_MISMATCH");
-        assert!(client.transport.calls().is_empty());
-    }
-
-    #[test]
-    fn write_timeout_is_not_retried() {
-        let mock = MockTransport::new("sess-1", vec![Err(WpsError::Timeout)]);
-        let client = WpsClient::with_policy(mock, "file-1", fast_policy());
-        client.initialize().expect("initialize");
-        let record = json!({"fields": {}});
-        let err = client
-            .create_record(3, &record, "key-1")
-            .expect_err("timeout");
-        assert_eq!(err, WpsError::Timeout);
-        assert_eq!(client.transport.calls().len(), 1);
     }
 
     #[test]
@@ -1744,188 +1240,6 @@ mod tests {
     }
 
     #[test]
-    fn update_without_key_is_allowed() {
-        let mock = MockTransport::new("sess-1", vec![Ok(json!({"records": []}))]);
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        client
-            .update_records(3, &[json!({"id": "r1", "fields": {}})])
-            .expect("update without key");
-        let calls = client.transport.calls();
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].args.get("idempotency_key").is_none());
-    }
-
-    #[test]
-    fn batch_each_record_uses_distinct_keys() {
-        let mock = MockTransport::new(
-            "sess-1",
-            vec![
-                Ok(json!({"records": [{"id": "r1"}]})),
-                Err(WpsError::Timeout),
-            ],
-        );
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        let first = json!({"fields": {"a": 1}});
-        let second = json!({"fields": {"a": 2}});
-        let results = client.create_records(3, &[keyed(&first, "k1"), keyed(&second, "k2")]);
-        assert_eq!(results.len(), 2);
-        assert!(results[0].is_ok());
-        assert_eq!(
-            results[1].as_ref().expect_err("timeout"),
-            &WpsError::Timeout
-        );
-        let calls = client.transport.calls();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].args["idempotency_key"], "k1");
-        assert_eq!(calls[1].args["idempotency_key"], "k2");
-        assert_eq!(calls[0].args["records"].as_array().map(Vec::len), Some(1));
-        assert_eq!(calls[1].args["records"].as_array().map(Vec::len), Some(1));
-    }
-
-    #[test]
-    fn writer_creates_each_record_and_persists_remote_ids() {
-        let db = db_with_schema();
-        let store = WpsStore::from_db(&db);
-        let run_id = store.start_run("manual", "desktop").expect("run");
-        let mock = MockTransport::new(
-            "sess-1",
-            vec![
-                Ok(json!({"records": [{"id": "r1"}]})),
-                Ok(json!({"records": [{"id": "r2"}]})),
-                Ok(json!({"records": [{"id": "r3"}]})),
-            ],
-        );
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        let writer = WpsWriteSession::new(&client, &store, run_id);
-        let records = [
-            json!({"fields": {"n": 1}}),
-            json!({"fields": {"n": 2}}),
-            json!({"fields": {"n": 3}}),
-        ];
-        let outcomes = writer.create_records(
-            3,
-            "03",
-            &[
-                keyed(&records[0], "k1"),
-                keyed(&records[1], "k2"),
-                keyed(&records[2], "k3"),
-            ],
-        );
-        assert_eq!(
-            outcomes.iter().map(|o| o.status).collect::<Vec<_>>(),
-            vec![WriteStatus::Succeeded; 3]
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .map(|o| o.remote_record_id.as_deref())
-                .collect::<Vec<_>>(),
-            vec![Some("r1"), Some("r2"), Some("r3")]
-        );
-        assert_eq!(client.transport.calls().len(), 3);
-        assert_eq!(
-            store
-                .idempotency_key("k1")
-                .expect("get")
-                .expect("present")
-                .local_status,
-            "succeeded"
-        );
-        assert_eq!(
-            store
-                .idempotency_key("k2")
-                .expect("get")
-                .expect("present")
-                .remote_record_id
-                .as_deref(),
-            Some("r2")
-        );
-    }
-
-    #[test]
-    fn writer_partial_failure_stops_and_marks_unknown() {
-        let db = db_with_schema();
-        let store = WpsStore::from_db(&db);
-        let run_id = store.start_run("manual", "desktop").expect("run");
-        let mock = MockTransport::new(
-            "sess-1",
-            vec![
-                Ok(json!({"records": [{"id": "r1"}]})),
-                Err(WpsError::Timeout),
-            ],
-        );
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        let writer = WpsWriteSession::new(&client, &store, run_id);
-        let records = [
-            json!({"fields": {"n": 1}}),
-            json!({"fields": {"n": 2}}),
-            json!({"fields": {"n": 3}}),
-        ];
-        let outcomes = writer.create_records(
-            3,
-            "03",
-            &[
-                keyed(&records[0], "k1"),
-                keyed(&records[1], "k2"),
-                keyed(&records[2], "k3"),
-            ],
-        );
-        assert_eq!(outcomes.len(), 3);
-        assert_eq!(outcomes[0].status, WriteStatus::Succeeded);
-        assert_eq!(outcomes[1].status, WriteStatus::Unknown);
-        assert_eq!(outcomes[2].status, WriteStatus::NotAttempted);
-        assert_eq!(client.transport.calls().len(), 2);
-        assert_eq!(
-            store
-                .idempotency_key("k1")
-                .expect("get")
-                .expect("present")
-                .local_status,
-            "succeeded"
-        );
-        assert_eq!(
-            store
-                .idempotency_key("k2")
-                .expect("get")
-                .expect("present")
-                .local_status,
-            "unknown"
-        );
-        assert!(store.idempotency_key("k3").expect("get").is_none());
-    }
-
-    #[test]
-    fn writer_rejects_empty_key_without_request() {
-        let db = db_with_schema();
-        let store = WpsStore::from_db(&db);
-        let run_id = store.start_run("manual", "desktop").expect("run");
-        let mock = MockTransport::new("sess-1", vec![Ok(json!({"records": [{"id": "r1"}]}))]);
-        let client = WpsClient::new(mock, "file-1");
-        let writer = WpsWriteSession::new(&client, &store, run_id);
-        let record = json!({"fields": {}});
-        let outcomes = writer.create_records(3, "03", &[keyed(&record, "  ")]);
-        assert_eq!(outcomes[0].status, WriteStatus::Rejected);
-        assert!(client.transport.calls().is_empty());
-    }
-
-    #[test]
-    fn extract_remote_record_id_accepts_known_shapes() {
-        assert_eq!(
-            extract_remote_record_id(&json!({"records": [{"id": "r1"}]})).as_deref(),
-            Some("r1")
-        );
-        assert_eq!(
-            extract_remote_record_id(&json!({"data": {"records": [{"id": "r2"}]}})).as_deref(),
-            Some("r2")
-        );
-        assert_eq!(extract_remote_record_id(&json!({"ok": true})), None);
-    }
-
-    #[test]
     fn idempotency_keys_roundtrip() {
         let db = db_with_schema();
         let store = WpsStore::from_db(&db);
@@ -1955,27 +1269,6 @@ mod tests {
         );
         assert_eq!(WpsTransportMode::parse("ftp"), None);
         assert_eq!(WpsTransportMode::default(), WpsTransportMode::Mock);
-    }
-
-    #[test]
-    fn single_record_write_latency_baseline() {
-        use std::time::Instant;
-        let responses = (0..100)
-            .map(|i| Ok(json!({"records": [{"id": format!("r{i}")}]})))
-            .collect();
-        let mock = MockTransport::new("sess-1", responses);
-        let client = WpsClient::new(mock, "file-1");
-        client.initialize().expect("initialize");
-        let start = Instant::now();
-        for _ in 0..100 {
-            let record = json!({"fields": {"a": 1}});
-            client
-                .create_record(3, &record, "perf-key")
-                .expect("mock create");
-        }
-        let average = start.elapsed() / 100;
-        eprintln!("mock single-record write average: {average:?}");
-        assert!(average < std::time::Duration::from_millis(20));
     }
 
     #[test]

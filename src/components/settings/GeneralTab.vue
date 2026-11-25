@@ -78,16 +78,6 @@ async function openDataDir() {
               两套模板均为 12pt（小四）表格、按行高自动分页；图片等比缩放完整显示不裁内容。
             </div>
           </div>
-          <div class="field">
-            <label>打印优先增强版图片</label>
-            <div class="settings-inline settings-mt-sm">
-              <label class="toggle">
-                <input type="checkbox" v-model="draftCfg.print.preferEnhancedImages" />
-                <span class="slider"></span>
-              </label>
-              <span class="settings-caption">扫描件用矫正后增强版；关闭则始终用原图</span>
-            </div>
-          </div>
         </div>
         <div class="settings-inline settings-mt-2">
           <label class="toggle">

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * SSE 客户端契约（方案 §7.3 / C1-8）：`safeListen` 连 `GET /api/events`，
- * 把服务端 `progress{phase,percent}` 映射成旧壳的 `ocr:progress` / `enhance:progress`
+ * 把服务端 `progress{phase,percent}` 映射成旧壳的 `ocr:progress`
  * `{done,total}`，断线按 1s/2s/5s 退避，连续失败后停止重连且**不重发任务**。
  *
  * 用假 `EventSource` 替身（jsdom 不实现 EventSource）+ 假定时器，只看前端行为。
@@ -104,29 +104,7 @@ describe("safeListen：SSE 通道", () => {
       percent: 42,
       message: "识别中",
     });
-    // 别的相位不串台
-    FakeEventSource.latest().emit("progress", {
-      taskId: "re_enhance_all",
-      phase: "enhance",
-      percent: 80,
-      message: "",
-    });
-
     expect(got).toEqual([{ done: 42, total: 100 }]);
-  });
-
-  it("progress(phase=enhance) 映射成 enhance:progress，percent 取整并夹在 0-100", async () => {
-    const got: unknown[] = [];
-    await listen("enhance:progress", (e) => got.push(e.payload));
-    const es = FakeEventSource.latest();
-    es.open();
-    es.emit("progress", { taskId: "re_enhance_all", phase: "enhance", percent: 33.6, message: "" });
-    es.emit("progress", { taskId: "re_enhance_all", phase: "enhance", percent: 250, message: "" });
-
-    expect(got).toEqual([
-      { done: 34, total: 100 },
-      { done: 100, total: 100 },
-    ]);
   });
 
   it("服务端原样事件（backup:done / backup:failed）直投 payload", async () => {

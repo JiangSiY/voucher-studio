@@ -22,7 +22,7 @@ export interface TaskAction {
 
 export interface TaskItem {
   id: number;
-  /** 分类（import / export / ocr / enhance / backup），仅用于图标与文案分组 */
+  /** 分类（import / export / ocr / backup），仅用于图标与文案分组 */
   kind: string;
   title: string;
   detail: string;

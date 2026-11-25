@@ -149,7 +149,7 @@ function rowThumbUrl(v: Voucher): string | null {
 
 function appendixThumbUrl(t: VoucherThumb): string {
   // 地址用后端拼好的绝对路径（不要在前端拼分隔符）
-  const abs = t.enhancedSource === "scan" && t.enhancedAbs ? t.enhancedAbs : t.fileAbs;
+  const abs = t.fileAbs;
   return abs ? assetUrl(abs) : "";
 }
 
@@ -655,10 +655,7 @@ onUnmounted(() => {
                 <img :src="appendixThumbUrl(r.thumb)" :alt="r.voucher.voucherNo" loading="lazy" />
                 <figcaption>
                   <span class="mono">{{ r.voucher.voucherNo }}</span>
-                  <span
-                    v-if="r.thumb.enhancedSource === 'scan' && r.thumb.enhancedPath"
-                    class="appendix-badge"
-                    title="PDF 附录将印 5 步矫正后的增强版"
+                  <span v-if="false" class="appendix-badge" title="PDF 附录将印 5 步矫正后的增强版"
                     ><FluentIcon name="sparkle" :size="12" /> 增强版</span
                   >
                 </figcaption>
