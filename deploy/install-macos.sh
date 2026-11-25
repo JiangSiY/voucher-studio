@@ -18,7 +18,11 @@ DATA_DIR="${CENTER_DATA_DIR:-$HOME/Library/Application Support/VoucherStudio}"
 BIN_DIR="$HOME/Library/Application Support/Center/bin"
 LOG_DIR="$DATA_DIR/logs"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-WEB_DIR="$REPO/dist"
+# 前端要落到数据目录里再被服务端读取，不能直接指向仓库（通常是 ~/Downloads）。
+# macOS 的 TCC 会拦住 launchd 后台代理读 ~/Downloads：请求会挂住不返回（2026-11-25 实测：
+# 静态资源全部超时，/api 正常），且没有任何报错。故此处先同步到 $DATA_DIR/web。
+SRC_WEB_DIR="$REPO/dist"
+WEB_DIR="$DATA_DIR/web"
 
 say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
@@ -46,13 +50,21 @@ fi
 
 SRC="$REPO/target/release/center-server"
 [[ -x "$SRC" ]] || { warn "没找到 $SRC，先构建或去掉 --no-build"; exit 1; }
-[[ -f "$WEB_DIR/index.html" ]] || { warn "没找到 $WEB_DIR/index.html，先 npm run build"; exit 1; }
+[[ -f "$SRC_WEB_DIR/index.html" ]] || { warn "没找到 $SRC_WEB_DIR/index.html，先 npm run build"; exit 1; }
 
 # 2) 落位
 say "安装二进制与静态文件"
 mkdir -p "$BIN_DIR" "$LOG_DIR" "$(dirname "$PLIST")"
 cp "$SRC" "$BIN_DIR/center-server"
 chmod 755 "$BIN_DIR/center-server"
+# 二进制拷到 Application Support 后原 ad-hoc 签名会失效：直接运行会被内核 SIGKILL
+# （launchd 报 `last exit reason = OS_REASON_CODESIGNING`，日志一行都不写）。
+# 2026-11-25 实测：`codesign --force --sign -` 重签后即可正常运行。
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "$BIN_DIR/center-server" >/dev/null 2>&1 || warn "重新 ad-hoc 签名失败，服务可能启动即被内核杀掉"
+fi
+mkdir -p "$WEB_DIR"
+rsync -a --delete "$SRC_WEB_DIR/" "$WEB_DIR/"
 
 # 3) 写 plist
 say "写入 $PLIST"
