@@ -1,5 +1,11 @@
 # doc guard 接入 W2 预检设计（v0.28，只出设计，不写代码）
 
+> **已被 Web 方案取代（2026-11-24）**：本文件描述的「Tauri 2 桌面版 + WPS 台账双向同步」定位已作废。
+> 现行定位为**纯 Web（浏览器 + center-server 常驻）**：软件＝数据接收/保存/转换/输出中心，WPS 台账＝在线备份（非主录入入口），不再有桌面版、不再向 WPS 写入。
+> 现行方案：`docs/开发方案-Web版.md`（[链接](./开发方案-Web版.md)）——**v8，2026-11-25 闭合核验-7 收口**（文件名已去版本号，版本记在该文件头部）；本文保留为演进记录，正文不再更新。
+> **附加说明（本文件）**：预检与干跑设计仍有效——**§8 的干跑契约继续有效**（`w2-create-dry-run` 仍在用）；其后的写入段已删除，见新方案 §8.2
+> **注记日期**：2026-11-25（按 `docs/开发方案-Web版.md` 附录 A 执行归档）。
+
 - 日期：2026-11-20
 - 状态：**设计文档；本轮不实现、不接真实 HTTP、不进入 W2 写入**
   - 2026-11-24 补（按 HEAD 代码校正）：`services/wps_create.rs` 已落地只读干跑 `WpsCreateFlow::dry_run`（复用 `W2Sync::preflight`）与三段式写入 `create_doc_records`/`create_meter_records`（`crates/voucher-core/src/services/wps_create.rs:107`、`:149`、`:205`）；干跑命令 `w2-create-dry-run` 已接线（`crates/voucher-cli/src/main.rs:1072`，仅离线路径），但**写入未接任何业务命令**，写入口仍只有 `W2Sync::execute`。干跑命令的契约与边界见 §8。

@@ -2,6 +2,12 @@
 
 凭证整理打印工具 —— Rust + Tauri 2 + Vue 3 跨平台重写版（前身为 PySide6 版 voucher-print v4.3，旧数据不保留，全新空库上线）。
 
+> **已被 Web 方案取代（2026-11-24）**：本文件描述的「Tauri 2 桌面版 + WPS 台账双向同步」定位已作废。
+> 现行定位为**纯 Web（浏览器 + center-server 常驻）**：软件＝数据接收/保存/转换/输出中心，WPS 台账＝在线备份（非主录入入口），不再有桌面版、不再向 WPS 写入。
+> 现行方案：`docs/开发方案-Web版.md`（[链接](docs/开发方案-Web版.md)）——**v8，2026-11-25 闭合核验-7 收口**（文件名已去版本号，版本记在该文件头部）；本文保留为演进记录，正文不再更新。
+> **附加说明（本文件）**：2026-11-24：项目转向纯 Web 方案，见 `docs/开发方案-Web版.md`；下述桌面版状态为历史记录
+> **注记日期**：2026-11-25（按 `docs/开发方案-Web版.md` 附录 A 执行归档）。
+
 > **2026-11-24 干跑补两道门 + CLI 库路径守卫 + restore 覆盖守卫（Mock，零真实写入）**：`w2-create-dry-run` 输入增 `required_refs`/`required_ref_ids`/`target_voucher_id`，输出每条带 `gate`（`reference`/`target_voucher`），判定仍全部由核心 preflight 给出（未加错误码、未复制规则）。CLI 新增 `existing_db_path()`（`crates/voucher-cli/src/main.rs:89`），排在 `CoreContext::init` 之前，`list-pending`/`c5-fingerprint`/`import-ledger` 缺库即 exit 1 且**不建目录不建库**（后两者输出带 `database` 路径）。`restore --target` 指向已有数据（`voucher.db` 非 0 字节或 `-wal`/`-shm` 存在）时必须显式 `--allow-overwrite`，放行时先把 `voucher.db`+`-wal`+`-shm` 移入 `backups/pre-restore-<UTC>` 再落位——**避免旧 WAL 回放到新库**。全量实跑 **620 passed / 0 failed / 0 ignored**（34 个 test 二进制）；`voucher-cli` **50**（4+5+21+2+6+12）；`voucher-core` 静态 **551**（376 单元 + 175 集成），加壳 3 共 **554**；`services::wps` **177**；前端 **47 文件 247 用例**。边界：仍 `transport=mock`、零真实 WPS 请求、未写生产库、C5 写入阻断维持、G1 未放行；另 S0-02/S0-04 两条证据按事实更正（见开发日志第一百四十六笔）。
 
 > **2026-11-24 W2 三段式写入路径 + 只读状态命令（Mock，零真实写入）**：`WpsCreateFlow` 三段式落地——业务键统一走 `business_key_for`、每条过 doc guard（05/07 复用 `SHEET_DEDUPE_ONLY` 拒写）、只经 `WpsWriteSession` 逐条写（每条独立幂等键、**无批量接口**）、仅成功记录回填 `wps_links`（新增 `WpsStore::insert_link`，`ON CONFLICT(sheet_id,record_id)` 幂等、`voucher_id` 留 NULL）；并列 `create_meter_records` 走 09 门，两守卫互不嵌套。回填失败分支用 `LinkWriter` trait 注入缝补了独立用例（错误不被吞、只发 1 次不重发、其它成功记录不受影响）。新增只读命令 `wps_sync_status`（`crates/voucher-api/src/wps_status.rs`）：`lastSyncAt`/`lastScanComplete`/`pendingCount`/`unknownCount`/`pendingItems`（仅 sheetId/idempotencyKey/code/state，不回显字段值），只查本地 SQLite、不构造客户端、不读凭据、零网络。前端据此把「最后同步时间」与「待处理队列」两处空态换成真实数据（徽标只算 `pendingCount`，`unknownCount` 单独成句）。全量实跑 **590 passed / 0 failed / 0 ignored**；`voucher-core` 静态 **551**（376 单元 + 175 集成），加壳 3 共 **554**；`services::wps` 过滤口径实测 **177**；前端 **47 文件 247 用例**。边界：仍 `transport=mock`、零真实 WPS 请求、未写生产库、C5 写入阻断维持、G1 未放行。
