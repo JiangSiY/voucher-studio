@@ -3,7 +3,8 @@
 //! 七类附件命名公式、必填字段与数据页列序在这里**硬编码**，不做配置界面。
 //! `doc_kind` 是从既有 `doc_type` 读时派生的维度，不新增 `voucher_ext` 列：
 //! - 历史 `voucher_ext` 的 `doc_type` 原值不动（`voucher_ext` 0 行，见 §3.6）；
-//! - 仓库并入 `payable` 族，`项目` 归主数据、不占 `doc_kind`；
+//! - `仓库` 是台账 11 仓库下拉 / 01 类型选项的维度，`项目` 是主数据维度，
+//!   二者都不占 `doc_kind`（未分类），见 §3.6 / C1-4；
 //! - 合同 / 发票是新增类，合同走 H-1′，发票沿用 `archive::doc`（发票号不进文件名）。
 
 use crate::{CoreError, Result};
@@ -67,35 +68,39 @@ impl DocKind {
 
     /// 读时兼容：旧 `doc_type` → `doc_kind`。未知值返回 `None`，由调用方决定是否报错。
     ///
-    /// 注意 `项目` 是主数据维度，不是 `doc_kind`；`仓库` 并入 `payable` 族
-    /// （附件名仍由 `archive::doc` 的「仓」段表达）。
+    /// 注意：`仓库` 是台账 11 仓库下拉 / 01 类型选项的维度，`项目` 是主数据维度，
+    /// 二者都不是 `doc_kind` 类，返回 `None`（未分类）；附件名的「仓」段仍由
+    /// `archive::doc` 独立表达，不依赖本映射。
     pub fn from_doc_type(doc_type: &str) -> Option<Self> {
         match doc_type.trim() {
             "应收" => Some(Self::Receivable),
-            "应付" | "仓库" => Some(Self::Payable),
+            "应付" => Some(Self::Payable),
             "电费" => Some(Self::Utility),
             "合同" => Some(Self::Contract),
             "发票" => Some(Self::Invoice),
             "资金收" => Some(Self::Receipt),
             "资金付" => Some(Self::Payment),
-            "项目" | "" => None,
+            "仓库" | "项目" | "" => None,
             _ => None,
         }
     }
 
     /// 严格读时映射：用于校验 API 传入的 `doc_type` / 派生 `doc_kind`。
     pub fn require_from_doc_type(doc_type: &str) -> Result<Self> {
-        if doc_type.trim() == "项目" {
-            return Err(CoreError::Invalid(
+        match doc_type.trim() {
+            "仓库" => Err(CoreError::Invalid(
+                "仓库是台账维度，不是 doc_kind；请按台账类型维度处理".into(),
+            )),
+            "项目" => Err(CoreError::Invalid(
                 "「项目」是主数据维度（projects 表），不是 doc_kind；请改用项目主数据命令".into(),
-            ));
+            )),
+            other => Self::from_doc_type(other).ok_or_else(|| {
+                CoreError::Invalid(format!(
+                    "单据类型「{}」无法映射到 doc_kind（可用：应收/应付/电费/合同/发票/资金收/资金付）",
+                    other
+                ))
+            }),
         }
-        Self::from_doc_type(doc_type).ok_or_else(|| {
-            CoreError::Invalid(format!(
-                "单据类型「{}」无法映射到 doc_kind（可用：应收/应付/仓库/电费/合同/发票/资金收/资金付）",
-                doc_type.trim()
-            ))
-        })
     }
 
     pub fn spec(self) -> &'static DocKindSpec {
@@ -263,7 +268,6 @@ mod tests {
         let cases = [
             ("应收", DocKind::Receivable),
             ("应付", DocKind::Payable),
-            ("仓库", DocKind::Payable),
             ("电费", DocKind::Utility),
             ("合同", DocKind::Contract),
             ("发票", DocKind::Invoice),
@@ -273,6 +277,15 @@ mod tests {
         for (doc_type, expected) in cases {
             assert_eq!(DocKind::from_doc_type(doc_type), Some(expected));
         }
+        assert_eq!(DocKind::from_doc_type("仓库"), None);
+        assert_eq!(DocKind::from_doc_type("应付"), Some(DocKind::Payable));
+        let warehouse_err = DocKind::require_from_doc_type("仓库").unwrap_err();
+        assert!(
+            warehouse_err
+                .to_string()
+                .contains("仓库是台账维度，不是 doc_kind；请按台账类型维度处理"),
+            "unexpected error: {warehouse_err}"
+        );
         assert_eq!(DocKind::from_doc_type("项目"), None);
         assert_eq!(DocKind::from_doc_type("乱写"), None);
         assert!(DocKind::require_from_doc_type("项目").is_err());
