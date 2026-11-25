@@ -7,7 +7,9 @@
 //! 列表查询不必为了一个分类字段去 JOIN 二十列。
 //!
 //! 字段值域与 V5 对齐（见 `docs/开发方案.md` 的「台账对齐」一节）：
-//! - `doc_type`：`应收` / `应付` / `仓库` / `资金收` / `资金付` / `电费` / `项目`
+//! - `doc_type`：`应收` / `应付` / `仓库` / `资金收` / `资金付` / `电费` / `项目` / `合同` / `发票`
+//! - `doc_kind`：七类只读派生（见 `services::doc_kind`），不落库；历史 `voucher_ext` 的
+//!   `doc_type` 原值不重写（`voucher_ext` 当前 0 行，见方案 §3.6）
 //! - `flow_dir`：`收` / `付`（仅资金类单据有值）
 //! - `ticket_type`：`增值税专票` / `增值税普通发票` / `普票` / `收据` / `无票`
 //! - `biz_domain`：`项目收入` / `往来款` / `项目成本` / `运维` / `固定资产` / `工资社保` / `公司费用`
@@ -31,6 +33,10 @@ pub const TICKET_SPECIAL_VAT: &str = "增值税专票";
 pub const DOC_TYPE_METER: &str = "电费";
 /// 项目档案（V5「2 项目」）：归档名走 `客户-业务类型[-签约日]`
 pub const DOC_TYPE_PROJECT: &str = "项目";
+/// 合同（方案 §3.2 新增类）：归档名走 H-1′ `{yyMMdd}-{项目简称}-H{四位序号}`
+pub const DOC_TYPE_CONTRACT: &str = "合同";
+/// 发票（方案 §3.2 新增类）：归档名沿用 `archive::doc`，发票号/票据类型只存字段、不进文件名
+pub const DOC_TYPE_INVOICE: &str = "发票";
 
 /// 台账对齐字段（全部可空字符串，未填写 = `""`，便于前端直接绑定输入框）
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -91,5 +97,10 @@ impl BizFields {
     /// 单据类型是否属于资金类（收/付）
     pub fn is_cash(&self) -> bool {
         matches!(self.doc_type.as_str(), DOC_TYPE_CASH_IN | DOC_TYPE_CASH_OUT)
+    }
+
+    /// 读时派生 `doc_kind`（七类白名单；`项目`/空/未知返回 None）。
+    pub fn doc_kind(&self) -> Option<crate::services::doc_kind::DocKind> {
+        crate::services::doc_kind::DocKind::from_doc_type(&self.doc_type)
     }
 }

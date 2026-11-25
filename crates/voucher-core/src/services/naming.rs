@@ -200,6 +200,19 @@ pub mod archive {
         s
     }
 
+    /// 合同 H-1′：`{yyMMdd}-{项目简称}-H{四位序号}`（方案 §3.3）
+    ///
+    /// 项目简称与 `project_short` 同口径；序号由调用方按「同项目同日期」续排后传入，
+    /// 本函数只保证 4 位零填充，不负责查重（查重在 `services::biz` 的落库前校验）。
+    pub fn contract(date: &str, project: &str, seq: i64) -> String {
+        format!(
+            "{}{}-H{:04}",
+            date_prefix(date),
+            project_short(project),
+            seq.max(0)
+        )
+    }
+
     /// 「6 电费」附件名：`{yyMMdd}-{电表}-抄{电费月度 yyMM}-{负?}{金额}`
     ///
     /// 逐字复刻 V5 公式：日期空则省前缀；电表空则不写表号；电费为负加「负」；
@@ -333,6 +346,20 @@ mod tests {
             "张帅-工商业光伏-260716"
         );
         assert_eq!(project("张帅", "运维", ""), "张帅-运维");
+    }
+
+    #[test]
+    fn archive_contract_name_matches_h1_prime() {
+        use archive::*;
+        assert_eq!(
+            contract("2026-07-16", "张帅-585kW-自投电站", 1),
+            "260716-张帅-H0001"
+        );
+        assert_eq!(contract("2026/07/16", "张帅", 42), "260716-张帅-H0042");
+        // 空项目与 project_short 同口径
+        assert_eq!(contract("2026-07-16", "", 3), "260716-公司费用-H0003");
+        // 无日期：公式 ISBLANK 分支，不留前导 -
+        assert_eq!(contract("", "张帅", 7), "张帅-H0007");
     }
 
     #[test]

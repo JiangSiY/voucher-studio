@@ -21,6 +21,7 @@ pub mod export;
 pub mod ingest;
 pub mod ledger_check;
 pub mod links;
+pub mod master_data;
 pub mod pack;
 pub mod progress;
 pub mod settings;
@@ -442,6 +443,31 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         )?)?,
         // 恢复要重启进程才生效：服务端只落 restore.pending，由启动时执行
         "restore_backup" => to_value(backup::restore_backup(ctx, get(&args, "path")?)?)?,
+
+        // ---------- 批二：doc_kind 七类、主数据、附件迁移干跑 ----------
+        "doc_kind_list" => master_data::doc_kinds()?,
+        "counterparty_list" => master_data::list_counterparties(
+            ctx,
+            get(&args, "kind")?,
+            get::<Option<bool>>(&args, "includeInactive")?.unwrap_or(false),
+        )?,
+        "counterparty_create" => master_data::create_counterparty(ctx, master_data::input(&args)?)?,
+        "counterparty_update" => {
+            master_data::update_counterparty(ctx, get(&args, "id")?, master_data::input(&args)?)?
+        }
+        "counterparty_deactivate" => master_data::deactivate_counterparty(ctx, get(&args, "id")?)?,
+        "counterparty_activate" => master_data::activate_counterparty(ctx, get(&args, "id")?)?,
+        "project_list" => master_data::list_projects(
+            ctx,
+            get::<Option<bool>>(&args, "includeInactive")?.unwrap_or(false),
+        )?,
+        "project_create" => master_data::create_project(ctx, master_data::input(&args)?)?,
+        "project_update" => {
+            master_data::update_project(ctx, get(&args, "id")?, master_data::input(&args)?)?
+        }
+        "project_deactivate" => master_data::deactivate_project(ctx, get(&args, "id")?)?,
+        "project_activate" => master_data::activate_project(ctx, get(&args, "id")?)?,
+        "archive_rename_preview" => master_data::archive_rename_preview(ctx)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
         "wps_credentials_status" => to_value(wps_credentials::status()?)?,

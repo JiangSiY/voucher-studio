@@ -11,11 +11,12 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::biz::{
-    BizFields, DOC_TYPE_CASH_IN, DOC_TYPE_CASH_OUT, DOC_TYPE_METER, DOC_TYPE_PAYABLE,
-    DOC_TYPE_PROJECT, DOC_TYPE_RECEIVABLE, DOC_TYPE_WAREHOUSE, TICKET_SPECIAL_VAT,
+    BizFields, DOC_TYPE_CASH_IN, DOC_TYPE_CASH_OUT, DOC_TYPE_CONTRACT, DOC_TYPE_INVOICE,
+    DOC_TYPE_METER, DOC_TYPE_PAYABLE, DOC_TYPE_PROJECT, DOC_TYPE_RECEIVABLE, DOC_TYPE_WAREHOUSE,
+    TICKET_SPECIAL_VAT,
 };
 use crate::models::Voucher;
-use crate::services::naming::archive;
+use crate::services::{master_data, naming::archive};
 use crate::{CoreError, Result};
 
 /// 已知单据类型（写入前校验，避免拼错后归档名/分录全部失灵）
@@ -25,8 +26,10 @@ pub const DOC_TYPES: &[&str] = &[
     DOC_TYPE_WAREHOUSE,
     DOC_TYPE_CASH_IN,
     DOC_TYPE_CASH_OUT,
-    "电费",
-    "项目",
+    DOC_TYPE_METER,
+    DOC_TYPE_PROJECT,
+    DOC_TYPE_CONTRACT,
+    DOC_TYPE_INVOICE,
 ];
 
 const COLS: &str =
@@ -81,6 +84,9 @@ pub fn save(conn: &Connection, voucher_id: i64, b: &BizFields) -> Result<()> {
             DOC_TYPES.join(" / ")
         )));
     }
+    // 主数据引用：填了键就必须解析得到；空键视为未填，不自动建对象。
+    master_data::require_reference(conn, "projects", &b.project_key, "项目")?;
+    master_data::require_reference(conn, "counterparties", &b.counterparty_key, "对方")?;
     conn.execute(
         &format!(
             "INSERT INTO voucher_ext (voucher_id, {COLS}, updated_at)
@@ -157,8 +163,34 @@ pub fn missing_required(v: &Voucher, b: &BizFields) -> Vec<String> {
         out.push("物料名称（仓库单必填）".to_string());
     }
     // 电费单的归档名是 `{日期}-{电表}-抄{月度}-{金额}`，没有月度就产不出名字
-    if b.doc_type.trim() == DOC_TYPE_METER && b.meter_month.trim().is_empty() {
-        out.push("电费月度（电费单必填）".to_string());
+    if b.doc_type.trim() == DOC_TYPE_METER {
+        if b.meter_month.trim().is_empty() {
+            out.push("电费月度（电费单必填）".to_string());
+        }
+        if b.meter_no.trim().is_empty() {
+            out.push("电表号（电费单必填）".to_string());
+        }
+    }
+    // 合同 / 发票是批二新增类：没有历史数据，按方案 §3.2 的必填口径直接卡住。
+    if b.doc_type.trim() == DOC_TYPE_CONTRACT && b.project_name.trim().is_empty() {
+        out.push("项目（合同必填）".to_string());
+    }
+    if b.doc_type.trim() == DOC_TYPE_INVOICE {
+        if b.flow_dir.trim().is_empty() {
+            out.push("方向（发票必填）".to_string());
+        }
+        if b.ticket_type.trim().is_empty() {
+            out.push("票据类型（发票必填）".to_string());
+        }
+        if b.invoice_date.as_deref().unwrap_or("").trim().is_empty() {
+            out.push("开票日期（发票必填）".to_string());
+        }
+        if b.project_name.trim().is_empty() {
+            out.push("项目（发票必填）".to_string());
+        }
+    }
+    if b.is_cash() && b.account.trim().is_empty() {
+        out.push("账户（资金收付必填）".to_string());
     }
     out
 }
@@ -178,6 +210,55 @@ pub fn ensure_required(v: &Voucher, b: &BizFields) -> Result<()> {
 /// 需要的字段缺了就报错而不是「算个残缺名」——残缺名一旦落盘，回写台账时对不上，
 /// 人工还得再猜一次。电费单的公式（表号/抄表月/负数前缀）留到 M3 与电费台账一起做。
 pub fn archive_name_for(v: &Voucher, b: &BizFields) -> Result<String> {
+    archive_name_impl(None, v, b)
+}
+
+/// 合同 H-1′ 需要查库续排，故单独给带连接的入口；其他类型与旧入口等价。
+pub fn archive_name_for_with_conn(conn: &Connection, v: &Voucher, b: &BizFields) -> Result<String> {
+    archive_name_impl(Some(conn), v, b)
+}
+
+fn contract_prefix(date: &str, project: &str) -> String {
+    format!(
+        "{}{}-H",
+        archive::date_prefix(date),
+        archive::project_short(project)
+    )
+}
+
+fn next_contract_seq(conn: &Connection, date: &str, project: &str) -> Result<i64> {
+    let prefix = contract_prefix(date, project);
+    let mut max = 0i64;
+    {
+        let mut stmt =
+            conn.prepare("SELECT archive_name FROM voucher_ext WHERE archive_name LIKE ?1 || '%'")?;
+        let rows = stmt.query_map(params![prefix], |r| r.get::<_, String>(0))?;
+        for name in rows {
+            let name = name?;
+            if let Some(rest) = name.strip_prefix(&prefix) {
+                if rest.len() == 4 && rest.chars().all(|c| c.is_ascii_digit()) {
+                    max = max.max(rest.parse::<i64>().unwrap_or(0));
+                }
+            }
+        }
+    }
+    {
+        let mut stmt = conn
+            .prepare("SELECT archive_name FROM attachment_ext WHERE archive_name LIKE ?1 || '%'")?;
+        let rows = stmt.query_map(params![prefix], |r| r.get::<_, String>(0))?;
+        for name in rows {
+            let name = name?;
+            if let Some(rest) = name.strip_prefix(&prefix) {
+                if rest.len() == 4 && rest.chars().all(|c| c.is_ascii_digit()) {
+                    max = max.max(rest.parse::<i64>().unwrap_or(0));
+                }
+            }
+        }
+    }
+    Ok(max + 1)
+}
+
+fn archive_name_impl(conn: Option<&Connection>, v: &Voucher, b: &BizFields) -> Result<String> {
     let doc_no = || -> Result<i64> {
         b.source_doc_ref
             .trim()
@@ -230,6 +311,40 @@ pub fn archive_name_for(v: &Voucher, b: &BizFields) -> Result<String> {
                 &b.meter_no,
                 &b.meter_month,
                 amount,
+            ))
+        }
+        DOC_TYPE_CONTRACT => {
+            let conn = conn.ok_or_else(|| {
+                CoreError::Invalid("合同归档名需要数据库连接以计算 H 序号".into())
+            })?;
+            let seq = next_contract_seq(conn, &v.voucher_date, &b.project_name)?;
+            let name = archive::contract(&v.voucher_date, &b.project_name, seq);
+            let dup: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM voucher_ext WHERE archive_name=?1",
+                params![name],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(CoreError::Invalid(format!(
+                    "合同归档名「{name}」已存在，拒绝静默覆盖"
+                )));
+            }
+            Ok(name)
+        }
+        DOC_TYPE_INVOICE => {
+            // 发票不新增命名函数：沿用 archive::doc，发票号/票据类型只存字段、不进名。
+            let kind = if b.flow_dir.trim() == "付" {
+                DOC_TYPE_PAYABLE
+            } else {
+                DOC_TYPE_RECEIVABLE
+            };
+            Ok(archive::doc(
+                &v.voucher_date,
+                &b.project_name,
+                kind,
+                doc_no()?,
+                &v.counterparty,
+                &b.material_name,
             ))
         }
         other => Err(CoreError::Invalid(format!(
@@ -362,6 +477,119 @@ mod tests {
     }
 
     #[test]
+    fn contract_archive_name_sequences_per_project_date() {
+        let conn = mem();
+        let v = voucher(1);
+        let b = BizFields {
+            doc_type: DOC_TYPE_CONTRACT.into(),
+            category: "合同".into(),
+            project_name: "张帅-585kW-自投电站".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            archive_name_for_with_conn(&conn, &v, &b).unwrap(),
+            "260716-张帅-H0001"
+        );
+        // 先落一条 H0001，再算下一号 → H0002（不重复、不覆盖）
+        crate::db::repos::voucher_repo::insert(&conn, &NewVoucher::default()).unwrap();
+        conn.execute(
+            "INSERT INTO voucher_ext (voucher_id, doc_type, archive_name, updated_at)
+             VALUES (1, '合同', '260716-张帅-H0001', '2026-07-16T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            archive_name_for_with_conn(&conn, &v, &b).unwrap(),
+            "260716-张帅-H0002"
+        );
+        // 合同编号不需要来源单据号（与 doc/cash 不同）
+        let no_ref = BizFields {
+            source_doc_ref: String::new(),
+            ..b.clone()
+        };
+        assert!(archive_name_for_with_conn(&conn, &v, &no_ref).is_ok());
+    }
+
+    #[test]
+    fn invoice_reuses_archive_doc_without_invoice_number() {
+        let conn = mem();
+        let v = voucher(1);
+        let b = BizFields {
+            doc_type: DOC_TYPE_INVOICE.into(),
+            category: "发票".into(),
+            flow_dir: "付".into(),
+            ticket_type: "增值税专票".into(),
+            invoice_no: "INV-999".into(),
+            invoice_date: Some("2026-07-16".into()),
+            project_name: "张帅-585kW".into(),
+            source_doc_ref: "7".into(),
+            ..Default::default()
+        };
+        let name = archive_name_for_with_conn(&conn, &v, &b).unwrap();
+        assert_eq!(name, "260716-张帅-应付0007-张帅");
+        assert!(!name.contains("INV-999"));
+        assert!(!name.contains("专票"));
+    }
+
+    #[test]
+    fn master_data_references_are_required_when_filled() {
+        let conn = mem();
+        crate::db::repos::voucher_repo::insert(&conn, &NewVoucher::default()).unwrap();
+        let b = BizFields {
+            doc_type: DOC_TYPE_PAYABLE.into(),
+            category: "施工外包".into(),
+            project_key: "prj-does-not-exist".into(),
+            ..Default::default()
+        };
+        let err = save(&conn, 1, &b).unwrap_err();
+        assert!(matches!(err, CoreError::RequiredMissing(_)), "{err}");
+    }
+
+    #[test]
+    fn contract_apply_refuses_existing_target_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+        let v = ctx
+            .db
+            .with_conn(|conn| {
+                crate::db::repos::voucher_repo::insert(
+                    conn,
+                    &NewVoucher {
+                        voucher_date: "2026-07-16".into(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let rel = "2026/07/scan.jpg";
+        let abs = ctx.paths.attachments.join(rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, b"img").unwrap();
+        ctx.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO attachments (voucher_id, file_name, file_path, file_hash, created_at)
+                     VALUES (?1, 'scan.jpg', ?2, 'h1', '2026-07-16T00:00:00Z')",
+                    params![v.id, rel],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        // 目标名已被占（模拟重复合同）：严格模式必须报错，而不是 -2 覆盖
+        std::fs::write(abs.with_file_name("260716-张帅-H0001.jpg"), b"other").unwrap();
+        let b = BizFields {
+            doc_type: DOC_TYPE_CONTRACT.into(),
+            category: "合同".into(),
+            project_name: "张帅-585kW".into(),
+            ..Default::default()
+        };
+        ctx.db.with_conn(|conn| save(conn, v.id, &b)).unwrap();
+        let err = apply_archive_name(&ctx, v.id).unwrap_err();
+        assert!(err.to_string().contains("目标文件已存在"), "{err}");
+        assert!(abs.exists(), "原附件不得被移走");
+    }
+
+    #[test]
     fn meter_archive_name_uses_month_and_amount() {
         let mut v = voucher(1);
         v.amount_cents = Some(123_456);
@@ -396,6 +624,8 @@ mod tests {
 pub struct BizDetail {
     pub voucher_id: i64,
     pub fields: BizFields,
+    /// 读时派生的七类（空 = 项目/未填/未知）；不落库
+    pub doc_kind: String,
     /// 还缺哪些必填项（空数组 = 可复核）
     pub missing: Vec<String>,
     /// 按当前字段算出的归档名（算不出时为空串）
@@ -411,13 +641,17 @@ pub fn detail(ctx: &crate::CoreContext, voucher_id: i64) -> Result<BizDetail> {
             .ok_or_else(|| CoreError::NotFound(format!("凭证 {voucher_id} 不存在")))?;
         let fields = load(conn, voucher_id)?;
         let missing = missing_required(&v, &fields);
-        let (archive_name, archive_error) = match archive_name_for(&v, &fields) {
+        let (archive_name, archive_error) = match archive_name_for_with_conn(conn, &v, &fields) {
             Ok(name) => (name, String::new()),
             Err(CoreError::NotImplemented(msg)) => (String::new(), msg.to_string()),
             Err(e) => (String::new(), e.to_string()),
         };
         Ok(BizDetail {
             voucher_id,
+            doc_kind: match fields.doc_kind() {
+                Some(kind) => kind.as_str().to_string(),
+                None => String::new(),
+            },
             fields,
             missing,
             archive_name,
@@ -450,14 +684,16 @@ pub struct RenamedFile {
 /// - 落盘失败（磁盘满/无权限）时库还没改，重试是幂等的；
 /// - 同名已存在时自动加 `-2`、`-3`，绝不覆盖别人的凭证。
 pub fn apply_archive_name(ctx: &crate::CoreContext, voucher_id: i64) -> Result<ArchiveApplied> {
-    let (voucher, fields) = ctx.db.with_conn(|conn| {
+    let (voucher, fields, name) = ctx.db.with_conn(|conn| {
         let v = crate::db::repos::voucher_repo::get(conn, voucher_id)?
             .ok_or_else(|| CoreError::NotFound(format!("凭证 {voucher_id} 不存在")))?;
         let b = load(conn, voucher_id)?;
-        Ok((v, b))
+        let name = archive_name_for_with_conn(conn, &v, &b)?;
+        Ok((v, b, name))
     })?;
-    let name = archive_name_for(&voucher, &fields)?;
-    let files = rename_attachments(ctx, &voucher, &name)?;
+    // 合同 H-1′：同名必须报错，不能像旧单据那样自动加 -2/-3。
+    let strict = fields.doc_type == DOC_TYPE_CONTRACT;
+    let files = rename_attachments(ctx, &voucher, &name, strict)?;
     ctx.db.with_conn(|conn| {
         save(
             conn,
@@ -498,6 +734,7 @@ fn rename_attachments(
     ctx: &crate::CoreContext,
     voucher: &Voucher,
     archive_name: &str,
+    strict: bool,
 ) -> Result<Vec<RenamedFile>> {
     let attachments = ctx
         .db
@@ -526,6 +763,12 @@ fn rename_attachments(
         let mut dest = dir.join(format!("{archive_name}{ext}"));
         let mut n = 2;
         while dest.exists() && dest != src {
+            if strict {
+                return Err(CoreError::Invalid(format!(
+                    "目标文件已存在：{}；合同归档名拒绝静默加后缀，请先核对重复合同",
+                    dest.display()
+                )));
+            }
             dest = dir.join(format!("{archive_name}-{n}{ext}"));
             n += 1;
         }

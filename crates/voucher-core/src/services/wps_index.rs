@@ -250,23 +250,49 @@ pub fn business_key_for(sheet_id: i64, fields: &Value) -> (String, &'static str)
         };
     }
 
-    let field = match sheet_id {
-        1 => "名称",
-        2 => "项目编号",
-        3 => "应收单号",
-        4 => "应付单号",
-        5 => "调整编号",
-        6 => "流水号",
-        7 => "发票号",
-        8 => "表号",
-        10 => "SKU",
-        11 => "单号",
+    // 03/04 在现网 V5 是 AutoNumber：`3 单据` 主字段「单据号」、`4 资金流水`
+    // 主字段「流水序号」；旧表结构则是「应收单号」/「应付单号」。按候选顺序兼容，
+    // 新字段优先——键值只能来自台账回读，软件不得自造。
+    let candidates: &[&str] = match sheet_id {
+        1 => &["名称"],
+        2 => &["项目编号"],
+        3 => &["单据号", "应收单号"],
+        4 => &["流水序号", "应付单号"],
+        5 => &["调整编号"],
+        6 => &["流水号"],
+        7 => &["发票号"],
+        8 => &["表号"],
+        10 => &["SKU"],
+        11 => &["单号"],
         _ => return (String::new(), KIND_NONE),
     };
-    match fields.get(field).and_then(field_text) {
-        Some(key) if !key.is_empty() => (key, KIND_DOC_NO),
+    match first_text(fields, candidates) {
+        Some(key) => (key, KIND_DOC_NO),
         _ => (String::new(), KIND_NONE),
     }
+}
+
+/// 严格解析：已知表结构但主键为空 → 显式报错（调用方不得拿空键去查/写）。
+pub fn business_key_for_strict(sheet_id: i64, fields: &Value) -> Result<(String, &'static str)> {
+    let (key, kind) = business_key_for(sheet_id, fields);
+    if kind == KIND_NONE {
+        return Err(CoreError::Invalid(format!(
+            "WPS 表 {sheet_id} 的主键为空（03=单据号/应收单号，04=流水序号/应付单号；09=电表+期间）"
+        )));
+    }
+    Ok((key, kind))
+}
+
+fn first_text(fields: &Value, candidates: &[&str]) -> Option<String> {
+    for field in candidates {
+        if let Some(text) = fields.get(*field).and_then(field_text) {
+            let text = text.trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn field_text(value: &Value) -> Option<String> {
@@ -480,6 +506,32 @@ mod tests {
         let (key, kind) = business_key_for(9, &json!({ "期间": "2026-11" }));
         assert_eq!(key, "");
         assert_eq!(kind, KIND_NONE);
+    }
+
+    #[test]
+    fn business_key_for_supports_new_and_legacy_doc_keys() {
+        // 现网 V5：03 单据号 / 04 流水序号（AutoNumber）
+        let (key, kind) = business_key_for(3, &json!({ "单据号": "1024" }));
+        assert_eq!((key.as_str(), kind), ("1024", KIND_DOC_NO));
+        let (key, kind) = business_key_for(4, &json!({ "流水序号": 88 }));
+        assert_eq!((key.as_str(), kind), ("88", KIND_DOC_NO));
+        // 旧表结构仍兼容
+        let (key, kind) = business_key_for(3, &json!({ "应收单号": "AR-1" }));
+        assert_eq!((key.as_str(), kind), ("AR-1", KIND_DOC_NO));
+        let (key, kind) = business_key_for(4, &json!({ "应付单号": "AP-1" }));
+        assert_eq!((key.as_str(), kind), ("AP-1", KIND_DOC_NO));
+        // 新字段优先于旧字段
+        let (key, _) = business_key_for(3, &json!({ "单据号": "NEW", "应收单号": "OLD" }));
+        assert_eq!(key, "NEW");
+    }
+
+    #[test]
+    fn business_key_for_strict_rejects_empty_keys_without_panic() {
+        let err = business_key_for_strict(3, &json!({ "应收单号": "  " })).unwrap_err();
+        assert!(err.to_string().contains("主键为空"), "{err}");
+        assert!(business_key_for_strict(4, &json!({})).is_err());
+        let (key, kind) = business_key_for_strict(4, &json!({ "流水序号": "7" })).unwrap();
+        assert_eq!((key.as_str(), kind), ("7", KIND_DOC_NO));
     }
 
     #[test]

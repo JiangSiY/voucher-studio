@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset, SecondsFormat, TimeZone, Utc};
 use serde_json::Value;
 
 use crate::services::wps::{WpsClient, WpsError, WpsStore, WpsTransport};
-use crate::services::wps_index::{business_key_for, WpsIndexRow};
+use crate::services::wps_index::{business_key_for_strict, WpsIndexRow};
 use crate::Result;
 
 /// 单页上限与 W0 实测一致；调用方再大也不超过该值。
@@ -86,7 +86,14 @@ pub fn parse_list_page(
             continue;
         };
         let fields = Value::Object(fields.clone());
-        let (business_key, business_key_kind) = business_key_for(sheet_id, &fields);
+        let (business_key, business_key_kind) = match business_key_for_strict(sheet_id, &fields) {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!("WPS 表 {sheet_id} 记录 {record_id} 缺少主键，跳过建索引：{err}");
+                page.skipped += 1;
+                continue;
+            }
+        };
         let remote_modified_at = object
             .get("lastModifiedTime")
             .or_else(|| object.get("last_modified_at"))
@@ -429,10 +436,9 @@ mod tests {
         });
         let page = parse_list_page(3, "03", &payload).expect("parse");
         assert_eq!(page.raw_records, 4);
-        assert_eq!(page.rows.len(), 1);
-        assert_eq!(page.skipped, 3);
-        assert_eq!(page.rows[0].business_key, "");
-        assert_eq!(page.rows[0].business_key_kind, "none");
+        // 批二起：空主键不再进索引（显式跳过并计数），调用方不得拿空键查/写。
+        assert_eq!(page.rows.len(), 0);
+        assert_eq!(page.skipped, 4);
     }
 
     #[test]

@@ -655,6 +655,50 @@ CREATE TABLE IF NOT EXISTS wps_state (
 );
 "#;
 
+/// 主数据（方案 §3.5）：往来对象与项目。
+///
+/// 客户/供应商共用 `counterparties`（`kind` 区分），所以「物理表两张、主数据三类」；
+/// 这是方案原文的口径，不拆成 customers/suppliers 两张物理表。
+/// - 同名**允许**（同名时 `remark` 必填，服务层校验），故 name 不建唯一索引；
+/// - 项目名重复不阻止创建，只由每周巡检报警，故 name 也不建唯一索引；
+/// - 停用写 `status='inactive'`，不物理删除；历史引用仍可解析。
+pub const SCHEMA_MASTER_DATA: &str = r#"
+CREATE TABLE IF NOT EXISTS counterparties (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('customer','supplier')),
+    name        TEXT NOT NULL,
+    short_name  TEXT NOT NULL DEFAULT '',
+    tax_no      TEXT NOT NULL DEFAULT '',
+    contact     TEXT NOT NULL DEFAULT '',
+    remark      TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_counterparties_kind_name
+    ON counterparties(kind, name);
+CREATE INDEX IF NOT EXISTS idx_counterparties_status
+    ON counterparties(kind, status, name);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id           TEXT PRIMARY KEY,
+    customer_key TEXT NOT NULL DEFAULT '',
+    name         TEXT NOT NULL,
+    biz_type     TEXT NOT NULL DEFAULT '',
+    capacity_kw  REAL,
+    module_spec  TEXT NOT NULL DEFAULT '',
+    sign_date    TEXT,
+    remark       TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_name
+    ON projects(name);
+CREATE INDEX IF NOT EXISTS idx_projects_status
+    ON projects(status, name);
+"#;
+
 /// 初始化/升级 schema。
 ///
 /// v1（多图凭证）→ v2（一图一凭证）：不做数据迁移，v1 表整体删除重建
@@ -759,6 +803,8 @@ pub fn init(conn: &Connection) -> Result<()> {
     }
     // v15（Center 会计投影 + 服务端认证）
     conn.execute_batch(SCHEMA_V15)?;
+    // 批二主数据（幂等只增；不动 SCHEMA_VERSION，避免触发清库）
+    conn.execute_batch(SCHEMA_MASTER_DATA)?;
     // v0.28 WPS 台账同步：独立表，幂等只增，不 bump SCHEMA_VERSION。
     apply_wps_schema(conn)?;
     Ok(())
@@ -900,6 +946,20 @@ mod tests {
         assert_eq!(schema_version, "wps-1");
         assert!(table_exists(&conn, "wps_links").unwrap());
         assert!(table_exists(&conn, "wps_run_changes").unwrap());
+        assert!(table_exists(&conn, "counterparties").unwrap());
+        assert!(table_exists(&conn, "projects").unwrap());
+        conn.execute(
+            "INSERT INTO counterparties
+             (id, kind, name, short_name, tax_no, contact, remark, status, created_at, updated_at)
+             VALUES ('cp-1','customer','凯诗蓝德','','','','','active','t','t')",
+            [],
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        let cps: i64 = conn
+            .query_row("SELECT COUNT(*) FROM counterparties", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cps, 1, "主数据迁移必须幂等，不得清空/重建");
         assert!(!needs_wps_snapshot(&conn).unwrap());
     }
 
