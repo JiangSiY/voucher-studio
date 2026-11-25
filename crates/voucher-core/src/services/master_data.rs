@@ -13,7 +13,7 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::{CoreError, Result};
+use crate::{CoreContext, CoreError, Result};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -305,6 +305,24 @@ pub fn list_projects(conn: &Connection, include_inactive: bool) -> Result<Vec<Pr
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// 项目重名巡检：按名称分组，返回 `(名称, 条数)`，只含条数 > 1 的组。
+///
+/// 放在 core 而不是 center-server，是为了让 HTTP/调度层不直连 DB（越层门禁）。
+pub fn duplicate_project_names(ctx: &CoreContext) -> Result<Vec<(String, usize)>> {
+    ctx.db.with_conn(|conn| {
+        let projects = list_projects(conn, true)?;
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for project in projects {
+            let name = project.name.trim().to_string();
+            if !name.is_empty() {
+                *counts.entry(name).or_insert(0) += 1;
+            }
+        }
+        Ok(counts.into_iter().filter(|(_, count)| *count > 1).collect())
+    })
+}
+
 pub fn get_project(conn: &Connection, id: &str) -> Result<Project> {
     conn.query_row(
         &format!("SELECT {PROJECT_COLS} FROM projects WHERE id=?1"),
@@ -328,7 +346,7 @@ pub fn create_project(conn: &Connection, input: &ProjectInput) -> Result<Project
     )?;
     if dup > 0 {
         // 方案 §3.5：项目名重复不阻止创建，只由每周巡检报警。
-        log::warn!("项目名称重复（已允许创建，待周巡检报警）：{name}");
+        log::warn!("项目名称重复（已允许创建，周巡检会报警）：{name}");
     }
     let id = new_id("prj");
     let at = now();

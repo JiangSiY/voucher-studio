@@ -1,4 +1,4 @@
-//! 常驻后台调度：定时备份、退出前备份、WPS 只读扫描。
+//! 常驻后台调度：定时备份、退出前备份、WPS 只读扫描、主数据周巡检。
 //!
 //! 历史：桌面壳曾在 `platform` 每 300s 查 `backup_due`，并在 `RunEvent::ExitRequested`
 //! 做关前备份；桌面壳已于批一退役。网页版没有「窗口关闭」事件，改成：常驻调度 +
@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use voucher_core::services::backup::{self, BackupInfo};
 use voucher_core::services::wps_p2::P2Gate;
-use voucher_core::services::{logbook, scheduler};
+use voucher_core::services::{logbook, master_data, scheduler};
 use voucher_core::{CoreContext, Result as CoreResult};
 
 use crate::events::{self, ServerEvent};
@@ -23,6 +23,8 @@ use crate::events::{self, ServerEvent};
 pub const BACKUP_CHECK_SECS: u64 = 300;
 /// WPS 扫描周期：每日 1 轮（方案 §9 批一⑨）。
 pub const SCAN_INTERVAL_HOURS: u64 = 24;
+/// 主数据巡检周期：7 天（方案 §3.5「每周巡检报警」）。
+pub const MASTER_PATROL_INTERVAL_HOURS: u64 = 7 * 24;
 /// 每轮扫描查询上限（方案「每轮查询上限」；`CENTER_P2_ENABLE` 未开时只记 0 次）。
 pub const SCAN_MAX_QUERIES_PER_ROUND: u32 = voucher_api::wps_p2_web::SCAN_MAX_QUERIES_PER_ROUND;
 
@@ -173,6 +175,79 @@ pub async fn backup_loop(ctx: Arc<CoreContext>, tx: broadcast::Sender<ServerEven
     }
 }
 
+/// 主数据巡检结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MasterPatrolTick {
+    /// 没有重名项目
+    Clean,
+    /// 发现重名，已逐组写 logbook 并广播 `master_data:patrol`
+    Warned { groups: usize },
+    /// 巡检本身失败（例如数据库读失败）；只记日志，不阻塞调度器
+    Failed(String),
+}
+
+/// 执行一轮项目重名巡检。
+///
+/// 方案 §3.5：项目重名**不阻止创建**，由每周巡检报警；这里按名称分组，
+/// 每个重名组写一条 `logbook`（kind=`master_data`, level=`warn`），并通过
+/// 与备份失败相同的 SSE 广播通道发 `master_data:patrol`。
+pub fn master_patrol_tick(
+    ctx: &CoreContext,
+    tx: &broadcast::Sender<ServerEvent>,
+) -> MasterPatrolTick {
+    let duplicates = match master_data::duplicate_project_names(ctx) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = format!("主数据巡检失败：{e}");
+            log::warn!("{msg}");
+            record(ctx, "master_data", "error", &msg);
+            return MasterPatrolTick::Failed(msg);
+        }
+    };
+
+    if duplicates.is_empty() {
+        return MasterPatrolTick::Clean;
+    }
+
+    let mut payload = Vec::with_capacity(duplicates.len());
+    for (name, count) in &duplicates {
+        let msg = format!("项目重名：{name}（{count} 条同名项目；已允许创建，请人工核对）");
+        log::warn!("{msg}");
+        record(ctx, "master_data", "warn", &msg);
+        payload.push(json!({ "name": name, "count": count }));
+    }
+    events::publish(
+        tx,
+        "master_data:patrol",
+        json!({ "groups": payload, "count": duplicates.len() }),
+    );
+    MasterPatrolTick::Warned {
+        groups: duplicates.len(),
+    }
+}
+
+/// 每周一轮。第一轮在启动时立即跑（服务重启不会把巡检拖到下周）。
+pub async fn master_patrol_loop(ctx: Arc<CoreContext>, tx: broadcast::Sender<ServerEvent>) {
+    let mut ticker =
+        tokio::time::interval(Duration::from_secs(MASTER_PATROL_INTERVAL_HOURS * 3600));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let ctx2 = ctx.clone();
+        let tx2 = tx.clone();
+        match tokio::task::spawn_blocking(move || master_patrol_tick(&ctx2, &tx2)).await {
+            Ok(MasterPatrolTick::Clean) => log::info!("主数据巡检完成：无重名项目"),
+            Ok(MasterPatrolTick::Warned { groups }) => {
+                log::warn!("主数据巡检完成：{groups} 组项目重名，已写 logbook 并广播")
+            }
+            Ok(MasterPatrolTick::Failed(e)) => {
+                log::warn!("主数据巡检失败（下周继续）：{e}")
+            }
+            Err(e) => log::error!("主数据巡检任务异常退出（调度器继续）：{e}"),
+        }
+    }
+}
+
 /// 执行一轮 WPS 只读扫描。
 ///
 /// **P2Gate 未获 C4-1 书面确认前必须保持 Closed**：此函数在 Closed 时只写一行
@@ -270,6 +345,52 @@ mod tests {
         let dir = temp_dir(tag);
         let ctx = CoreContext::init(Some(dir.clone())).expect("init temp ctx");
         (dir, ctx)
+    }
+
+    #[test]
+    fn master_patrol_warns_duplicate_projects_and_broadcasts() {
+        let (dir, ctx) = temp_ctx("master-patrol");
+        let name = format!(
+            "重名项目-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        for _ in 0..2 {
+            voucher_api::dispatch(&ctx, "project_create", json!({ "name": name }))
+                .expect("create duplicate project");
+        }
+
+        let tx = events::new_channel();
+        let mut rx = tx.subscribe();
+        let tick = master_patrol_tick(&ctx, &tx);
+        assert!(
+            matches!(tick, MasterPatrolTick::Warned { groups } if groups >= 1),
+            "应发现重名：{tick:?}"
+        );
+
+        let rows = voucher_core::services::logbook::tail(&ctx.paths, 20).expect("logbook");
+        assert!(
+            rows.iter().any(|r| r["kind"] == "master_data"
+                && r["level"] == "warn"
+                && r["message"].as_str().unwrap_or("").contains(&name)),
+            "logbook 必须有重名警告：{rows:?}"
+        );
+
+        let ev = rx.try_recv().expect("patrol event");
+        assert_eq!(ev.event, "master_data:patrol");
+        assert!(
+            ev.data["groups"]
+                .as_array()
+                .map(|groups| groups.iter().any(|g| g["name"] == name))
+                .unwrap_or(false),
+            "事件必须携带重名组：{}",
+            ev.data
+        );
+
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

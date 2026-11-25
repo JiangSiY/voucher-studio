@@ -22,9 +22,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 
-use crate::db::repos::{
-    attachment_repo, enhance_hit_repo, ocr_cache_repo, ocr_field_cache_repo, ocr_layout_repo,
-};
+use crate::db::repos::{attachment_repo, ocr_cache_repo, ocr_field_cache_repo, ocr_layout_repo};
 use crate::models::{Attachment, OcrLine, OcrStatus};
 use crate::utils::config::{
     AppConfig, OCR_ENGINE_CLOUD, OCR_PROVIDER_DEEPSEEK, SECRET_OCR_API_KEY,
@@ -90,20 +88,15 @@ fn run_attachment(ctx: &CoreContext, attachment_id: i64, force: bool) -> Result<
         return Err(CoreError::Invalid("OCR 未启用（设置 → OCR）".into()));
     }
 
-    // v0.6 C 步：优先用增强版（5 步算法后的彩色 JPEG）做 OCR；
-    // 增强版不存在（未增强 / 失败）时回退原图。
-    // v0.6.5 D-2：使用增强版时记一条 enhance_hits 命中（OCR 来源），给设置页命中率统计。
+    // 批二起增强链退役，但手工裁剪仍会写 enhanced_path（crop.rs）。
+    // 口径：优先用裁剪版做 OCR，裁剪版不存在时回退原图；
+    // enhance_hits 表保留为历史（只读），不再新增命中记录。
     let ocr_target = if let Some(ep) = &attachment.enhanced_path {
         let enhanced_abs = ctx.paths.attachment_abs_checked(ep)?;
         if enhanced_abs.exists() {
-            if let Err(e) = ctx.db.with_conn(|conn| {
-                enhance_hit_repo::record(conn, attachment.id, enhance_hit_repo::HitSource::Ocr)
-            }) {
-                log::warn!("记录 enhance_hits 失败（不影响 OCR）: {e}");
-            }
             enhanced_abs
         } else {
-            log::warn!("增强版文件缺失，回退原图: {}", enhanced_abs.display());
+            log::warn!("裁剪版文件缺失，回退原图: {}", enhanced_abs.display());
             abs.clone()
         }
     } else {

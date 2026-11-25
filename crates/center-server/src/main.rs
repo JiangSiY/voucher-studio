@@ -162,6 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
 
     tokio::spawn(jobs::backup_loop(state.ctx.clone(), events.clone()));
+    tokio::spawn(jobs::master_patrol_loop(state.ctx.clone(), events.clone()));
     tokio::spawn(jobs::scan_loop(
         state.ctx.clone(),
         voucher_core::services::wps_p2::P2Gate::Closed,

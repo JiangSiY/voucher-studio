@@ -532,6 +532,131 @@ mod tests {
     }
 
     #[test]
+    fn seven_kinds_produce_formula_names() {
+        use crate::services::doc_kind::DocKind;
+
+        let conn = mem();
+        let mut v = voucher(1);
+        v.amount_cents = Some(123_456);
+        let cases: Vec<(DocKind, BizFields, &str)> = vec![
+            (
+                DocKind::Receivable,
+                BizFields {
+                    doc_type: DOC_TYPE_RECEIVABLE.into(),
+                    category: "工程款".into(),
+                    project_name: "张帅-585kW".into(),
+                    source_doc_ref: "1".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-应收0001",
+            ),
+            (
+                DocKind::Payable,
+                BizFields {
+                    doc_type: DOC_TYPE_PAYABLE.into(),
+                    category: "施工外包".into(),
+                    project_name: "张帅-585kW".into(),
+                    source_doc_ref: "2".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-应付0002-张帅",
+            ),
+            (
+                DocKind::Utility,
+                BizFields {
+                    doc_type: DOC_TYPE_METER.into(),
+                    category: "电费".into(),
+                    meter_no: "表A-01".into(),
+                    meter_month: "2026-10".into(),
+                    ..Default::default()
+                },
+                "260716-表A-01-抄2610-1234.56",
+            ),
+            (
+                DocKind::Contract,
+                BizFields {
+                    doc_type: DOC_TYPE_CONTRACT.into(),
+                    category: "合同".into(),
+                    project_name: "张帅-585kW".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-H0001",
+            ),
+            (
+                DocKind::Invoice,
+                BizFields {
+                    doc_type: DOC_TYPE_INVOICE.into(),
+                    category: "发票".into(),
+                    flow_dir: "付".into(),
+                    invoice_no: "INV-999".into(),
+                    project_name: "张帅-585kW".into(),
+                    source_doc_ref: "7".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-应付0007-张帅",
+            ),
+            (
+                DocKind::Receipt,
+                BizFields {
+                    doc_type: DOC_TYPE_CASH_IN.into(),
+                    category: "收款".into(),
+                    flow_dir: "收".into(),
+                    project_name: "张帅-585kW".into(),
+                    source_doc_ref: "11".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-收0011",
+            ),
+            (
+                DocKind::Payment,
+                BizFields {
+                    doc_type: DOC_TYPE_CASH_OUT.into(),
+                    category: "付款".into(),
+                    flow_dir: "付".into(),
+                    project_name: "张帅-585kW".into(),
+                    source_doc_ref: "12".into(),
+                    ..Default::default()
+                },
+                "260716-张帅-付0012-张帅",
+            ),
+        ];
+        assert_eq!(cases.len(), DocKind::ALL.len(), "七类必须全覆盖");
+        for (kind, fields, expected) in cases {
+            assert!(
+                !kind.spec().naming.is_empty(),
+                "{} 缺命名模板",
+                kind.as_str()
+            );
+            assert_eq!(
+                archive_name_for_with_conn(&conn, &v, &fields).unwrap(),
+                expected,
+                "{} 的归档名不符合公式",
+                kind.as_str()
+            );
+        }
+        // 两条新口径：合同 H-1′、发票沿用 archive::doc 且发票号不进名。
+        assert_eq!(
+            DocKind::Contract.spec().naming,
+            "{yyMMdd}-{项目简称}-H{四位序号}"
+        );
+        assert!(DocKind::Invoice.spec().naming.contains("archive::doc"));
+        let invoice_name = archive_name_for_with_conn(
+            &conn,
+            &v,
+            &BizFields {
+                doc_type: DOC_TYPE_INVOICE.into(),
+                flow_dir: "付".into(),
+                invoice_no: "INV-999".into(),
+                project_name: "张帅-585kW".into(),
+                source_doc_ref: "7".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!invoice_name.contains("INV-999"));
+    }
+
+    #[test]
     fn master_data_references_are_required_when_filled() {
         let conn = mem();
         crate::db::repos::voucher_repo::insert(&conn, &NewVoucher::default()).unwrap();

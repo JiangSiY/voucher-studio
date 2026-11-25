@@ -65,8 +65,8 @@ fn usage() -> &'static str {
                 每条记录可选 required_refs（sheet_id + business_key）、required_ref_ids
                 （sheet_id + record_id）、target_voucher_id（整数或 null）
   库路径守卫     list-pending / import-ledger 只处理既有库：数据目录里没有
-                voucher.db 时直接 exit 1（不建目录、不建库、不迁移）；初始化请走桌面端
-                首次启动或 restore --target；import-ledger 的 JSON 带 database
+                voucher.db 时直接 exit 1（不建目录、不建库、不迁移）；初始化请用 restore --target <空目录>，
+                或先由 center-server 首次启动建库；import-ledger 的 JSON 带 database
   --data-dir     指定数据目录（默认 ~/Library/Application Support/VoucherStudio）
 "
 }
@@ -107,7 +107,7 @@ fn existing_db_path(
         return Err(fail(
             1,
             format!(
-                "{command}：{what}：{} 不存在；如确需初始化请先运行既有初始化路径（桌面端首次启动，或 restore --target <空目录>）",
+                "{command}：{what}：{} 不存在；如确需初始化请用 restore --target <空目录>，或先由 center-server 首次启动建库",
                 db.display()
             ),
         ));

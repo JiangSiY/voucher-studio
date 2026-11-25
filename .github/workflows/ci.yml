@@ -104,17 +104,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # opencv-rust 0.100 通过 pkg-config 探测系统 OpenCV 4.x（批二删增强时一并去掉）；
-      # clang/libclang 供 bindgen 生成绑定；libssl-dev 供 reqwest 默认 TLS；
-      # fonts-noto-cjk 供 PDF 导出测试的中文字体需求。
+      # libssl-dev 供 reqwest 默认 TLS；fonts-noto-cjk 供 PDF 导出测试的中文字体需求。
       # 纯 Web 后不再有 Tauri 壳，因此不再安装 webkit2gtk/appindicator/librsvg/libxdo。
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libopencv-dev \
-            clang \
-            libclang-dev \
             libssl-dev \
             pkg-config \
             fonts-noto-cjk \
@@ -137,7 +132,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # 服务端是唯一发布形态，release 构建必须能过（含 OpenCV 链接）
+      # 服务端是唯一发布形态，release 构建必须能过
       - name: Build center-server (release)
         run: cargo build --release -p center-server --locked
 

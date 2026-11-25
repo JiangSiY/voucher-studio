@@ -19,7 +19,6 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 export PATH="${HOME}/.cargo/bin:${PATH}"
-export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-${HOME}/.local/opencv-4.10/lib/pkgconfig}"
 
 REPO_SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
 

@@ -301,18 +301,16 @@ fi
 # ---------- 9. 平台与打包抽查 ----------
 section "9. 纯 Web 发版链"
 if [ -f scripts/release.sh ]; then
-  grep -q 'center-server' scripts/release.sh && ok "release.sh 构建 center-server" || fail "release.sh 未构建 center-server"
-  grep -q 'sha256sums.txt' scripts/release.sh && ok "release.sh 产出 sha256sums.txt" || fail "release.sh 缺 sha256sums.txt"
+  grep -q 'cargo build --release -p center-server' scripts/release.sh \
+    && ok "release.sh 构建 center-server" \
+    || fail "release.sh 未构建 center-server"
+  grep -q 'sha256sums.txt' scripts/release.sh \
+    && ok "release.sh 产出 sha256sums.txt" \
+    || fail "release.sh 缺 sha256sums.txt"
 else
   fail "scripts/release.sh 不存在"
 fi
 [ -f package-macos.sh ] && fail "package-macos.sh 应随桌面链退役" || ok "package-macos.sh 已删除"
-if command -v pkg-config >/dev/null 2>&1; then
-  v=$(PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-${HOME}/.local/opencv-4.10/lib/pkgconfig}" pkg-config --modversion opencv4 2>/dev/null || echo "")
-  [ "${v}" = "4.10.0" ] && ok "OpenCV = 4.10.0" || warn "OpenCV 版本为 '${v}'（应为 4.10.0）"
-else
-  warn "未找到 pkg-config（跳过 OpenCV 版本抽查）"
-fi
 
 # ---------- 汇总 ----------
 printf '\n=== 汇总 ===\n  FAIL %s ｜ WARN %s\n' "${FAILS}" "${WARNS}"

@@ -98,7 +98,8 @@ fn import_ledger_refuses_a_missing_db_and_creates_nothing() {
         stderr(&out)
     );
     assert!(
-        stderr(&out).contains("既有初始化路径"),
+        stderr(&out).contains("restore --target")
+            && stderr(&out).contains("center-server 首次启动"),
         "stderr：{}",
         stderr(&out)
     );

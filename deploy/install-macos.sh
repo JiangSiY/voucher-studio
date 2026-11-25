@@ -36,7 +36,6 @@ if [[ "${1:-}" == "--uninstall" ]]; then uninstall; exit 0; fi
 if [[ "${1:-}" != "--no-build" ]]; then
   say "构建 release 二进制（首次约 3–6 分钟）"
   . "$HOME/.cargo/env"
-  export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$HOME/.local/opencv-4.10/lib/pkgconfig}"
   # 本机沙箱无法解包新依赖：仓库内 .cargo-home 是绕行法（见 docs/开发方案.md §5.7.2）
   if [[ -d "$REPO/.cargo-home" ]]; then
     ( cd "$REPO" && CARGO_HOME="$REPO/.cargo-home" cargo build --release -p center-server )
