@@ -63,6 +63,10 @@ pub struct VoucherQuery {
     /// 「一张图片就是一张凭证」是主线，但说明条目 / 备忘 / 分割单本来没有图片；
     /// 该维度既能找出"忘了补图"的，也是说明条目的自然视图。
     pub no_image: bool,
+    /// 批三补口：只筛**至少有一个附件**的凭证（不筛 mime，与 `thumbs` 的旧口径一致）。
+    /// 与 `no_image` 互为反面；两者同时为 true 时 SQL 会同时命中 EXISTS 与 NOT EXISTS，
+    /// 结果为空集（调用方语义矛盾，不额外报错，记此注释即可）。
+    pub has_attachment: bool,
     /// v0.27：台账入账标记（`ledger_booked_at` 非空）。
     pub booked: Option<bool>,
     /// v0.27：导入批次筛选。
@@ -879,6 +883,11 @@ fn build_filter_where(q: &VoucherQuery) -> Result<(String, Vec<String>)> {
     if q.no_image {
         where_clauses.push(
             "NOT EXISTS (SELECT 1 FROM attachments a WHERE a.voucher_id = vouchers.id)".to_string(),
+        );
+    }
+    if q.has_attachment {
+        where_clauses.push(
+            "EXISTS (SELECT 1 FROM attachments a WHERE a.voucher_id = vouchers.id)".to_string(),
         );
     }
 
