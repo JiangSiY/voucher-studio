@@ -7,6 +7,7 @@
 > 现行方案：`docs/开发方案-Web版.md`（[链接](docs/开发方案-Web版.md)）——**v8，2026-11-25 闭合核验-7 收口**（文件名已去版本号，版本记在该文件头部）；本文保留为演进记录，正文不再更新。
 > **附加说明（本文件）**：2026-11-24：项目转向纯 Web 方案，见 `docs/开发方案-Web版.md`；下述桌面版状态为历史记录
 > **注记日期**：2026-11-25（按 `docs/开发方案-Web版.md` 附录 A 执行归档）。
+> **命令已过时**：下文出现的 `npm run tauri dev` / `npm run tauri build` / `bash package-macos.sh` / `src-tauri/` 均随桌面壳于 2026-11-25 批一退役而删除；**现行命令以 `AGENTS.md`「关键命令」为准**（`npm run dev` + `cargo run -p center-server` + `bash deploy/install-macos.sh`），下文数字亦为当时快照。
 
 > **2026-11-24 干跑补两道门 + CLI 库路径守卫 + restore 覆盖守卫（Mock，零真实写入）**：`w2-create-dry-run` 输入增 `required_refs`/`required_ref_ids`/`target_voucher_id`，输出每条带 `gate`（`reference`/`target_voucher`），判定仍全部由核心 preflight 给出（未加错误码、未复制规则）。CLI 新增 `existing_db_path()`（`crates/voucher-cli/src/main.rs:89`），排在 `CoreContext::init` 之前，`list-pending`/`c5-fingerprint`/`import-ledger` 缺库即 exit 1 且**不建目录不建库**（后两者输出带 `database` 路径）。`restore --target` 指向已有数据（`voucher.db` 非 0 字节或 `-wal`/`-shm` 存在）时必须显式 `--allow-overwrite`，放行时先把 `voucher.db`+`-wal`+`-shm` 移入 `backups/pre-restore-<UTC>` 再落位——**避免旧 WAL 回放到新库**。全量实跑 **620 passed / 0 failed / 0 ignored**（34 个 test 二进制）；`voucher-cli` **50**（4+5+21+2+6+12）；`voucher-core` 静态 **551**（376 单元 + 175 集成），加壳 3 共 **554**；`services::wps` **177**；前端 **47 文件 247 用例**。边界：仍 `transport=mock`、零真实 WPS 请求、未写生产库、C5 写入阻断维持、G1 未放行；另 S0-02/S0-04 两条证据按事实更正（见开发日志第一百四十六笔）。
 
@@ -139,7 +140,7 @@ npm run typecheck          # 前端类型检查
 npm run format             # 全量排版（Prettier；提交前跑一次）
 npm run format:check       # 只检查排版是否合规（门禁用，CI 同款）
 npm run test               # 前端单元测试（Vitest）
-cargo test --workspace     # 后端测试（voucher-core：383 单元 + 175 集成，共 558 用例；加 src-tauri 3 用例共 561；另含 CLI/API 测试）
+cargo test --workspace     # 后端测试（voucher-core：388 单元 + 175 集成，共 563 用例；另含 CLI/API/center-server 测试；桌面壳已于 2026-11-25 退役，不再有「加壳 3 例」）
 cargo test --workspace --no-fail-fast -- --include-ignored  # 与 CI 同口径（含 #[ignore] 真跑；单目标失败不中止其余）
 cargo clippy --workspace --all-targets  # Lint
 cargo fmt --all            # 格式化

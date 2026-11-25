@@ -5,6 +5,8 @@
 > migration 类测试（test_migration / test_migrate_ledger）随旧数据路径退役，不迁移。
 > 基线（**G1 固化时点**，2026-08-20）：**45 个测试全绿**（lib 18 + core_flow 23 + spike_a_print 4）。**截至 v0.14.0（2026-09-17）实为 212 个**（121 单元 + 91 集成）——见下方修订注记。
 
+> **2026-11-25 批一·删壳（桌面壳退役）**：`src-tauri/` 整目录删除（16 个 `.rs` / 2645 行 + 3 例），`Cargo.toml` members 5 → 4，九条桌面专属命令与 `capabilities` 分发一并移除。用例口径随之改：**Rust 工作区 33 组、`653 passed / 0 failed / 5 ignored`**（`--include-ignored` 为 **658 passed / 0 failed / 0 ignored**）；`voucher-core` 测试 **563 个**（388 单元 + 175 集成），**不再有「加壳 3 共 N」句式**（壳已不存在）；`center-server` 从 **0 → 21 例**（批一新增备份调度/恢复落位/扫描调度/SSE/登录限速用例）；前端 **47 文件 252 用例**（实测，删 `updaterContract` 5 例、增 `safeListen` 8 例、`ocrEngineContract` +1）。账目自洽：632 − 3 + 29 = 658。
+
 > **2026-11-24 P2 状态库与 W2 干跑保护**。`voucher-core` 测试 **558 个**（383 单元 + 175 集成），含壳 561，Rust 工作区 632 通过。前端 **47 文件 247 用例**。
 
 > **2026-11-24 干跑两道门 + CLI 库路径守卫 + restore 覆盖守卫**：`w2-create-dry-run` 增 `required_refs`/`required_ref_ids`/`target_voucher_id` 与 `outcomes[].gate`（新增 4 例，共 12）；CLI `existing_db_path()` 前置守卫（新增 `db_path_guard.rs` 5 例）；`restore --target` 覆盖守卫含 WAL 一并落备份（新增 `restore_guard.rs` 6 例）。`voucher-core` 测试 **551 个**（376 单元 + 175 集成）、加壳 3 共 **554**、`services::wps` 过滤口径实测 **177**；`voucher-cli` **50 例**；全量 **620 passed / 0 failed / 0 ignored**；前端未改，沿用 **47 文件 247 用例**。边界：`transport=mock`、零真实请求、未写生产库。
