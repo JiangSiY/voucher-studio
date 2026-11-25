@@ -135,6 +135,13 @@
 | 118 | **批一实测纠正（2026-11-25）** | §8.1 表 `spikes/` 行、§8.8 第 5 项 | 两处「`spikes/` 可删」改判 **不可删**：`crates/voucher-core/tests/spike_a_print.rs:155` 每次跑测试都重写 `spikes/print-poc/report.json`，删目录只会在工作区留下 `?? spikes/`（批一提交 `0bf77d4` 时现场出现过）；真正可删的只有 `spikes/macos-window`、`spikes/ocr-poc` | closed（批一已执行） |
 | 119 | **批一执行结果注记（2026-11-25）** | §8.1/§8.4/§8.9/§9 批一 | 批一已按本节落地：`src-tauri` 整目录与 `package-macos.sh` 删除、`Cargo.toml:4` members 5→4、9 条桌面 dispatch 删除、`isTauri` 33 处清零、门禁作用域改 `crates/center-server/src`（`--selftest` 增加作用域存在性断言，修真空通过）、备份调度/恢复落位/扫描调度/SSE/登录限速进 `center-server`、`deploy/` 两变量齐。**未落地**（留给批二）：`spikes/print-poc` 保留、OpenCV 与 `enhance*` 链保留（C1-6 属批二）、`wps_credentials.rs` 未删。提交：`201b3fb`（基线）、`6d076ca`（前端）、`0bf77d4`（删壳）；收口实测 33 组 653/0/5（`--include-ignored` 658/0/0）、前端 47/252，见 `docs/开发日志.md` 第一百四十九笔 | closed（批一已执行） |
 | 117 | **B-1（nit，t18）** | 附录 B「已拍板的事」行 | 「发票号不进文件名」原在「2026-11-25 三件」与「v7 又追加三件」两层各记一次 → 合并为一条时间线（2026-11-24 定「票据类型＋后四位」→ **2026-11-25 同日推翻**、沿用 `archive::doc`），并把「凭证直写 `8 凭证分录`」单列标**待评估** | closed（待 captain 复核） |
+| 120 | **WPS 用例数实测（2026-11-25 批二）** | §7.6、§8.2（总盘子 + 定稿表第 4 行）、§9 批二验收⑥ | 三处「184 → **178**」全部改为「**186 → 131（实测）**」，并写明 178 失效原因（其前提是「保留写链、只删 C5」，批二删的是整个写面；−55 ＝ 写链测试 49 + `wps_c5.rs` 6） | closed（待核） |
+| 121 | **§8.7 第 11 项执行结果（2026-11-25）** | §8.7 部署与 CI 环境段 | 补「执行结果（已落地）」：`install-macos.sh`/`release.sh` 的 `PKG_CONFIG_PATH`/OpenCV 段已删、`audit.sh` 第 9 节改纯 Web 发版链、`ci.yml` 去 `libopencv-dev`/`clang`/`libclang-dev`（`0e6ef72`），`grep -rn opencv deploy/ scripts/ .github/` + `grep -rn libclang deploy/ scripts/ .github/` 均 0 命中 | closed（待核） |
+| 122 | **R2-04（medium，t35/t38）** | §8.7 第 3 项、执行顺序第 ③ 步 | 「一律取原图」→「**裁剪版优先（`crop.rs` 产物）**」两处，并注明增强链已删、不存在「增强图」，v8 的「恒原图」与批二实现不符、以本句为准 | closed（待核） |
+| 123 | **§9 批二执行结果（2026-11-25）** | §9 批二「风险」行之后 | 新增 blockquote：口径「**代码面已收口（复核 pass）**」且不写「全部通过」、8 笔提交链（`da47588`…`ae35a00`）、复核报告 `d6caacb`（328 行）、churn（删除提交 57 文件 +130/−10422；整体 74 文件 +1975/−11518、删 20 文件）、**红线措辞**（不改 `schema.rs`，`SCHEMA_VERSION=4`、`wps_links`、`wps_write_intents` 均在）、实测用例数（32 组 567/0/2；474 ＝ 327+147；CLI 54、api 19、center-server 22、前端 49/256、WPS 131）、未验证四条 | closed（待核） |
+| 124 | **R2-05（medium，t35/t38）** | `README.md`（`:143` 用例行 + `## 构建`/安装/发版三段）、`AGENTS.md` 环境段、`docs/验收基线/清单1-非GUI测试映射.md` 顶部、`docs/开发日志.md` 第一百五十笔 | 三处用例口径统一为 **567 passed / 2 ignored、`voucher-core` 474、前端 49/256、WPS 131**；README 的 `tauri build`/`package-macos.sh`/OpenCV 动态库/dmg/签名与公证/otool 整段改写为纯 Web 命令；AGENTS「必备环境」段改为「已不需要 OpenCV/libclang」；开发日志补第一百五十笔 | closed（待核） |
+| 125 | **R2-10（low，t38）+ 批二遗留** | §9 批三「范围」 | 补两条：`scripts/visual/fixtures.mjs:926` 仍 mock 已删除的 `local_ocr_status`（随批三前端清理修）；`biz_fields_batch` 落地后删 `DataPage.ensureBizRows` 与按页 `get_biz_fields` 预取 | closed（待核） |
+| 126 | **防误读（2026-11-25）** | §9 批四「范围」 | 新增 ⑨「批二未随收口的三个文档面」：(a) 裁剪版优先 (b) README/AGENTS 旧命令段（做完验收④才字面成立）(c) 178 → 131；注明本轮已做完、批四只需加 grep 断言防回潮 | closed（待核） |
 
 ## 0. 一页结论
 
@@ -711,7 +718,7 @@
 - **2026-11-25 本机复跑（`docs/验收基线/证据/2026-11-25-Web实施取证/本机实测记录.md`，口径与 CI 同）**：`cargo test --workspace --no-fail-fast -- --include-ignored` = **632 passed / 0 failed / 0 ignored**（34 个测试组，2m17s，exit 0；三个 `#[ignore]` 的 `ocr_flow` 用例 `crates/voucher-core/tests/ocr_flow.rs:69/116/439` 真跑过）；`npm run test` = **47 files / 247 tests passed**（4.30s）。本稿此后引用一律标「**2026-11-25 实测**」。
 - **已知不一致**：`README.md:5` 仍写 551/554/620、`docs/验收基线/清单1-非GUI测试映射.md:10` 同样写 620/551/554（滞后 12），而 `清单1:8` 与 `docs/开发日志.md:4474` 已是 558/561/632 —— **同一文档内 `:8` 与 `:10` 自相矛盾**。改法与 §7.5 的「同改清单」保持一致：`README.md:5`、`清单1:8`/`:10`、`开发日志.md` 即时条目、`audit.sh:118-120` 正则**四处同批改**（v3 两处「三处」成员不同，t11 F-09 已统一）。本方案**引用一律用 383/175/558/561/632/55 + 47/247**。**待同步项（本任务不改 README）**：2026-11-25 实测已到 632/558/561，而 `README.md:5` 仍是 620/551/554，落后 **12** 例，构成为 **+7** `voucher-core` 单元 + **+5** CLI 集成（`crates/voucher-cli/tests`）；该项与「四处同批改」一起在批四收口。
 - 用例数 12 例增量的来源（t1 分解，便于核对）：core 单元 376→383（+7）、`p2_read_cli` 21→22（+1）、`w2_create_dry_run` 12→16（+4）。
-- **删减后不得预填新数字**：删 `src-tauri` 与 WPS 写入面会显著减少用例数（具体减少量**须实测**）。唯一可预知的是 WPS 12 文件的基线：删前 **184 例**（逐文件 34/42/21/13/15/15/8/4/11/7/8/6，t1 逐文件复算为真），其中 **6 例在 `wps_c5.rs`**；**C1-2 已拍板方案 B**（`wps_c5.rs` 与 CLI `c5-fingerprint` 一起退役），故 **批二之后 WPS 侧的基线是 178，不再写 184**（三处必须同改：本节、§8.2、§9 批二验收⑥）。壳侧仅 3 例（`platform/mod.rs:267` 起）。
+- **WPS 侧用例数：按批二实测改写（v8 的「178」已失效）**。v8 的推理是「删前 184、其中 6 例在 `wps_c5.rs`，删 C5 后 ＝ 178」——它成立的前提是**「保留写链、只删 C5」**。批二实际删的是**整个 WPS 写入面**（§8.2 三段式 + dev W2 整链），写链测试随代码一起消失，前提不成立。**实测（2026-11-25，批二收口）**：WPS **12 文件 186 例**（＝ t1 的 184 + 批二前半区模型侧 +2；逐文件基线 34/42/21/13/15/15/8/4/11/7/8/6）→ **删除后 WPS 9 文件 131 例**，**−55 ＝ 写链测试随代码删 49 + `wps_c5.rs` 6**。**今后一律写「WPS 侧 9 文件 131 例（实测）」，不再写 184 或 178**（三处同改：本节、§8.2、§9 批二验收⑥）。壳侧那 3 例随 `src-tauri` 已于批一消失。
 
 ---
 
@@ -746,7 +753,7 @@
 
 ### 8.2 WPS 写入「三段式」（含两条并行回填路径）
 
-总盘子：12 个文件 **12950 行**（生产 7136 + 测试 5814），删前 **184 例**（逐文件 34/42/21/13/15/15/8/4/11/7/8/6，t1 复算为真）。**C1-2 已拍板方案 B**（`wps_c5.rs` 与 CLI `c5-fingerprint` 一起退役），其中 6 例在 `wps_c5.rs` → **批二之后 WPS 侧基线 178**（三处必须同改：§7.6、本节、§9 批二验收⑥）。
+总盘子：12 个文件 **12950 行**（生产 7136 + 测试 5814）。**用例数已按批二实测改写**：删前 **186 例**（t1 原始 184 + 批二前半区模型侧 +2；逐文件 34/42/21/13/15/15/8/4/11/7/8/6 为 t1 口径），**删除后 WPS 只剩 9 个文件 131 例** ＝ **−55**（写链测试随代码删 **49** + `wps_c5.rs` **6**）。**v8 写的「178」已失效**：它只成立于「保留写链、只删 C5」的前提，与本节的「删整个写面」互斥（t34 在现场提出该冲突，批二实测把它判死）；三处同改：§7.6、本节、§9 批二验收⑥。
 
 | 删除对象 | 位置 | 体量 | 实测判定 | 删除后会坏什么 / 前置动作 |
 | --- | --- | --- | --- | --- |
@@ -770,7 +777,7 @@
 | 1 | 删 `wps_c5.rs` 整文件 | 336 行 |
 | 2 | 退役 CLI 子命令：usage 去掉该项、帮助文字删一行、分派分支删掉、`c5_fingerprint` 函数删 | `voucher-cli/src/main.rs:37-71`（usage）、`:41`（帮助）、`:1116-1127`（函数与调用）、`:1568`（分派） |
 | 3 | 删两个 CLI 测试 | `voucher-cli/tests/db_path_guard.rs:69`、`:179` |
-| 4 | 用例基线三处同改 184 → **178** | §7.6、§8.2、§9 批二验收⑥ |
+| 4 | 用例数三处同改 **186 → 131（实测）**；178 已失效 | §7.6、§8.2、§9 批二验收⑥ |
 
 **代价（用户已知并接受）**：C5 的字段一致性取证能力消失——历史 S0/C5 的「扫描中字段是否被改」只能靠已归档的报告与人工比对（`wps_c5.rs` 删除后没有脚本判据）；§7.4 的 C5 行已同步改写为「人工判据」。
 
@@ -803,7 +810,7 @@
 
 | 删除对象 | 体量 | 实测判定 | 删除后会坏什么 |
 | --- | --- | --- | --- |
-| `package-macos.sh` | **159 行** | **可删**（整删） | **与「编不编得过」无关**（X-05 纠错）：该脚本只处理**已产出的 `.app`**——收 `libopencv_*.dylib`（`:23`/`:64-73`）、改 `@rpath`/`id`（`:103-116`）、`vtool` 查 minos（`:75-101`）、重签（`:114-119`）、自包含校验（`:121-124`）、`hdiutil` 出 dmg。三脚本（`package-macos.sh`/`release.sh`/`audit.sh`）**都不参与编译**。删后需同批清理引用：`release.sh:126-130`、`audit.sh:300-304`、`updaterContract.test.ts:57-61`、`ci.yml:258-260`、`README:172/175/207` |
+| `package-macos.sh` | **159 行** | **可删**（整删） | **与「编不编得过」无关**（X-05 纠错）：该脚本只处理**已产出的 `.app`**——收 OpenCV 动态库（`:23`/`:64-73`）、改 `@rpath`/`id`（`:103-116`）、查最低系统版本（`:75-101`）、重签（`:114-119`）、自包含校验（`:121-124`）、`hdiutil` 出 dmg。三脚本（`package-macos.sh`/`release.sh`/`audit.sh`）**都不参与编译**。删后需同批清理引用：`release.sh:126-130`、`audit.sh:300-304`、`updaterContract.test.ts:57-61`、`ci.yml:258-260`、`README:172/175/207` |
 | `scripts/release.sh` 的**桌面段** | 279 行里**约 120 行删、60 行改** | **需先改（不是整删）** | v1 列的 `:31`/`:75`/`:104`/`:111-117`/`:122`/`:126-130`/`:134-168` 全真，但**漏了** `:29`/`:174`/`:183-192`/`:202-237`/`:250`/`:260-262`；整个删掉会连版本号 bump、`cargo metadata --locked`（`:78`）、commit、tag、`gh release` 一起丢——这些纯 Web 仍要用 |
 | `scripts/audit.sh:298-310` | 约 13 行 | **可删（C1-6 已拍板）** | 整段删：`:300-304`（打包脚本抽查）随桌面链路删；`:305-309`（OpenCV 4.10 抽查）随 opencv 依赖删——**不再有「取决于 Q-4」的分支** |
 | `ci.yml:152-260`（macOS job） | **109 行**，**单 job、无 matrix**（`macos:` 起 `:152`；`:141-151` 属 `rust(ubuntu)` job） | **需先改** | 整体替换为「`cargo build -p center-server` + 前端五门 + 部署冒烟」；`ci.yml:258-260` 调 `package-macos.sh` 的行同时删。v1 写 `:141-260` 且称「矩阵」，两处都错（t3 C-05） |
@@ -869,7 +876,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | 增强流水线三文件 | `services/enhance.rs` **495** + `enhance_geom.rs` **411** + `enhance_pixel.rs` **152** = **1058 行**（生产 + 内联测试） | **需先改**（先断调用链再删文件） | 直接删 → `ingestion.rs`、`ocr.rs`、`export.rs` 三处先编译失败。必须先做第 2、3 项 |
 | 2 | `ingestion.rs` 的增强生成块 | `:271-291`（`:276` `enhance_cfg`、`:279-286` `enhanced_rel = if enhance_cfg.enabled …`、`:283` `enhance::write_enhanced`、`:287-290` `db_source = match source`） | **需先改** | 改为「**不增强、直接入库**」：`enhanced_rel` 恒 `None`，`db_source` 写 `EnhanceSource::Unknown`（或不再写该列）；`:271-274` 的 PDF 分支不动 |
-| 3 | 增强图优先的取图逻辑 | `ocr.rs:98-108`（`ocr_target` 优先 `attachment.enhanced_path`，缺失回退原图并 `log::warn!`）、`export.rs:24-46`（`enhanced_image_of` / `uses_enhanced_in_pdf` 在 `:41-46`）、`export.rs:377`/`:418-424`（PDF 优先增强版） | **需先改** | 一律取原图；配置项 `print.prefer_enhanced_images`（`export.rs:24-26` 注释）随之失效 → 同批删字段或标 deprecated 并在设置页去掉开关 |
+| 3 | 增强图优先的取图逻辑 | `ocr.rs:98-108`（`ocr_target` 优先 `attachment.enhanced_path`，缺失回退原图并 `log::warn!`）、`export.rs:24-46`（`enhanced_image_of` / `uses_enhanced_in_pdf` 在 `:41-46`）、`export.rs:377`/`:418-424`（PDF 优先增强版） | **需先改** | **裁剪版优先（`crop.rs` 产物，纯 Rust 手动裁图）——增强链已删除，不存在「增强图」，也不再有「原图 vs 增强图」的二选一**。⚠ v8 曾写「一律取原图」，与批二实现不符（t35 R2-04），**以本句为准**；配置项 `print.prefer_enhanced_images`（`export.rs:24-26` 注释）随之失效 → 同批删字段或标 deprecated 并在设置页去掉开关 |
 | 4 | `services/enhance_cache.rs` | **540 行**（`status_v2 :114`、`status_v1 :171`、`clear_v1 :200`、`hit_trend :244`、`record_hit :297`、`delete_one :313`、`clear_v2 :346`、`recent_enhanced :428`；结构 `EnhanceStatusV2 :23`、`ClearStrategy :59`、`ClearSummary :90`、`RecentEnhancedRow :101`） | **需先改**（先删命令与前端入口） | 它的全部用途是「增强缓存的状态/清理/命中统计」——增强取消后缓存恒空、命中恒 0，界面全是 0，留着只是噪音 |
 | 5 | `db/repos/enhance_hit_repo.rs` + `enhance_hits` 表 | repo **168 行**（`count_total`/`count_since`/`count_grouped_by_attachment`/`record`，`HitSource::{Ocr,Export,Viewer}`）；表 `schema.rs:66-74`（`source` CHECK 三值 + `idx_enhance_hits_attachment`/`idx_enhance_hits_hit_at`） | **需先改**（随第 4 项一起） | 命中统计失去写入方。表可保留为空表（与 §8.2 两表同策略）或同批 drop——**二选一须在批二写明**，默认「表留、不再写入」 |
 | 6 | `attachments.enhanced_path` / `enhanced_source` 两列 | `schema.rs:57-59`（注释 `:11-12`） | **不可删（保留列）** | 历史行有值，删列要写迁移且不可逆；**保留列、代码不再写入**（恒 `NULL` / `'unknown'`）最省事。若坚持删列，须单独一次迁移 + 备份 + 回滚预案 |
@@ -877,10 +884,10 @@
 | 8 | 前端增强入口 | 设置页 `EnhanceTab.vue` **927 行**（`:71` `enhanceStatusV2`、`:72` `recentEnhanced`、`:73`/`:84` `enhanceHitTrend`、`:118` `clearEnhanceCacheV2`、`:133` `deleteEnhancedOne`、`:172-192` `reEnhanceAll`、按钮 `:323`、表格 `:504-516`）+ `SettingsPage.vue` 对它的引用 + `ImageViewerDialog.vue:53`（`recordViewerHit`）+ `client.ts:1510-1538` 九个包装与对应类型 | **需先改** | 整页删除、设置页去掉入口；`ImageViewerDialog` 的「命中上报」一并删。**另有 7 个文件不是整删而是逐处改**：`config-defaults.ts`（删 enhance 配置项）、`App.vue`/`stores/tasks.ts`/`TaskCenter.vue`（增强任务进度，随 `re_enhance_all` 删）、`AttachmentPanel.vue`/`useAttachmentFallback.ts`（回退逻辑改「恒原图」）、`PrintCenterPage.vue`（PDF 增强开关文案） |
 | 9 | 测试 | `crates/voucher-core/tests/enhance_e2e.rs` **1049 行**（含 `clear_enhance_cache_resets_db_and_removes_files` `:199`、`ocr_target_uses_enhanced_when_present` `:245`、`enhance_cache::clear_v2` 用例 `:451-484`）+ 三个源文件内联测试 + 前端 `attachmentFallback.test.ts`/`timerContract.test.ts`/`taskCenterContract.test.ts` 的相关断言 | **需先改** | `enhance_e2e.rs` **整文件删**（它通篇验增强）；前端三个契约测试**去掉 enhance 断言，不整删** |
 | 10 | 依赖与错误变体 | `crates/voucher-core/Cargo.toml:32-35` 的 `opencv = { version = "0.100", … }`（注释 `:32-34` 说明 default features 必需）；`CoreError::Cv`（`lib.rs:48-49`） | **需先改（最后删）** | 必须先把所有 `opencv::` 引用与 `Cv` 的产生点清完，再删依赖与变体 → 否则 clippy/编译红；之后重生成 `Cargo.lock` |
-| 11 | 部署与 CI 环境段 | `deploy/install-macos.sh:39`（`PKG_CONFIG_PATH=~/local/opencv-4.10/lib/pkgconfig`）、`ci.yml:94`（`libopencv-dev`）与 `:96-97`（`clang`/`libclang-dev`）、`ci.yml:156-221`（源码编 OpenCV 4.10，注释称首次约 **20 分钟**）、`scripts/audit.sh:305-309`（opencv 4.10.0 抽查）、`README.md` 与 `AGENTS.md` 的「本机跑 cargo 必备环境」段 | **需先改** | 不改则全新机器/CI 仍按「需要 OpenCV 4.10 + libclang」准备，白等 20 分钟且可能直接编不过；这两段同时是 §8.4 部署前提 2 |
+| 11 | 部署与 CI 环境段 | `deploy/install-macos.sh:39`（`PKG_CONFIG_PATH=~/local/opencv-4.10/lib/pkgconfig`）、`ci.yml:94`（`libopencv-dev`）与 `:96-97`（`clang`/`libclang-dev`）、`ci.yml:156-221`（源码编 OpenCV 4.10，注释称首次约 **20 分钟**）、`scripts/audit.sh:305-309`（opencv 4.10.0 抽查）、`README.md` 与 `AGENTS.md` 的「本机跑 cargo 必备环境」段 | **需先改** | 不改则全新机器/CI 仍按「需要 OpenCV 4.10 + libclang」准备，白等 20 分钟且可能直接编不过；这两段同时是 §8.4 部署前提 2。**执行结果（2026-11-25，已落地）**：`deploy/install-macos.sh` 与 `scripts/release.sh` 的 `PKG_CONFIG_PATH`/OpenCV 段已删、`scripts/audit.sh` 第 9 节改为「纯 Web 发版链」检查、`.github/workflows/ci.yml` 去掉 `libopencv-dev`/`clang`/`libclang-dev` 与相关注释（提交 `0e6ef72`）；`grep -rn 'opencv\|libclang' deploy/ scripts/ .github/` = **0 命中**，`cargo build --release -p center-server --locked` 独立复跑 EXIT=0 |
 | 12 | 与 Apple Vision 的关系（澄清） | `ocr_vision.rs` 684 行是**另一条链**（本地 OCR 引擎），与本节无关（删它在 §8.3） | 事实澄清 | 两者都碰「图像」，但 Vision 是**识别引擎**、增强是**预处理**；删增强不影响 §8.3 的判定，反之亦然 |
 
-**执行顺序（不能反，6 步）**：①删前端入口（`EnhanceTab.vue` 整页 + 7 个文件的逐处改）→ ②删 9 条命令与 `client.ts` 九个包装（同批，跑 `command_coverage`）→ ③改 `ingestion.rs:271-291`、`ocr.rs:98-108`、`export.rs:24-46`/`:377-424` 为「不增强、恒原图」→ ④删 `enhance_cache.rs` + `enhance_hit_repo.rs`（表按第 5 项二选一处置）→ ⑤删三个增强源文件 + `enhance_e2e.rs` → ⑥删 `CoreError::Cv` + `opencv` 依赖 + 重生成 `Cargo.lock`，最后清部署/CI/README/AGENTS 环境段。
+**执行顺序（不能反，6 步）**：①删前端入口（`EnhanceTab.vue` 整页 + 7 个文件的逐处改）→ ②删 9 条命令与 `client.ts` 九个包装（同批，跑 `command_coverage`）→ ③改 `ingestion.rs:271-291`、`ocr.rs:98-108`、`export.rs:24-46`/`:377-424` 为「不增强、**取图走裁剪版优先**」→ ④删 `enhance_cache.rs` + `enhance_hit_repo.rs`（表按第 5 项二选一处置）→ ⑤删三个增强源文件 + `enhance_e2e.rs` → ⑥删 `CoreError::Cv` + `opencv` 依赖 + 重生成 `Cargo.lock`，最后清部署/CI/README/AGENTS 环境段。
 
 **明确保留（不动）**：`crop.rs`（纯 Rust 手动裁图，**0 处 opencv**，与自动增强无关）、`imaging.rs`（**0 处 opencv**，仅 `:2` 注释过时需改）、`export.rs`/`pdf.rs` 的其余部分（PDF 排版与「不增强」无关）。
 
@@ -922,14 +929,24 @@
 | 项 | 内容 |
 | --- | --- |
 | 范围 | ①`doc_kind` 七类落地（§3.2）②**合同名实现**（**2026-11-25 拍板 H-1′**：`{yyMMdd}-{项目简称}-H{四位序号}`；`naming::archive::contract`，台账 `2 项目.合同名称` 公式须同步改、见 C4-5）；**发票不新增命名函数**（同日拍板：**发票号与票据类型都不进文件名**，沿用 `archive::doc`；§3.2 / §3.4 / 本节 / C1-3 / C1-5 **必须逐字一致**）③`doc_type` → `doc_kind` 值映射与历史回填 ④必填与显示列按类型写死 ⑤WPS 写入三段式删除（§8.2，此时已无调用方）+ dev W2 整链（§8.8 第 1 项）⑥Apple Vision 下线（§8.3，此时 `localOcr` 已无意义）⑦`wps_credentials_status` 命令链退役（§8.8 第 2 项）⑧`wps_c5.rs` + CLI `c5-fingerprint` 退役（C1-2 方案 B，§8.2）⑨**扫描增强整链删除**（C1-6，§8.7 六步）⑩**主数据表与界面新建**（C1-7 的客户/项目/供应商，§3.5；**按 §3.5 规则 1–4 实现**：同名允许 + `remark` 必填区分说明、项目名天然唯一、停用只标记不物理删除）⑪**键字段兼容层重写**（2026-11-25 结构取证确认缺陷：`wps_index.rs:253-264` 按 v2 的 `应收单号`/`应付单号` 取键，而现网 `3 单据` 主字段是 AutoNumber 的 `单据号`、`4 资金流水` 是 `流水序号` → 必取空键；见 §3.6 与 C4-7，**修完才能开⑨的扫描**） |
-| 验收标准 | ①七类各构造一张真实样例（合成数据即可），第 ⑤ 步全部产出**非空、符合公式**的附件名；②未知 `doc_kind` 被白名单拒绝（沿用 `services/biz.rs:76-82` 语义）；③`grep -rn 'create_records\|update_records' crates/ --include=*.rs` 只剩只读解析处（`wps_p2.rs:269`、`wps_doc_guard.rs:352/357` 的字面量），无任何写入调用链；④`.dylib`/`codesign`/`vtool` 全库 0 命中；⑤**「`wps_c5.rs` 与 CLI `c5-fingerprint` 均已不存在、usage/帮助/分派已清理、`cargo check` 与 `cargo test` 通过」**（C1-2 方案 B 已拍板，不再写条件式）；另 `wps_http.rs` 文件不存在且 `cargo check` 通过；⑥**WPS 侧用例基线 178**（删前 184，其中 6 例在 `wps_c5.rs`；三处必须同改：§7.6 / §8.2 / 本节）；⑦增强整链删完后 `grep -rn 'opencv' crates/ --include=*.rs --include=*.toml` 0 命中，`cargo check` 通过，`enhance_e2e.rs` 不存在；⑧**主数据三小项**：①客户/供应商**同名时不报错**，同名记录的 `remark` 必填「区分说明」；②项目名重复**能进周巡检并被报警**（落 `logbook` + 同一通知通道），且**名称末尾不追加任何序号**；③停用项**不进「新建」下拉**，但历史单据**仍显示原名称**、引用不断。注：**主数据唯一性与失效规则属前置已定（C4-4 / §3.5 规则 1–4），表与界面开发仍按本条验收**——「没做」与「没按规则做」是两种不合格 |
+| 验收标准 | ①七类各构造一张真实样例（合成数据即可），第 ⑤ 步全部产出**非空、符合公式**的附件名；②未知 `doc_kind` 被白名单拒绝（沿用 `services/biz.rs:76-82` 语义）；③`grep -rn 'create_records\|update_records' crates/ --include=*.rs` 只剩只读解析处（`wps_p2.rs:269`、`wps_doc_guard.rs:352/357` 的字面量），无任何写入调用链；④`.dylib`/`codesign`/`vtool` 全库 0 命中；⑤**「`wps_c5.rs` 与 CLI `c5-fingerprint` 均已不存在、usage/帮助/分派已清理、`cargo check` 与 `cargo test` 通过」**（C1-2 方案 B 已拍板，不再写条件式）；另 `wps_http.rs` 文件不存在且 `cargo check` 通过；⑥**WPS 侧用例数实测 131**（9 个文件；删前 186 → **−55** ＝ 写链测试随代码删 49 + `wps_c5.rs` 6。v8 写的「178」以「保留写链、只删 C5」为前提，与本节「删整个写面」互斥，已被批二实测推翻；三处同改：§7.6 / §8.2 / 本节）；⑦增强整链删完后 `grep -rn 'opencv' crates/ --include=*.rs --include=*.toml` 0 命中，`cargo check` 通过，`enhance_e2e.rs` 不存在；⑧**主数据三小项**：①客户/供应商**同名时不报错**，同名记录的 `remark` 必填「区分说明」；②项目名重复**能进周巡检并被报警**（落 `logbook` + 同一通知通道），且**名称末尾不追加任何序号**；③停用项**不进「新建」下拉**，但历史单据**仍显示原名称**、引用不断。注：**主数据唯一性与失效规则属前置已定（C4-4 / §3.5 规则 1–4），表与界面开发仍按本条验收**——「没做」与「没按规则做」是两种不合格 |
 | 风险 | 批二同时动了「数据模型」和「删除大块代码」，若一起出问题难定位 → 内部再分两小步（先模型、后删除），每小步单独过门禁 |
+
+> **验收④口径（2026-11-25 captain 裁定）**：作用域＝代码、脚本、配置与现行文档正文（`crates/`、`scripts/`、`deploy/`、`.github/`、`README.md`、`AGENTS.md`、本方案正文）；`docs/验收基线/证据/**` 里的历史引述、以及本节判据原文自身**不计入**（否则「判据里写了 `.dylib` 就永远不达标」）。逐项核对命令：`git grep -nE '\.dylib|codesign|vtool' -- crates/ scripts/ deploy/ .github/ README.md AGENTS.md`，2026-11-25 实测 **0 命中**。
+
+> **批二执行结果（2026-11-25）** —— 口径：**代码面已收口（复核 pass）；文档面收口见本节数字与 §8.7 第 11 项的执行结果注记**。不写「批二全部通过」。
+>
+> - **提交链（8 笔）**：`da47588`（`doc_kind` 七类 + 主数据 + 列表侧 `doc_kinds` 服务端筛选）、`0477aa8`（前端列声明与类型化渲染）、`5b48063`（主数据周巡检前置）、`cde4149`、`29fff8a`、`fd9b6ec`（删除面三段收口）、`0e6ef72`（周巡检落地 + 清 OpenCV 前置 + OCR 侧停写 `enhance_hits`）、`ae35a00`（导出侧停写 `enhance_hits`，R2-03 两侧都断、N-1 闭合）；复核报告 `d6caacb docs: 批二复核报告（第一轮需小修、第二轮 pass）`（328 行，两轮结论都在里面）。
+> - **churn**：删除提交 **57 文件 +130 / −10422 行**；批二整体 **74 文件 +1975 / −11518 行**、**删除 20 个文件**。
+> - **红线（措辞固定）**：删除提交**不改 `schema.rs`**（`SCHEMA_VERSION=4`、`wps_links`、`wps_write_intents` 均在——按 C1-13「表留结构、只删写方」）；`wps_p2`/`wps_pull`/`wps_index`/`ledger_check` **未动**。
+> - **实测用例数**：Rust `cargo test --workspace` **32 组 / 567 passed / 0 failed / 2 ignored**（`voucher-core` **474** ＝ 327 单元 + 147 集成；另有 CLI 54、`voucher-api` 19、`center-server` 22 含 4 个 `#[tokio::test]`）；前端 **49 文件 256 例**；WPS **9 文件 131 例**。
+> - **未验证（不得当成已过）**：①真实 WPS 端点**零发网**（全程 `transport=mock`）；②真实台账迁移（V5 的 10 表 973 行未做一次真机导入）；③**冷装**前端的五门（本机跑通 ≠ 全新机器）；④`--include-ignored`（CI 口径）下那两个 `#[ignore]` 的 PDF 用例（`crates/voucher-core/tests/voucher_flow.rs:229`/`:1240`）未复跑——故文档里的「567 passed + 2 ignored」与 CI 的「569 passed」是同一批用例的两种口径。
 
 ### 批三（好用）：数据页六项能力
 
 | 项 | 内容 |
 | --- | --- |
-| 范围 | 按 §4.3 的批一~批五顺序：列类型 → 筛选增强 → 列显隐 → 排序扩展 → 单元格内编辑 → 分组 |
+| 范围 | 按 §4.3 的批一~批五顺序：列类型 → 筛选增强 → 列显隐 → 排序扩展 → 单元格内编辑 → 分组。另两条遗留：①`scripts/visual/fixtures.mjs:926` 仍 mock **已删除的** `local_ocr_status`，随本批前端清理一并修（t38 R2-10）；②`biz_fields_batch` 批量命令落地后，删 `DataPage.ensureBizRows` 与按页 `get_biz_fields` 预取（批二遗留，见 t30 报告 D 项） |
 | 验收标准 | ①六项能力逐项可用，且**三项明确不做**（视图保存/密度/列宽记忆）在代码里 0 命中；②单元格编辑：改「金额」为非法值必须回滚并提示，改「日期」触发必填闸门重算；③排序：`amount_asc` 时 NULL 仍排最后（回归 `voucher_repo.rs:81-82`）；④筛选：四类筛选（§5.1）组合后导出的集合与界面显示条数一致；⑤分组：分组折叠不影响导出集合，且**分组/排序在 SQL 侧完成**（`EXPLAIN QUERY PLAN` 不含全表临时表即算通过，C1-14）；⑥**无附件记录在导出中不被跳过**（§5.2 断言） |
 | 备注 | 批三几乎全是前端，后端只动排序白名单与**分组/排序下推**（C1-14 已定为 B 案：`voucher_repo.rs` 加 `GROUP BY`/`ORDER BY` 与分页参数，避免「本页内分组」错位） |
 
@@ -937,7 +954,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 范围 | ①导出前四类筛选接线（§5.1）②CSV 列序对齐台账粘贴目标（§5.3，需真实观察）③凭证字号改 `记-001`（§5.4，**照做**（C1-16 选 A）：与「KIS 能否引入 CSV」解耦；C2-3 只作撞号风险取证）④`export_kis_csv` 字段按实测结论调整（§5.5）⑤OCR 字段二次校验四类（§6.4，其中第 3 条改变既有口径，需拍板）⑥门禁重写定稿（§7.4 新增四项 + §7.5 脚本）+ 用例数与 README/清单1/开发日志三处同步（§7.6）⑦旧方案归档注记落到旧文件头（附录 A）⑧**追加开发日志「转向条目」并更新挂账表**（AGENTS.md 强制：本轮是形态转向，属「源码批次收口」，7 字段齐全） |
+| 范围 | ①导出前四类筛选接线（§5.1）②CSV 列序对齐台账粘贴目标（§5.3，需真实观察）③凭证字号改 `记-001`（§5.4，**照做**（C1-16 选 A）：与「KIS 能否引入 CSV」解耦；C2-3 只作撞号风险取证）④`export_kis_csv` 字段按实测结论调整（§5.5）⑤OCR 字段二次校验四类（§6.4，其中第 3 条改变既有口径，需拍板）⑥门禁重写定稿（§7.4 新增四项 + §7.5 脚本）+ 用例数与 README/清单1/开发日志三处同步（§7.6）⑦旧方案归档注记落到旧文件头（附录 A）⑧**追加开发日志「转向条目」并更新挂账表**（AGENTS.md 强制：本轮是形态转向，属「源码批次收口」，7 字段齐全）⑨**批二未随收口的三个文档面**（不得被「批二已收口」掩盖；本轮 t36 已全部做完，批四只需加 grep 断言防回潮）：(a) 方案稿全文「一律取原图」→「**裁剪版优先（`crop.rs` 产物）**」；(b) `README.md` 的构建/安装/发版段与 `AGENTS.md` 的环境段里的 `package-macos.sh`/`tauri build`/OpenCV 4.10/libclang 全部改写为现行命令——**这两处做完，验收④「`.dylib`/`codesign`/`vtool` 全库 0 命中」才字面成立**；(c) 方案里的 WPS 用例数 **178 → 实测 131** |
 | 验收标准 | ①KIS CSV 的 `凭证字号` 全匹配 `^记-\d{3}$`、期间内连续不重复（**前提见 §5.4：`gl_entries` 无唯一索引、状态列无写入方，因此「不撞号」是前提式结论，验收需同时断言「`gl_entries` 里同期间同号的活跃行数 ≤1」**）；②抄单纸校验页差额仍为 0（回归）；③同批「有附件 + 无附件」导出条数正确；④四类筛选各有正/负用例；⑤新增四项 Web 门禁全部有可执行断言；⑥`bash scripts/audit.sh` 的三处用例数口径核对**零 WARN**（改前先让 `docs/验收基线/清单1-非GUI测试映射.md` 的 `:8` 与 `:10` 自洽）；⑦旧文件头注记已落且 `git status` 只含预期文件；⑧`docs/开发日志.md` 有本轮的 7 字段转向条目，挂账表已同步 |
 
 ### 批次依赖图

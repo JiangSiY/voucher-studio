@@ -109,7 +109,7 @@
 | 层 | 技术 |
 |---|---|
 | 业务核心 | Rust（`crates/voucher-core`，不依赖 Tauri，可独立测试） |
-| 桌面壳 | Tauri 2（单实例、对话框、日志、opener 插件）；命令实现已下沉到 `crates/voucher-api` |
+| 命令层 | `crates/voucher-api`（原桌面壳 `src-tauri` 的调用面，2026-11-25 批一起直接由 HTTP 路由驱动） |
 | 网页服务 | `crates/center-server`：hyper 1 + tokio，认证 / RPC / 上传 / 附件 / SPA 托管（单用户密码会话，PBKDF2-SHA256） |
 | 本地 OCR | ort 2.0 RC（`=2.0.0-rc.13`；上游暂无 2.x 正式版，故精确 pin，见 `crates/voucher-core/Cargo.toml` 注释）+ RapidOCR PP-OCRv5 模型 |
 | 数据库 | SQLite（rusqlite，显式事务 UoW 模式） |
@@ -122,15 +122,14 @@
 
 - Rust 1.75+（stable）+ Xcode Command Line Tools
 - Node.js 20+
-- **OpenCV 4.10（必须，编译前置；原文为 `brew install opencv`，自 v0.15.1 起改为源码编译固定 4.10）**：`opencv` crate 按**本机已装头文件**生成绑定，代码依赖 4.10 的 API 面（`imgproc::bounding_rect`/`contour_area`/`approx_poly_dp`、`ImreadModes::IMREAD_COLOR`、`cvt_color`/`HoughLines` 参数个数），而 brew 现供 5.x（`opencv@4` 亦已 4.14）上述位置全部变更，直接编译报错。需源码编译 4.10 并让 `PKG_CONFIG_PATH` 指向其 `lib/pkgconfig`；**机器上不要保留 brew 的 opencv**（crate 的 pkg-config 探测优先 `opencv5.pc`，会静默改用 5.x 头文件）
-- `libclang`：`opencv` crate 的 bindgen 需要；若 `DYLD_*` 被系统剥离导致找不到，可在 `$HOME/lib` 放符号链接指向 Command Line Tools 的 `libclang.dylib`
-- Linux 侧仅用于 CI 的快速门禁（`libopencv-dev` + `clang`/`libclang-dev`），不产出桌面产物
+- **已不需要 OpenCV 与 libclang**（2026-11-25 批二删除扫描增强与本地 Vision，全仓 `Cargo.toml` 已无 `opencv` 依赖）：原「源码编译 OpenCV 4.10 并让 `PKG_CONFIG_PATH` 指向其 `lib/pkgconfig`」与「`libclang` 符号链接」两条前置**一律作废**；Linux 侧 CI 也已去掉 `libopencv-dev`/`clang`/`libclang-dev`。
 
 ## 开发
 
 ```bash
-npm install        # 安装前端依赖
-npm run tauri dev  # 启动开发模式（自动编译 Rust + 前端热更新）
+npm install                  # 安装前端依赖
+npm run dev                  # 前端开发服务器（热更新）
+cargo run -p center-server   # 后端（另开一个终端；默认 127.0.0.1:8787，托管 dist/ 与 /api/*）
 ```
 
 常用命令：
@@ -140,7 +139,7 @@ npm run typecheck          # 前端类型检查
 npm run format             # 全量排版（Prettier；提交前跑一次）
 npm run format:check       # 只检查排版是否合规（门禁用，CI 同款）
 npm run test               # 前端单元测试（Vitest）
-cargo test --workspace     # 后端测试（voucher-core：388 单元 + 175 集成，共 563 用例；另含 CLI/API/center-server 测试；桌面壳已于 2026-11-25 退役，不再有「加壳 3 例」）
+cargo test --workspace     # 后端测试（2026-11-25 批二实测：32 组 567 passed / 0 failed / 2 ignored；voucher-core 327 单元 + 147 集成，共 474 用例；另 CLI 54、api 19、center-server 22；桌面壳已退役，无「加壳 3 例」）
 cargo test --workspace --no-fail-fast -- --include-ignored  # 与 CI 同口径（含 #[ignore] 真跑；单目标失败不中止其余）
 cargo clippy --workspace --all-targets  # Lint
 cargo fmt --all            # 格式化
@@ -174,33 +173,27 @@ node scripts/visual/compare.mjs      # 与基线逐像素对比（阈值 0.5%，
 
 ## 构建
 
+纯 Web：**没有打包环节**（桌面壳 `src-tauri/` 与 `package-macos.sh` 已于 2026-11-25 批一删除，见 `docs/开发方案-Web版.md` §8.1 / §8.4）。
+
 ```bash
-npm run tauri build    # 产出 .app / .dmg（bundle.targets 已钉为 app+dmg）
-bash package-macos.sh  # macOS 必需收尾：OpenCV dylib 收进包内 + 重签，产出 target/release-artifacts/*.dmg
+npm run dev                    # 前端开发服务器（热更新）
+cargo run -p center-server     # 后端：默认 127.0.0.1:8787，托管 dist/ 与 /api/*
+npm run build                  # 产出 dist/（center-server 的 CENTER_WEB_DIR 指这里）
 ```
 
-macOS 必须走 `package-macos.sh`：Rust 侧链接的 OpenCV dylib 是**绝对路径**引用，`tauri build` 直出的 `.app` 只能在装有同一路径 OpenCV 的机器上启动（拷给别人即 dyld `Library not loaded`）。脚本把 6 个 dylib 收进 `Contents/Frameworks`、引用改为 `@rpath`、补 rpath 并 ad-hoc 重签名。无 Developer ID 证书时签名只能是 ad-hoc、**无法公证**，分发对象首次打开需右键→打开（或 `xattr -dr com.apple.quarantine`）。
+常驻部署（launchd 保活 + `tailscale serve` 终止 TLS）：`bash deploy/install-macos.sh`，细节见 `deploy/README.md`。
 
-安装包自动携带本地 OCR 模型（约 16 MB），首次启动复制到用户数据目录。
+**OpenCV 与 Apple Vision 已在批二删除**（扫描增强 C1-6、本地 OCR §8.3），因此**不再需要** OpenCV 4.10、libclang 与 `PKG_CONFIG_PATH`——全仓 `Cargo.toml` 已无 `opencv` 依赖（`grep -rn opencv crates/` = 0）。原「OpenCV dylib 绝对路径 → 收进 Frameworks」那套约束随桌面包一起消失。
 
-### 安装（分发给别人时）
+### 安装（部署到另一台机器）
 
-没有 Apple Developer ID，安装包只做了 **ad-hoc 签名、无法公证**，所以第一次打开会被 Gatekeeper 拦下。
-给同事或另一台机器装，按下面任一种方式打开：
+远端只需要两样东西：`center-server` 二进制与 `dist/`（`bash deploy/install-macos.sh` 会一并装好并注册 launchd）。**不需要 dmg、不需要代码签名与公证、不需要 `xattr -dr com.apple.quarantine`**——没有 `.app` 可装。
 
-1. **右键 → 打开**：双击 dmg → 把 `Voucher Studio.app` 拖进「应用程序」→ 在「应用程序」里**右键点图标 → 打开** → 弹窗再点「打开」（只需一次）。
-2. **命令行去隔离标记**（适合脚本/远程分发）：
-
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/Voucher Studio.app"
-   open "/Applications/Voucher Studio.app"
-   ```
-
-打不开时的自检：`codesign --verify --strict "/Applications/Voucher Studio.app"`（ad-hoc 也应通过）、
-`otool -L "/Applications/Voucher Studio.app/Contents/MacOS/voucher-studio" | grep -v @rpath`（**不应**出现
-`/Users/…` 这类本机绝对路径——出现说明拿的是 v0.22.2 及更早的坏包，请换 v0.22.3+）。
+打不开时的自检从「验签 / 查动态库路径」换成：`curl -sS http://127.0.0.1:8787/api/health`（应回 JSON）与 `launchctl list | grep com.center.server`（第二列应为 `0`）。
 
 ### 发版（一条命令）
+
+脚本仍是 `scripts/release.sh`，链路已是纯 Web：
 
 ```bash
 # 前置：先在本版开发日志写条目 + 写 docs/release-notes/<版本>.md（脚本会强制检查）
@@ -208,33 +201,23 @@ bash scripts/release.sh 0.22.3            # 预览：只打印步骤，不改任
 bash scripts/release.sh 0.22.3 --apply    # 真正发版
 ```
 
-`scripts/release.sh` 把发版全流程固化成 7 步：预检（干净/在 main/已推送/**锁文件一致性**——`cargo metadata --locked`
-+ `npm ci --dry-run`，防依赖漂移/日志与说明就绪）→ 门禁 →
-**过期产物清理**（`clean-build.sh --apply`：清 dev 档 + 旧版本 dmg / release-artifacts）→ 版本号 bump 三处 →
-`tauri build` + **`package-macos.sh`**（OpenCV dylib 收进包内、改 @rpath、重签、出 dmg）→
-**产物自包含硬校验**（主二进制不得引用本机绝对路径 / `Contents/Frameworks` 必须含 6 个 dylib / 引用必须 @rpath /
-包内版本号一致 / sha256 校验）→ 提交 + tag + `gh release create` + 下载回来复核（`shasum -c` + `cmp`）+
-收尾清理（`--keep-build` 可跳过）。
+预检（干净/在 main/已推送/**锁文件一致性** `cargo metadata --locked` + `npm ci --dry-run`/日志与说明就绪）→ 门禁 → 过期产物清理 → 版本号 bump → **构建 `center-server` + `dist/`** → 产物硬校验（`sha256sums`）→ 提交 + tag + `gh release create` + 下载回来复核 + 收尾清理（`--keep-build` 可跳过）。**不再有 `tauri build`、`package-macos.sh`、dmg 与 updater 产物**。
 
-> 2026-10-18 教训：手工发版连续三次漏了 `package-macos.sh`，发布件在别的机器上会 dyld `Library not loaded`。
-> 现在第 6 步会**直接拒绝**这种产物，从流程上堵死。
+> 2026-10-18 教训（**历史**）：手工发版连续三次漏了 `package-macos.sh`，发布件在别的机器上会 dyld `Library not loaded`。
+> 该脚本与整条桌面打包链已于 2026-11-25 批一退役，此条保留作演进记录；现在校验的是 `sha256sums` 与 `dist/` 完整性。
 
 ### 自动更新（维护者）
+
+> **随桌面版与 updater 链退役，该机制已不存在**（2026-11-25 批一/二），本节保留作历史记录。
 
 应用内置「设置 → 通用 → 软件更新 → 检查更新」；打包版会读 GitHub Release 的
 `latest.json`，比对版本后自动下载、验签、替换并重启。**开发模式（`tauri dev`）不检查更新**。
 
 维护者需要知道的三件事：
 
-1. **签名私钥**（只在本机 / CI secret，绝不入库）：`~/.tauri/voucher-studio-updater.key`
-   ——丢失或泄露都要立刻重新生成并替换 `src-tauri/tauri.conf.json` 里的 `plugins.updater.pubkey`。
-   CI 发版时通过仓库 secret `TAURI_SIGNING_PRIVATE_KEY`（或 `TAURI_SIGNING_PRIVATE_KEY_PATH`）注入。
-2. **更新包不在 bundler 里生成**：`bundle.createUpdaterArtifacts` 故意设为 `false`。更新包必须由
-   `scripts/release.sh` 在 `package-macos.sh` **之后**重新打（`.app.tar.gz` + `.sig`），
-   否则会把没修好 dylib 的旧包当成更新发出去（与 2026-10-18 发布缺陷同一根因）。
-3. **`latest.json`** 由发版脚本生成并随 Release 上传：`version` / `notes` / `pub_date` /
-   `platforms.darwin-aarch64.{signature,url}`。签名与包必须成对更新——只传包不传新 `latest.json`，
-   客户端会因验签失败拒绝更新。
+原机制要点（**均已失效**，仅存查）：更新私钥 `~/.tauri/*.key` 与 `tauri.conf.json` 的 `plugins.updater.pubkey`、
+`bundle.createUpdaterArtifacts=false` + `release.sh` 另打更新包、`latest.json` 随 Release 上传——三者都随桌面版与 updater 链在
+2026-11-25 批一/批二退役，仓库里已无对应配置与脚本。
 
 ## 目录结构
 

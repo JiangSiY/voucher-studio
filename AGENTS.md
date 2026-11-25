@@ -20,12 +20,11 @@ bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && bash scr
 
 **测试不得依赖桌面会话**（2026-11-25 批一教训）：任何测试若读写系统钥匙串，在没有图形会话的环境（CI、`tmux`、远程 shell）会**永久阻塞**。Rust 测试一律走文件凭据后端（`CENTER_SECRETS_FILE` 指向临时文件）或直接在测试里注入内存 `SecretStore`，**不要**让裸跑 `cargo test` 依赖外部环境变量才通过。
 
-**本机（macOS）跑 cargo 的必备环境**：编译/测试需要 OpenCV 4.10 与 libclang，两者都不在系统默认搜索路径上，故每次新开 shell 先备好环境：
+**本机（macOS）跑 cargo 的环境**：
 
 - `. "$HOME/.cargo/env"`（工具链 PATH；harness 的 shell 快照会覆盖 PATH，不 source 会 `cargo: command not found`）
-- `export PKG_CONFIG_PATH="$HOME/.local/opencv-4.10/lib/pkgconfig"`（OpenCV 4.10 为源码编译，见 README；**不要**装 brew 的 opencv/opencv@4，版本不兼容会让 Rust 侧编译失败）
-- libclang：`$HOME/lib/libclang.dylib` → Command Line Tools 的同名库（符号链接）。`DYLD_*` 会被系统剥离，`LIBCLANG_PATH` 无效，只能靠这个固定路径
-- 需要判断"是不是环境问题"时：`pkg-config --modversion opencv4` 必须打印 `4.10.0`
+
+**已不需要 OpenCV / libclang**（2026-11-25 批二删除扫描增强与本地 Vision 后，全仓 `Cargo.toml` 已无 `opencv` 依赖，`grep -rn opencv crates/` = 0）：原先的 `PKG_CONFIG_PATH="$HOME/.local/opencv-4.10/lib/pkgconfig"`、`$HOME/lib` 下的 libclang 符号链接 与 `pkg-config --modversion opencv4` 判据**一律作废**，不要再照着准备；只有当某个 crate 重新引入 `opencv` 时才需要（届时再把本节补回）。
 
 ## 文档纪律（四条）
 
