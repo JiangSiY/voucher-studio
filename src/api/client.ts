@@ -1430,13 +1430,20 @@ export const api = {
   packBuild: (voucherIds: number[], kind: PackKind) =>
     invoke<PackResult>("pack_build", { voucherIds, kind }),
 
-  exportTable: (voucherIds: number[], format: TableFormat) =>
-    invoke<ExportBatch>("export_table", { voucherIds, format }),
+  /**
+   * 批四-B：导出可选带上筛选（`filter`）。语义由服务端定（t45 `resolve_filtered_ids`）：
+   * - `voucherIds` 为空 = 导出**全部**筛选结果；
+   * - `voucherIds` 非空 = 只导出「选中 ∩ 筛选」——筛选是安全边界，选中列表绕不过它。
+   * 所以「导出条数与列表总数一致」靠的是同一个 filter 同时喂给列表与导出，前端不再自己筛。
+   */
+  exportTable: (voucherIds: number[], format: TableFormat, filter?: VoucherQuery | null) =>
+    invoke<ExportBatch>("export_table", { voucherIds, format, filter: filter ?? null }),
   /** v0.9 导出历史反查：批次包含的凭证（按导出时排序；已删除的跳过） */
   exportBatchVouchers: (batchId: number) => invoke<Voucher[]>("export_batch_vouchers", { batchId }),
   /** v0.8：按天日报 PDF（每天一个批次） */
-  exportPdfDaily: (voucherIds: number[], options?: ExportOptions) =>
-    invoke<ExportBatch[]>("export_pdf_daily", { voucherIds, options }),
+  /** 批四-B：同 `exportTable` 的 `filter` 口径（按天日报也走服务端筛选） */
+  exportPdfDaily: (voucherIds: number[], options?: ExportOptions, filter?: VoucherQuery | null) =>
+    invoke<ExportBatch[]>("export_pdf_daily", { voucherIds, options, filter: filter ?? null }),
   listExportBatches: (limit?: number) => invoke<ExportBatch[]>("list_export_batches", { limit }),
 
   runBackup: () => invoke<BackupInfo>("run_backup"),

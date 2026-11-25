@@ -657,17 +657,21 @@ async function commitEdit(r: Voucher) {
   let update: VoucherUpdate;
   if (col === "金额") {
     const t = next.trim();
+    // 挂账 #86（批四-B）：金额**允许负数**（红字冲销是真实业务，后端 `amount_cents`
+    // 本就是 i64，也接受负数）。只拦两种进不去的输入：空 → 不知用户想改成什么；
+    // 非数字 → 写库只会拿到 400。别再按「>= 0」拦，那会把冲销单挡在门外。
+    const yuan = Number(t);
     if (t === "") {
-      update = { clearAmount: true };
-    } else {
-      const cents = toCents(t);
-      if (cents === null) {
-        cancelEdit();
-        toast.warning("金额只能是大于等于 0 的数字，已恢复原值");
-        return;
-      }
-      update = { amountCents: cents };
+      cancelEdit();
+      toast.warning("金额不能为空，已恢复原值");
+      return;
     }
+    if (!Number.isFinite(yuan)) {
+      cancelEdit();
+      toast.warning("金额必须是数字，已恢复原值");
+      return;
+    }
+    update = { amountCents: Math.round(yuan * 100) };
   } else if (col === "日期") {
     if (!next) {
       cancelEdit();

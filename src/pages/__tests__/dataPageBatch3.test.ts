@@ -332,17 +332,41 @@ describe("单元格内编辑", () => {
     expect(wrapper.find("td[data-col='金额']").text()).toContain("¥99.50");
   });
 
-  it("非法金额：不写库、原值回滚并提示", async () => {
+  it("负数金额可写入（挂账 #86）：红字冲销不再被「>= 0」挡在门外", async () => {
+    mockApi.updateVoucher.mockResolvedValue(v({ amountCents: -100_00 }) as never);
     const wrapper = await mountPage();
-    const toast = useToastStore();
     const input = await openCell(wrapper, "金额");
     await input.setValue("-100");
     await input.trigger("blur");
     await flushPromises();
 
+    expect(mockApi.updateVoucher).toHaveBeenCalledWith(1, { amountCents: -10000 });
+    expect(wrapper.find("td[data-col='金额']").text()).toContain("¥-100.00");
+  });
+
+  it("非数字金额：不写库、原值回滚并提示（只拦这个与空）", async () => {
+    const wrapper = await mountPage();
+    const toast = useToastStore();
+    const input = await openCell(wrapper, "金额");
+    await input.setValue("abc");
+    await input.trigger("blur");
+    await flushPromises();
+
     expect(mockApi.updateVoucher).not.toHaveBeenCalled();
     expect(wrapper.find("td[data-col='金额']").text()).toContain("¥1,234.56");
-    expect(toast.items.map((t) => t.text)).toContain("金额只能是大于等于 0 的数字，已恢复原值");
+    expect(toast.items.map((t) => t.text)).toContain("金额必须是数字，已恢复原值");
+  });
+
+  it("空金额：不写库、原值回滚并提示", async () => {
+    const wrapper = await mountPage();
+    const toast = useToastStore();
+    const input = await openCell(wrapper, "金额");
+    await input.setValue("");
+    await input.trigger("blur");
+    await flushPromises();
+
+    expect(mockApi.updateVoucher).not.toHaveBeenCalled();
+    expect(toast.items.map((t) => t.text)).toContain("金额不能为空，已恢复原值");
   });
 
   it("改日期：写库后重算必填闸门（再发一次 biz_fields_batch）并刷新「缺 N」标记", async () => {

@@ -4,7 +4,7 @@
  * 左侧选凭证 + 打印选项，右侧实时预览，生成 PDF（Rust 后端 printpdf，A4、中文、省墨）。
  * 一图一凭证的默认导出形态：「按天分组」——每天一份凭证日报（汇总表 + 图片附录）。
  */
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { safeListen, type UnlistenFn } from "../composables/safeListen";
 import { assetUrl } from "../api/asset";
 import { pickCandidate } from "../composables/useAttachmentFallback";
@@ -13,6 +13,7 @@ import {
   errMsg,
   type ExportBatch,
   type Voucher,
+  type VoucherQuery,
   type VoucherStatus,
   type VoucherThumb,
 } from "../api/client";
@@ -36,33 +37,59 @@ const includeLinks = ref(true);
 /** v0.10：导出格式（PDF 保留原有按天/合并两形态；Excel/CSV 走表格式导出） */
 const exportFormat = ref<"pdf" | "xlsx" | "csv">("pdf");
 
-// ---------- 筛选器（按日期范围 / 状态 / 收支方向） ----------
+// ---------- 筛选器（日期区间 / 状态多选 / 有无附件 / 是否已导出 + 既有收支方向） ----------
+// 批四-B：四类筛选**一律下发后端**（`VoucherQuery`），本页不再对 items 做任何二次过滤。
+// 前端过滤会让「显示条数」「服务端 total」「导出条数」三者对不上——挂账 #87 的根因，
+// 也是「导出后条数与列表总数一致」这条验收的唯一实现方式。
 const filterDateFrom = ref("");
 const filterDateTo = ref("");
-const filterStatus = ref<"all" | VoucherStatus>("all");
+/** 状态**多选**（空数组 = 全部状态） */
+const filterStatuses = ref<VoucherStatus[]>([]);
+const filterAttachment = ref<"" | "has" | "no_image">("");
+const filterExported = ref<"" | "never" | "any">("");
 const filterDirection = ref("");
 
-/** 筛选后的可选凭证 */
+/** 服务端算出的「当前筛选共几张」——不是本页 items 数，也不是载入条数 */
+const expectedTotal = ref(0);
+
+const STATUS_OPTIONS: { value: VoucherStatus; label: string }[] = [
+  { value: "draft", label: "草稿" },
+  { value: "reviewed", label: "已复核" },
+  { value: "exported", label: "已导出" },
+  { value: "archived", label: "已归档" },
+];
+
+/** 切换一个状态的勾选（多选为「或」） */
+function toggleStatus(value: VoucherStatus) {
+  const list = filterStatuses.value;
+  filterStatuses.value = list.includes(value) ? list.filter((s) => s !== value) : [...list, value];
+}
+
+/**
+ * 当前筛选条件（分页参数由调用方覆盖）。列表与导出**共用这一份**：
+ * 导出时 `voucherIds` 与它求交（服务端 t45 `resolve_filtered_ids`），所以筛选是安全边界。
+ */
+function filterQuery(page = 1, pageSize = 200): VoucherQuery {
+  const q: VoucherQuery = { page, pageSize, statuses: [...filterStatuses.value] };
+  if (filterDateFrom.value) q.dateFrom = filterDateFrom.value;
+  if (filterDateTo.value) q.dateTo = filterDateTo.value;
+  if (filterAttachment.value === "has") q.hasAttachment = true;
+  if (filterAttachment.value === "no_image") q.noImage = true;
+  if (filterExported.value) q.exported = filterExported.value;
+  if (filterDirection.value === "none") q.directionNone = true;
+  else if (filterDirection.value) q.tags = [filterDirection.value];
+  return q;
+}
+
+/** 已加载的候选（= 服务端按当前筛选返回的全部结果；名字保留，避免模板大改） */
 /** 渲染上限（2026-09-23 审计 B16）：打印中心原先把**全部**筛选结果渲染成 <tr>，
- *  上万条时 WKWebView 会卡死数秒。只限制预览渲染行数，导出仍走 filteredVouchers 全量。 */
+ *  上万条时 WKWebView 会卡死数秒。只限制预览渲染行数，导出仍走全量。 */
 const RENDER_CAP = 200;
 const visibleRows = computed(() => filteredVouchers.value.slice(0, RENDER_CAP));
 const truncated = computed(() => Math.max(0, filteredVouchers.value.length - RENDER_CAP));
 
-const filteredVouchers = computed(() => {
-  return vouchers.value.filter((v) => {
-    if (filterDateFrom.value && v.voucherDate < filterDateFrom.value) return false;
-    if (filterDateTo.value && v.voucherDate > filterDateTo.value) return false;
-    if (filterStatus.value !== "all" && v.status !== filterStatus.value) return false;
-    if (filterDirection.value === "none") {
-      // 未标：标签里既没有「收入」也没有「支出」
-      if (v.tags.includes("收入") || v.tags.includes("支出")) return false;
-    } else if (filterDirection.value && !v.tags.includes(filterDirection.value)) {
-      return false;
-    }
-    return true;
-  });
-});
+/** 批四-B 起这里只是服务端结果本身（不再 `.filter(...)`）：条数以 expectedTotal 为准 */
+const filteredVouchers = computed(() => vouchers.value);
 
 /** 全选当前筛选结果；未筛选时全选全部 */
 function selectAll() {
@@ -88,9 +115,24 @@ function invertSelection() {
 function clearFilters() {
   filterDateFrom.value = "";
   filterDateTo.value = "";
-  filterStatus.value = "all";
+  filterStatuses.value = [];
+  filterAttachment.value = "";
+  filterExported.value = "";
   filterDirection.value = "";
 }
+
+/** 筛选一变就向服务端重取列表与条数（选中项保留，导出按「选中 ∩ 筛选」求交） */
+watch(
+  [
+    filterDateFrom,
+    filterDateTo,
+    () => filterStatuses.value.join(","),
+    filterAttachment,
+    filterExported,
+    filterDirection,
+  ],
+  () => void loadVouchers(),
+);
 
 const taskStore = useTaskStore();
 const busy = ref(false);
@@ -107,19 +149,28 @@ const generateLabel = computed(() => {
 /** 只刷新可选凭证列表（不动用户已调整的打印选项） */
 async function loadVouchers() {
   try {
-    // 分页拉全：只取首页会漏掉第 100 张以后的凭证，导致无法勾选打印
+    // 分页拉全：只取首页会漏掉第 100 张以后的凭证，导致无法勾选打印。
+    // 批四-B：每页都带同一份服务端筛选；`total` 由服务端算，本页不再数数。
+    const base = filterQuery();
     const all: Voucher[] = [];
     const allThumbs: Record<number, VoucherThumb> = {};
     let page = 1;
+    let total = 0;
     for (;;) {
-      const result = await api.listVouchers({ page, pageSize: 200 });
+      const result = await api.listVouchers({ ...base, page, pageSize: 200 });
+      total = result.total;
       all.push(...result.items);
       Object.assign(allThumbs, result.thumbs ?? {});
-      if (all.length >= result.total || result.items.length === 0) break;
+      if (all.length >= total || result.items.length === 0) break;
       page++;
     }
     vouchers.value = all;
     thumbs.value = allThumbs;
+    expectedTotal.value = total;
+    // 筛选变紧后，已选但已不在筛选结果里的 id 要摘掉——否则顶部「已选 N」会虚高，
+    // 而真正导出的又是交集，用户看到的两处数字对不上。
+    const ids = new Set(all.map((v) => v.id));
+    for (const id of [...selected.value]) if (!ids.has(id)) selected.value.delete(id);
   } catch (e) {
     toastError(e);
   }
@@ -184,7 +235,7 @@ async function generate() {
   try {
     // v0.10：表格式导出（Excel / CSV）——列：凭证号/日期/摘要/对方/金额/状态/收支方向/备注 + 合计行
     if (exportFormat.value !== "pdf") {
-      const batch = await api.exportTable([...selected.value], exportFormat.value);
+      const batch = await api.exportTable([...selected.value], exportFormat.value, filterQuery());
       taskStore.finish(taskId, {
         detail: `${batch.batchNo} · ${batch.voucherCount} 张凭证`,
         action: { label: "打开文件", onClick: () => void api.openPath(batch.pdfPath) },
@@ -207,7 +258,7 @@ async function generate() {
       dailyTemplate: configStore.config?.print.dailyTemplate ?? "compact",
     };
 
-    const batches = await api.exportPdfDaily([...selected.value], options);
+    const batches = await api.exportPdfDaily([...selected.value], options, filterQuery());
     lastBatches.value = batches;
     taskStore.finish(taskId, {
       detail: `按 ${batches.length} 天生成 ${batches.length} 份日报`,
@@ -314,8 +365,8 @@ onUnmounted(() => {
         </button>
       </div>
       <span class="scope"
-        >已选 {{ selected.size }} 张 · 筛选出 {{ filteredVouchers.length }} 张 · 共
-        {{ vouchers.length }} 张</span
+        >已选 {{ selected.size }} 张 · 筛选出 {{ expectedTotal }} 张（服务端）· 已载入
+        {{ filteredVouchers.length }} 张</span
       >
       <span class="flex-1"></span>
       <!-- 「全选筛选结果」只在**确实没有可选项**时禁用：
@@ -384,12 +435,43 @@ onUnmounted(() => {
                 style="width: 130px"
                 title="结束日期"
               />
-              <select v-model="filterStatus" class="input" style="width: 100px">
-                <option value="all">全部状态</option>
-                <option value="draft">草稿</option>
-                <option value="reviewed">已复核</option>
-                <option value="exported">已导出</option>
-                <option value="archived">已归档</option>
+              <span class="status-picks" data-status-picks>
+                <label
+                  v-for="s in STATUS_OPTIONS"
+                  :key="s.value"
+                  class="status-pick"
+                  :class="{ on: filterStatuses.includes(s.value) }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="filterStatuses.includes(s.value)"
+                    :data-status="s.value"
+                    @change="toggleStatus(s.value)"
+                  />
+                  {{ s.label }}
+                </label>
+              </span>
+              <select
+                v-model="filterAttachment"
+                class="input"
+                style="width: 110px"
+                data-filter="attachment"
+                title="「附件」指凭证上挂的文件，图片与 PDF 都算"
+              >
+                <option value="">全部附件</option>
+                <option value="has">有附件</option>
+                <option value="no_image">无附件</option>
+              </select>
+              <select
+                v-model="filterExported"
+                class="input"
+                style="width: 110px"
+                data-filter="exported"
+                title="按是否导出过筛选"
+              >
+                <option value="">全部导出</option>
+                <option value="never">从没导出过</option>
+                <option value="any">导出过</option>
               </select>
               <select
                 v-model="filterDirection"
@@ -458,8 +540,8 @@ onUnmounted(() => {
             <EmptyState
               v-else
               icon="folder"
-              :title="vouchers.length === 0 ? '还没有凭证' : '筛选后无结果'"
-              :desc="vouchers.length === 0 ? '先到「全部凭证」导入或新建' : '试试调整筛选条件'"
+              :title="vouchers.length === 0 ? '没有符合条件的凭证' : '筛选后无结果'"
+              :desc="vouchers.length === 0 ? '先到「数据」页导入或新建' : '试试调整筛选条件'"
             />
           </div>
         </div>
@@ -824,5 +906,33 @@ onUnmounted(() => {
 .muted-center.small {
   padding: 4px 0 0;
   font: var(--type-caption);
+}
+
+/* 批四-B：状态多选（一排小胶囊，比 <select multiple> 好点，也不占纵向空间） */
+.status-picks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.status-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-pill);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  user-select: none;
+}
+.status-pick.on {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.status-pick input {
+  display: none;
 }
 </style>
