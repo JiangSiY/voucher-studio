@@ -243,11 +243,28 @@ export interface VoucherRowMeta {
   docKind?: string;
 }
 
+/**
+ * 只提示不阻断的警示（`voucher_get` 读时派生、不落库）。
+ *
+ * 当前只有「期间已锁」（`code = "period_locked"`）。**界面文案一律用后端的 `message`**，
+ * 前端不另拼一套——两处措辞迟早不一致（P4-g 口径）。
+ */
+export interface FieldWarning {
+  /** 出问题的字段名（目前只有 `date`） */
+  field: string;
+  /** 稳定代码，前端只按它决定样式/分组 */
+  code: string;
+  /** 中文提示——原文照用，不改写、不加前缀 */
+  message: string;
+}
+
 export interface VoucherDetail {
   voucher: Voucher;
   attachments: Attachment[];
   snapshots: VoucherSnapshot[];
   rowMeta: VoucherRowMeta;
+  /** 后端派生警示；缺省/空数组 = 无警示（界面整块不渲染，不留空白） */
+  warnings?: FieldWarning[];
 }
 
 export interface VoucherQuery {

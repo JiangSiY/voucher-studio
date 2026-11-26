@@ -21,6 +21,7 @@ import {
   api,
   type Attachment,
   type ExtractedFields,
+  type FieldWarning,
   type Voucher,
   type VoucherDetail,
 } from "../../api/client";
@@ -473,6 +474,23 @@ const dateEl = ref<HTMLInputElement | null>(null);
 /** 供宿主在"展开编辑区"后把焦点送进第一个可编辑字段 */
 /** 暴露给宿主：① 聚焦首个字段；② 上报未保存修改（资料库据此在切换凭证/离开页面前弹确认，v0.19） */
 /** 未保存状态广播给宿主（右栏头部的小圆点） */
+/**
+ * P4-g：详情里的机器可读警示（当前只有「期间已锁」）。
+ *
+ * 三条口径：①**只提示不阻断**——保存按钮的 `disabled` 与它无关（封账是另一套
+ * `lockedPeriod` 判定）；②文案**原文照用**后端 `message`，前端不拼第二句；
+ * ③0 条时整块不渲染（不留空白占位）。
+ */
+const warnings = computed<FieldWarning[]>(() => props.detail?.warnings ?? []);
+/** 多条时折叠成一个区：默认展开（提示不该藏在折叠里），可手动收起；数量始终显示。 */
+const warnOpen = ref(true);
+watch(
+  () => props.voucher.id,
+  () => {
+    warnOpen.value = true;
+  },
+);
+
 watch(dirty, (v) => emit("dirty", v), { immediate: true });
 
 defineExpose({ focusFirst: () => dateEl.value?.focus(), isDirty: () => dirty.value });
@@ -494,6 +512,37 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
       <div class="ct">
         <strong>{{ lockedPeriod }} 已封账，该凭证不可修改。</strong>
         如确需调整，请先到「设置 → 凭证参数 → 期间管理」解锁（解锁意味着该月数据可能需要重新导出）。
+      </div>
+    </div>
+
+    <!-- OCR / 期间警示（P4-g）：后端 `voucher_get` 读时派生，只提示不阻断。
+         0 条时整块不渲染；多条并成一个区并标数量，文案一律取后端 message。 -->
+    <div v-if="warnings.length" class="callout warning ed-warn" data-warnings>
+      <span class="ci"><FluentIcon name="warning" :size="18" /></span>
+      <div class="ct">
+        <div class="ed-warn-head">
+          <strong>{{ warnings.length }} 条提示</strong>
+          <span class="ed-warn-note">不影响保存，请自行确认。</span>
+          <button
+            v-if="warnings.length > 1"
+            type="button"
+            class="ed-warn-toggle"
+            :aria-expanded="warnOpen"
+            @click="warnOpen = !warnOpen"
+          >
+            {{ warnOpen ? "收起" : "展开" }}
+          </button>
+        </div>
+        <ul v-if="warnOpen || warnings.length === 1" class="ed-warn-list">
+          <li
+            v-for="(w, i) in warnings"
+            :key="`${w.code}-${w.field}-${i}`"
+            :data-warn-code="w.code"
+            :data-warn-field="w.field"
+          >
+            {{ w.message }}
+          </li>
+        </ul>
       </div>
     </div>
 
@@ -651,6 +700,43 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   gap: var(--s-3);
   /* 让 .editor-main 能按**右栏自身宽度**决定要不要两列（不依赖窗口宽度） */
   container-type: inline-size;
+}
+
+/* 警示区（P4-g）：沿用全局 .callout.warning 的底色与图标槽，只补列表排版。 */
+.ed-warn .ed-warn-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-2);
+}
+
+.ed-warn .ed-warn-note {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.ed-warn .ed-warn-toggle {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.ed-warn .ed-warn-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ed-warn .ed-warn-list {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 /* 操作条吸底（B 批，用户选择「吸底」）：字段改完不用再往下滚去找「保存」。
