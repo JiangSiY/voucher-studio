@@ -929,7 +929,12 @@ function seedFiltersFromQuery(): void {
     filters.keyword = kw;
     seeded = true;
   }
-  if (seeded) appliedFilters.value = { ...filters };
+  if (seeded) {
+    appliedFilters.value = { ...filters };
+    // 展开筛选面板：滤条件是后端生效的，但用户得看得见「现在为什么只剩这几条」，
+    // 否则从核算页下钻过来会像「数据丢了」；面板里的输入框与生效条件同值。
+    filterOpen.value = true;
+  }
 }
 
 function resetFilters() {
