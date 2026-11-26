@@ -10,14 +10,19 @@
 //!
 //! 状态判定顺序是刻意的：先看绝对值再看向号，`-1 分`属于「已结清」而不是「多收待处理」；
 //! 「待抹零」是**正**余额 ≤ 2 元，负余额一律走「多收待处理」。
+//!
+//! 调整额（`adj_cents`）是放开核销上限的唯一手段：非 0 时**必须写明原因**（本层强制），
+//! 且每次实际改动调整额都往 `logbook.jsonl` 记一条审计（谁/哪张单/旧→新/原因/旧上限→新上限）。
 
 use chrono::{NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::schema::{BIZ_TYPES, DOC_DIRECTIONS, STOCK_SUB_TYPES};
+use crate::utils::paths::AppPaths;
 use crate::{CoreError, Result};
 
+use super::logbook;
 use super::new_id;
 
 /// `documents` 全列（与 [`crate::db::schema::SCHEMA_SETTLE`] 的建表顺序一致）。
@@ -207,6 +212,10 @@ fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+fn yuan(cents: i64) -> String {
+    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+}
+
 fn row_document(r: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
     Ok(Document {
         id: r.get(0)?,
@@ -326,6 +335,14 @@ fn validate(input: &DocumentInput) -> Result<Document> {
     if input.quantity.is_some_and(|q| q < 0.0) {
         return Err(CoreError::Invalid("数量不能为负".into()));
     }
+    if input.adj_cents != 0 && input.adj_reason.trim().is_empty() {
+        return Err(CoreError::Invalid(format!(
+            "调整额非 0 时必须写明原因（如：实收 1200 多于应收 1000，差额 {} 元）；当前调整额 {} 分（{} 元）",
+            yuan(-input.adj_cents),
+            input.adj_cents,
+            yuan(input.adj_cents)
+        )));
+    }
 
     let at = now();
     Ok(Document {
@@ -444,7 +461,16 @@ fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> Cor
 /// 改单（整体替换）。两条完整性约束：
 /// - 已有核销记录时不允许改方向（核销的收/付语义会错位）；
 /// - 改后的「金额 − 调整」（核销上限）不得低于已核销金额（否则存量核销变成超额）。
-pub fn update(conn: &Connection, id: &str, input: &DocumentInput) -> Result<Document> {
+///
+/// 调整额（`adj_cents`）或其原因实际发生变化时，往 `logbook.jsonl` 记一条审计；
+/// 其他字段的改动不留痕（单条审计只回答「额度为什么被放开/收回」）。
+/// 审计写失败**不回滚已改的单据**（两处存储无法原子合并），只把实情写进运行日志。
+pub fn update(
+    conn: &Connection,
+    paths: &AppPaths,
+    id: &str,
+    input: &DocumentInput,
+) -> Result<Document> {
     let old = get(conn, id)?;
     let mut doc = validate(input)?;
     let settled = settled_cents(conn, id)?;
@@ -500,7 +526,28 @@ pub fn update(conn: &Connection, id: &str, input: &DocumentInput) -> Result<Docu
         ],
     )
     .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
-    get(conn, id)
+    let updated = get(conn, id)?;
+    if updated.adj_cents != old.adj_cents || updated.adj_reason != old.adj_reason {
+        let message = format!(
+            "调整额变更 {id}（{}）：调整 {} 分（{} 元，原因「{}」）→ {} 分（{} 元，原因「{}」）；\
+             核销上限 {} 分（{} 元）→ {} 分（{} 元）",
+            updated.direction,
+            old.adj_cents,
+            yuan(old.adj_cents),
+            old.adj_reason,
+            updated.adj_cents,
+            yuan(updated.adj_cents),
+            updated.adj_reason,
+            old.amount_cents - old.adj_cents,
+            yuan(old.amount_cents - old.adj_cents),
+            updated.amount_cents - updated.adj_cents,
+            yuan(updated.amount_cents - updated.adj_cents)
+        );
+        if let Err(e) = logbook::record(paths, "document", "info", &message) {
+            log::error!("调整额审计写入失败：{message}；{e}");
+        }
+    }
+    Ok(updated)
 }
 
 /// 列表：SQL 只做方向/对方/项目过滤，状态口径在 Rust 侧算完再筛。

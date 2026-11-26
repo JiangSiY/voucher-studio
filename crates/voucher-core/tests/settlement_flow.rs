@@ -539,7 +539,7 @@ fn settled_document_cannot_change_direction_or_shrink_below_settled() {
     flipped.direction = "payable".to_string();
     let err = ctx
         .db
-        .with_conn(|c| documents::update(c, &doc.id, &flipped))
+        .with_conn(|c| documents::update(c, &ctx.paths, &doc.id, &flipped))
         .expect_err("有核销不能改方向");
     let text = error_text(&err);
     assert!(text.contains("不能改方向"), "{text}");
@@ -548,7 +548,7 @@ fn settled_document_cannot_change_direction_or_shrink_below_settled() {
     // 改金额到低于已核销：拒绝
     let err = ctx
         .db
-        .with_conn(|c| documents::update(c, &doc.id, &receivable(50_000)))
+        .with_conn(|c| documents::update(c, &ctx.paths, &doc.id, &receivable(50_000)))
         .expect_err("不能低于已核销");
     assert!(
         error_text(&err).contains("低于已核销"),
@@ -561,7 +561,7 @@ fn settled_document_cannot_change_direction_or_shrink_below_settled() {
     raised.adj_cents = -20_000;
     raised.adj_reason = "追加".to_string();
     ctx.db
-        .with_conn(|c| documents::update(c, &doc.id, &raised))
+        .with_conn(|c| documents::update(c, &ctx.paths, &doc.id, &raised))
         .expect("合法改单");
     let status = status_of(&ctx, &doc.id);
     assert_eq!(status.amount_cents, 120_000);

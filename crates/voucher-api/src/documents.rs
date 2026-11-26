@@ -51,7 +51,9 @@ pub fn create(ctx: &CoreContext, input: svc::DocumentInput) -> ApiResult<Value> 
 
 /// 改单：已有核销时改方向 / 把金额调到已核销以下会被服务层拒绝。
 pub fn update(ctx: &CoreContext, id: String, input: svc::DocumentInput) -> ApiResult<Value> {
-    let doc = ctx.db.with_conn(|conn| svc::update(conn, &id, &input))?;
+    let doc = ctx
+        .db
+        .with_conn(|conn| svc::update(conn, &ctx.paths, &id, &input))?;
     detail(ctx, doc)
 }
 
