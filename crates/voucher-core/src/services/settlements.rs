@@ -4,14 +4,16 @@
 //! - 核销金额恒正（整数分）；`UNIQUE(document_id, payment_id)` 防重复分配；
 //! - 超额校验：`SUM(本期之前已核销) + 本次 ≤ amount_cents - adj_cents`，
 //!   拒绝时必须**报出可核销余额**（＝上限 − 已核销，下限 0），让人知道还差多少；
+//! - 款项侧限额：同一笔收付款的核销合计不得超过它自己的金额（`payments.amount_cents`），
+//!   超出报「该笔收款/付款剩余可核销 X 分（Y 元）」；两道校验顺序**固定「先单据侧、后款项侧」**；
 //! - 反核销 = **硬删** `settlements` 行 + `logbook` 记一条审计（谁/哪张单据/哪笔收付款/多少分/原因），
 //!   删完返回单据的最新派生状态（部分撤销后应回到「未结清」）；
 //! - 状态与未结余额一律由 [`super::documents`] 现算，本模块不另建口径。
 //!
-//! 注：`adj_cents` 在状态口径里是减项（`未结 = 金额 - 调整 - 已核销`），核销上限
-//! 必须与同一口径同向，取 `金额 - 调整`；否则 `adj_cents > 0`（折让）时会放过超额
-//! 核销，把单据推成「多收待处理」，与「已核销不得使未结为负」自相矛盾。
-//! `adj_cents = 0` 时两种写法完全一致。
+//! 注：`adj_cents` 可正可负，正负由业务决定（不与收/付方向绑定）；未结 =
+//! `金额 − 调整 − 已核销`，核销上限必须与同一口径同向，取 `金额 − 调整`，
+//! 剩余可核销 = max(0, 上限 − 已核销合计)。若上限改取 `金额 + 调整`，
+//! `adj_cents != 0` 时两者符号相反，会放过超额核销、把单据推成「多收待处理」。
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -66,6 +68,17 @@ pub fn settleable_cents(conn: &Connection, document_id: &str) -> Result<i64> {
     Ok((doc.amount_cents - doc.adj_cents - settled).max(0))
 }
 
+/// 一笔收付款当前还能再分配多少（整数分，下限 0）。
+///
+/// 款项侧上限＝该笔收付款的 `amount_cents`（收/付对称，不按方向分支）：
+/// 同一笔收款 600 元分给 A 600 后，给 B 只剩 0，不能再分——否则核销台逐笔调用
+/// 就能把一笔款「超分配」（挂账 #100）。撤销核销是硬删，额度随之自动恢复。
+pub fn payment_settleable_cents(conn: &Connection, payment_id: &str) -> Result<i64> {
+    let payment = payments::get(conn, payment_id)?;
+    let allocated = payments::allocated_cents(conn, payment_id)?;
+    Ok((payment.amount_cents - allocated).max(0))
+}
+
 pub fn find(conn: &Connection, id: &str) -> Result<Option<Settlement>> {
     Ok(conn
         .query_row(
@@ -87,6 +100,9 @@ pub fn get(conn: &Connection, id: &str) -> Result<Settlement> {
 /// 2. 单据不存在 → 「核销前必须有单据」；
 /// 3. 同一对单据 + 收付款重复核销（`UNIQUE` 的唯一解释）；
 /// 4. 超过可核销余额 → 报出余额（分 + 元）。
+///
+/// 上限两道、顺序固定**先单据侧、后款项侧**：单据侧看「这张单还差多少」，
+/// 款项侧看「这笔款还剩多少没分配」。两边都超时先报单据侧，报错不随 SQL 顺序变化。
 pub fn settle(
     conn: &Connection,
     document_id: &str,
@@ -131,6 +147,18 @@ pub fn settle(
         return Err(CoreError::Invalid(format!(
             "超额核销：单据 {document_id} 可核销余额 {balance} 分（{} 元），本次 {amount_cents} 分",
             yuan(balance)
+        )));
+    }
+
+    // 款项侧：同一笔收付款的核销合计不得超过它自己的金额。
+    let allocated = payments::allocated_cents(conn, &payment.id)?;
+    let payment_balance = (payment.amount_cents - allocated).max(0);
+    if allocated + amount_cents > payment.amount_cents {
+        let label = if payment.direction == "in" { "收款" } else { "付款" };
+        return Err(CoreError::Invalid(format!(
+            "该笔{label}剩余可核销 {payment_balance} 分（{} 元），本次 {amount_cents} 分；\
+             请先反核销或改选其它{label}",
+            yuan(payment_balance)
         )));
     }
 
