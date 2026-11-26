@@ -1,0 +1,62 @@
+### 前态 d60c7a3：前端自带 BIZ_TYPES 副本（#103 前）
+d60c7a3:src/api/client.ts:1242:  /** 业务类型（8 值白名单，真源在 Rust `schema::BIZ_TYPES`） */
+d60c7a3:src/components/voucher/SettlementDesk.vue:41: * `BIZ_TYPES`；本表只是录入用的副本，改白名单必须两边一起改。
+d60c7a3:src/components/voucher/SettlementDesk.vue:43:const BIZ_TYPES = ["工程款", "并网款", "材料", "施工", "业务", "运输", "上料", "电费"];
+d60c7a3:src/components/voucher/SettlementDesk.vue:536:          <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
+
+### 前态：无 bizTypeList 命令包装
+(空即无)
+
+### 前态 DataPage：整表取 500 条自建索引（#102 前）
+d60c7a3:src/api/client.ts:1298:/** 单据 + 派生状态（`document_list` 的返回项） */
+d60c7a3:src/api/client.ts:1335:/** `document_list` 的筛选（业务口径的 status 过滤在 Rust 侧做） */
+d60c7a3:src/api/client.ts:1658:   * 单据列表。筛选字段平铺传给 `document_list`（该命令的 args 就是 `DocumentFilter`）。
+d60c7a3:src/api/client.ts:1661:  documentList: (filter?: DocumentFilter) => invoke<DocumentView[]>("document_list", { ...filter }),
+d60c7a3:src/components/voucher/SettlementDesk.vue:12: * 数据来源：`document_list` 一次取候选（该命令没有按凭证过滤的入参），
+d60c7a3:src/components/voucher/SettlementDesk.vue:261:      api.documentList({ limit: 500 }),
+d60c7a3:src/components/voucher/__tests__/settlementDesk.test.ts:22:    documentList: vi.fn(),
+d60c7a3:src/components/voucher/__tests__/settlementDesk.test.ts:139:  mockApi.documentList.mockResolvedValue([] as never);
+d60c7a3:src/components/voucher/__tests__/settlementDesk.test.ts:152:    mockApi.documentList.mockResolvedValue([
+d60c7a3:src/components/voucher/__tests__/settlementDesk.test.ts:174:    mockApi.documentList.mockResolvedValue([docView()] as never);
+
+### 现态：bizTypeList 命令包装 + 后端单一数据源
+HEAD:crates/voucher-api/src/aggregate.rs:54:pub fn biz_type_list() -> ApiResult<Value> {
+HEAD:crates/voucher-api/src/lib.rs:514:        "biz_type_list" => aggregate::biz_type_list()?,
+HEAD:crates/voucher-api/tests/p2_commands.rs:4://! `aggregate_totals` 与列表一致）、`biz_type_list` 下发 8 + 5、`document_list` /
+HEAD:crates/voucher-api/tests/p2_commands.rs:229:fn biz_type_list_exposes_backend_whitelist() {
+HEAD:crates/voucher-api/tests/p2_commands.rs:231:    let out = call(&ctx, "biz_type_list", json!({})).expect("白名单下发失败");
+HEAD:src/api/client.ts:1595: * 业务类型白名单（`biz_type_list`，无入参）。
+HEAD:src/api/client.ts:1849:  bizTypeList: () => invoke<BizTypeList>("biz_type_list", {}),
+HEAD:src/components/voucher/SettlementDesk.vue:41: * 业务类型下拉（8 值）**从后端取**（`biz_type_list`，真源是 `crates/voucher-core/src/db/schema.rs`
+HEAD:src/components/voucher/SettlementDesk.vue:544:          :title="bizTypesFailed ? '业务类型白名单没取到（biz_type_list 失败），先点刷新重试' : ''"
+HEAD:src/composables/__tests__/bizTypes.test.ts:8:const mocks = vi.hoisted(() => ({ bizTypeList: vi.fn() }));
+
+### 现态 DataPage：按 voucherId 过滤
+HEAD:src/api/client.ts:110:  voucherId: number,
+HEAD:src/api/client.ts:117:    attachTo: String(voucherId),
+HEAD:src/api/client.ts:122:async function webPickAndReplaceImage(voucherId: number): Promise<VoucherDetail | null> {
+HEAD:src/api/client.ts:127:    attachTo: String(voucherId),
+HEAD:src/api/client.ts:197:  voucherId: number;
+HEAD:src/api/client.ts:225:  voucherId: number;
+HEAD:src/api/client.ts:442:  voucherId: number;
+HEAD:src/api/client.ts:477:  voucherId: number;
+HEAD:src/api/client.ts:491:  voucherId: number;
+HEAD:src/api/client.ts:521:  voucherId: number | null;
+### 现态 DataPage.vue 中 voucherId 用法
+HEAD:src/pages/DataPage.vue:132: * 单据核销状态（P1）：`voucherId → DocumentView`。凭证没有单据（P1 之前的历史数据）时
+HEAD:src/pages/DataPage.vue:531:      const id = row.document.voucherId;
+
+### 前态 DataPage.vue 中 voucherId 用法
+d60c7a3:src/pages/DataPage.vue:132: * 单据核销状态（P1）：`voucherId → DocumentView`。凭证没有单据（P1 之前的历史数据）时
+d60c7a3:src/pages/DataPage.vue:531:      const id = row.document.voucherId;
+(若只出现在别处，说明前态没有按凭证取单据状态)
+
+### 现态 SettlementDesk 按凭证取候选
+HEAD:src/components/voucher/SettlementDesk.vue:13: * 再按 `document.voucherId` 找到本凭证自己的单据 → `document_get` 拿核销明细
+HEAD:src/components/voucher/SettlementDesk.vue:89:  () => payments.value.find((p) => p.payment.voucherId === props.voucher.id) ?? null,
+HEAD:src/components/voucher/SettlementDesk.vue:112:  () => docs.value.find((d) => d.document.voucherId === props.voucher.id) ?? null,
+HEAD:src/components/voucher/SettlementDesk.vue:256:    voucherId: props.voucher.id,
+HEAD:src/components/voucher/SettlementDesk.vue:270:    const pay = pays.find((p) => p.payment.voucherId === props.voucher.id) ?? null;
+HEAD:src/components/voucher/SettlementDesk.vue:275:    const own = rows.find((d) => d.document.voucherId === props.voucher.id);
+HEAD:src/components/voucher/SettlementDesk.vue:354:      voucherId: props.voucher.id,
+HEAD:src/components/voucher/SettlementDesk.vue:446:    voucherId: d.voucherId,

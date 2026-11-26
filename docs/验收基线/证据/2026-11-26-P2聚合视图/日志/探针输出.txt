@@ -1,0 +1,128 @@
+# 探针原始输出（HEAD 9c98fd5 9c98fd5c8c5e66e3b38e8e3281a52549e1c8826a）
+# 命令：CARGO_TARGET_DIR=/tmp/t27-target cargo test -p voucher-api --test t27_probe -- --nocapture（HEAD worktree /tmp/t27/wt-final）
+   Compiling voucher-core v0.25.0 (/private/tmp/t27/wt-final/crates/voucher-core)
+   Compiling voucher-api v0.25.0 (/private/tmp/t27/wt-final/crates/voucher-api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.87s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/t27_probe.rs (/tmp/t27-target/debug/deps/t27_probe-8ab52cfd184c4080)
+
+running 1 test
+
+== 夹具 ==
+  parties=74 projects=63 ZC=ZC-2026-001
+
+== A1 全额：应收 100000 + 收款 60000/40000 各一笔 ==
+  document_create → id=doc-18eb85d542ce57b0-0 direction=receivable biz=工程款 amount=100000 adj=0 date=2026-11-26
+  payment_create → id=pay-18eb85d542d52db0-1 direction=in amount=60000 date=2026-11-26
+  payment_create → id=pay-18eb85d542dad300-2 direction=in amount=40000 date=2026-11-26
+  settlement_create → id=stl-18eb85d542df3be8-3 doc=doc-18eb85d542ce57b0-0 pay=pay-18eb85d542d52db0-1 amount=60000
+  settlement_create → id=stl-18eb85d542e1eb68-4 doc=doc-18eb85d542ce57b0-0 pay=pay-18eb85d542dad300-2 amount=40000
+  document_status → settled=100000 unsettled=0 status=已结清 code=settled
+  ARAP → receivable=100000 received=100000 unsettled=0 openDocs=0
+  视图 SQL 直查 → settled_cents=100000 unsettled_cents=0
+
+== A2 部分：应收 100000，核销 60000 ==
+  document_create → id=doc-18eb85d542eee3b8-5 direction=receivable biz=工程款 amount=100000 adj=0 date=2026-11-26
+  payment_create → id=pay-18eb85d542f298f0-6 direction=in amount=60000 date=2026-11-26
+  settlement_create → id=stl-18eb85d542f54870-7 doc=doc-18eb85d542eee3b8-5 pay=pay-18eb85d542f298f0-6 amount=60000
+  document_status → unsettled=40000 status=未结清 code=open
+  ARAP → unsettled=40000 openDocs=1
+
+== A3 超额被拒：在 A1 已结清单上再核销 100001 ==
+  payment_create → id=pay-18eb85d542fc0ed0-8 direction=in amount=200000 date=2026-11-26
+  错误码=invalid 原文=「无效操作: 超额核销：单据 doc-18eb85d542ce57b0-0 可核销余额 0 分（0.00 元），本次 100001 分」
+  核销行数 before=2 after=2
+
+== A4 抹零：应收 100000，核销 99800（差 200 分 = 2 元）==
+  document_create → id=doc-18eb85d543017d70-9 direction=receivable biz=工程款 amount=100000 adj=0 date=2026-11-26
+  payment_create → id=pay-18eb85d5430580c8-a direction=in amount=99800 date=2026-11-26
+  settlement_create → id=stl-18eb85d543084f88-b doc=doc-18eb85d543017d70-9 pay=pay-18eb85d5430580c8-a amount=99800
+  document_status → unsettled=200 status=待抹零 code=rounding
+  ARAP → unsettled=200（视图不自动抹零） openDocs=1
+  document_create → id=doc-18eb85d5430f8b18-c direction=receivable biz=工程款 amount=100000 adj=0 date=2026-11-26
+  payment_create → id=pay-18eb85d543163238-d direction=in amount=99799 date=2026-11-26
+  settlement_create → id=stl-18eb85d54319d000-e doc=doc-18eb85d5430f8b18-c pay=pay-18eb85d543163238-d amount=99799
+  边界对照（差 201 分）→ unsettled=201 code=open
+
+== A5 多收：应收 100000 + adj 20000 + 核销 100000 ==
+  document_create → id=doc-18eb85d5431cf0c8-f direction=receivable biz=工程款 amount=100000 adj=20000 date=2026-11-26
+  payment_create → id=pay-18eb85d543211360-10 direction=in amount=100000 date=2026-11-26
+  服务层拒绝（#98 上限 = amount−adj = 80000）→ invalid「无效操作: 超额核销：单据 doc-18eb85d5431cf0c8-f 可核销余额 80000 分（800.00 元），本次 100000 分」
+  document_create → id=doc-18eb85d5432499b8-11 direction=receivable biz=工程款 amount=100000 adj=20000 date=2026-11-26
+  payment_create → id=pay-18eb85d543287dd0-12 direction=in amount=80000 date=2026-11-26
+  settlement_create → id=stl-18eb85d5432b73a0-13 doc=doc-18eb85d5432499b8-11 pay=pay-18eb85d543287dd0-12 amount=80000
+  对照单核销到上限 80000 → unsettled=0 code=settled（上限=amount−adj，故多收只能来自历史/外部数据）
+  直写多收 100000 后 → unsettled=-20000 status=多收待处理 code=overpaid
+  ARAP → unsettled=-20000（负值保留，不取绝对值）
+
+== A6 跨期：doc_date=2026-10-05，核销=今天(2026-11-26) ==
+  document_create → id=doc-18eb85d543363588-14 direction=receivable biz=工程款 amount=100000 adj=0 date=2026-10-05
+  payment_create → id=pay-18eb85d5433a2558-15 direction=in amount=60000 date=2026-11-26
+  settlement_create → id=stl-18eb85d5433cf030-16 doc=doc-18eb85d543363588-14 pay=pay-18eb85d5433a2558-15 amount=60000
+  无期间（余额口径）→ 应收=100000 已收=60000 未收=40000
+  期间 2026-11-01..2026-12-01 → periodReceivable=0 periodReceived=60000
+
+== A8 未挂对象：party_code='' 的应收 50000 ==
+  document_create → id=doc-18eb85d5434c2e88-17 direction=receivable biz=工程款 amount=50000 adj=0 date=2026-11-26
+  aggregate_totals → unassignedReceivableDocs=1 unassignedPayableDocs=0 unassignedProjectDocs=0
+  ARAP 中 party_code='' 的行数=0 金额=0（应为 0/0）
+  该单据在 v_document_status 的未收=50000（未挂对象≠没发生）
+
+== A9 项目毛利：GY-2026-002 收入 100000（工程款）/ 成本 60000（材料）/ stock 50000 不计 ==
+  document_create → id=doc-18eb85d5435be5f8-18 direction=receivable biz=工程款 amount=100000 adj=0 date=2026-11-26
+  document_create → id=doc-18eb85d5435f9b30-19 direction=payable biz=材料 amount=60000 adj=0 date=2026-11-26
+  document_create → id=doc-18eb85d5436319b8-1a direction=stock biz=材料 amount=50000 adj=0 date=2026-11-26
+  v_project_pl → revenue=100000 cost=60000 gross=40000 margin_bp=Number(4000)
+  -- 硬口径①：同项目加电费应收 30000，项目收入不得变 --
+  document_create → id=doc-18eb85d543845588-1b direction=receivable biz=电费 amount=30000 adj=0 date=2026-11-26
+  加电费后 → revenue=100000 cost=60000 gross=40000
+  v_biz_type_role 电费 role='electricity' 行数=1
+  v_biz_type_role 业务 role='cost' 行数=1
+  -- 硬口径②：同项目加业务应付 10000，成本 60000→70000，毛利率 40%→30% --
+  document_create → id=doc-18eb85d5439729d8-1c direction=payable biz=业务 amount=10000 adj=0 date=2026-11-26
+  加业务成本后 → revenue=100000 cost=70000 gross=30000 margin_bp=Number(3000)
+  手算复算 → (revenue−adj)=100000 (cost−adj)=70000 (rev−cost)*10000/rev=3000（视图 margin_bp=Number(3000)）
+
+== A10 只有成本：GY-2026-003 仅成本 60000 ==
+  document_create → id=doc-18eb85d543a8f0a0-1d direction=payable biz=材料 amount=60000 adj=0 date=2026-11-26
+  v_project_pl → revenue=0 cost=60000 gross=-60000 margin_bp=Null
+  异常比率行数（|margin_bp|>1e8 视为溢出/除零伪值）=0
+
+== A11 电站（ZC=ZC-2026-001）：电费应收 30000、核销 10000；进账 50000、出账 20000 ==
+  document_create → id=doc-18eb85d543bf2438-1e direction=receivable biz=电费 amount=30000 adj=0 date=2026-11-26
+  payment_create → id=pay-18eb85d543c31fc0-1f direction=in amount=50000 date=2026-11-26
+  settlement_create → id=stl-18eb85d543c8d898-20 doc=doc-18eb85d543bf2438-1e pay=pay-18eb85d543c31fc0-1f amount=10000
+  payment_create → id=pay-18eb85d543cc6e90-21 direction=out amount=20000 date=2026-11-26
+  v_station_cash → elecRecv=30000 elecReceived=10000 elecUnsettled=20000 cashIn=50000 cashOut=20000 payback=Null
+  同项目 v_project_pl.revenue=0（电费不进项目收入）
+
+== A12 电表：meter_period_list ==
+  错误码=not_implemented 原文=「未实现: meter_period：P3 建表后开放」
+
+== A7 一致性：SUM(ARAP) == SUM(v_document_status)（party_code<>''）==
+  应收：ARAP=210401 状态视图=210401 差=0
+  应付：ARAP=130000 状态视图=130000 差=0
+  行内不变式违例行数=0
+
+== #102：document_list 按 voucherId 过滤（此前命令无此参数、返回整表）==
+  凭证 → id=1 no=T27-102
+  document_create（voucherId=1）→ id=doc-18eb85d5440b0600-22 voucherId=1
+  document_list(voucherId=1) → 1 行，其中 voucherId 值=[Some(1)]
+  document_list(无过滤) → 16 行（对照：过滤生效前会返回这么多）
+
+== #103：biz_type_list 单一数据源 ==
+  bizTypes(8) = ["工程款", "并网款", "材料", "施工", "业务", "运输", "上料", "电费"]
+  stockSubTypes(5) = ["领用出库", "采购入库", "退货入库", "盘亏", "盘盈"]
+
+== A13 幂等：同目录二次 CoreContext::init ==
+  三次 init 均成功；v_biz_type_role 行数=8
+
+== A14 空库：全新库三视图行数与空值 ==
+  ARAP=74 行，PL=63 行，STATION=63 行；NULL 金额行=0；金额合计=0
+
+== 全部 A1–A14 断言通过 ==
+test t27_acceptance_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+

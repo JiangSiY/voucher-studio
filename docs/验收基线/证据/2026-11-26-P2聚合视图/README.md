@@ -1,0 +1,176 @@
+# P2 聚合视图（核算）验收取证 —— A1–A14
+
+- 取证任务：t27（verifier）；零代码改动，只在临时数据目录/临时端口内跑。
+- 口径来源：`docs/方案-P2-聚合视图-一页计划.md` §2（视图 SQL）、§4.2（`aggregate.rs` 签名）、§5（命令）、§7（A1–A14）、§12（用户拍板 Q1–Q7）。
+- 用户拍板要点（决定手算基准）：Q1「业务属于成本」；Q2「电费另算」→ **电费不进项目毛利**；Q3 净额（`amount − adj`）；Q4 `payback_bp` 恒 `NULL`；Q6 不做期末勾稽；Q7 整数万分比。
+- 证据结构：本文件（逐条结论 + 手算基准）+ `日志/`（探针与 14 项门禁原始输出、前后对照、走查文本）+ `截图/`（真浏览器走查 PNG + 同页 JSON 快照）+ `源码/`（探针/前态探针/造数脚本，均为临时文件留档，未入库为 `.rs`）。
+
+## 0. 状态
+
+| 项 | 结果 |
+|---|---|
+| 取证基线 | **HEAD `9c98fd5`**（`9c98fd5c8c5e66e3b38e8e3281a52549e1c8826a`，t25 命令层收口）；探针/门禁/走查都在该提交的干净树上跑，工作树当时只有本证据目录未跟踪 |
+| A1–A14 | **13 条通过 + A5 两段取证通过**（A5 按计划字面「核销 100000」会被 #98 上限拒绝，见 §4 A5 与 §8.1） |
+| 三条硬口径 | **全部通过**：电费不进项目收入、业务算成本、毛利率可复算（§4 A9 三条断言 + §2） |
+| 门禁 14 项 | **全 exit 0**（§5；非 CI 669/0/2、CI 671/0/0、前端 58 文件 351 例、audit FAIL 0｜WARN 6） |
+| 浏览器走查 | **通过**（§6：三块数据、抽屉开合、未挂合计、空态；console 0 error） |
+| #102 / #103 | 前后对照见 §7；**#102 后端已还清，前端只有核销台用上，数据页仍是整表 500 条（§8.2）** |
+| 总判 | **能签**：数据层口径与手算逐条一致；两条非阻塞观察（§8）请队长拍板是否转挂账 |
+
+## 1. 手工计算基准（先算好，再用实现核对；不是拿实现的结果当基准）
+
+夹具统一：临时库（`CoreContext::init(Some(tmp))`），金额单位**分**；单号/对象码用 P1 种子里的真实码。
+
+| # | 造数 | 手算应得 | 用哪个视图/命令核 |
+|---|---|---|---|
+| A1 全额 | 应收 `100000`（party=08-001 蒋永辉）；收款 `60000` + `40000` 两笔，各全额核销 | `settled=100000`、`unsettled=0`、`status_code=settled`；ARAP：`receivable_unsettled_cents=0`、`received_cents=100000` | `v_document_status` + `v_counterparty_arap` + `counterparty_arap_list` |
+| A2 部分 | 应收 `100000`，核销 `60000` 一笔 | `unsettled=40000`、`status_code=open`；ARAP `receivable_unsettled_cents=40000`、`receivable_open_docs=1` | 同上 |
+| A3 超额被拒 | 在 A1 之上再核销 `100001`（单据已结清，可核销 0） | `settle` 返回 `Invalid`，文案含「可核销余额 0 分」（P1 原文为「超额核销：单据 … 可核销余额 0 分（0.00 元），本次 100001 分」）；`settlements` 行数仍为 2（A1 的两笔），不新增 | `settlement_create` + `SELECT COUNT(*) FROM settlements` |
+| A4 抹零 | 应收 `100000`，核销 `99800`（差 `200` 分 = 2 元） | `unsettled=200`、`status_code=rounding`（`ABS(200) ≤ 200`）；ARAP 未收仍 **200**（视图不自动抹零）；`receivable_open_docs=1`（rounding 计入 open） | 同上 |
+| A5 多收 | 应收 `100000` + `adj_cents=20000`（原因：「合同外增项」，t13 起 adj≠0 必须写原因）+ 核销 `100000` | `unsettled = 100000 − 20000 − 100000 = −20000`、`status_code=overpaid`；ARAP `receivable_unsettled_cents=−20000`（**负值保留**） | 同上 |
+| A6 跨期 | 单据 `doc_date=2026-10-05`，核销 `settled_at=2026-11-02`；查询期间 `2026-11-01..2026-12-01` | 无期间：未收 = 差额；有期间：`period_received_cents=核销额`、`period_receivable_cents=0`；页面文案「本期发生额≠余额变动」由前端测试断言（本任务核数字） | `counterparty_arap_list` 的 `period*` 列 |
+| A7 一致性 | 任意夹具（用 A1+A2+A5+A8 的混合库） | `SUM(v_counterparty_arap.receivable_unsettled_cents) == SUM(v_document_status.unsettled_cents WHERE direction='receivable' AND party_code<>'')`；应付对称 | 纯 SQL |
+| A8 未挂对象 | 建一张 `party_code=''` 的应收 `50000` | ARAP 不出现该金额（`party_code<>''` 过滤）；`aggregate_totals.unassigned_receivable_docs=1`（且金额不进任何对象行） | `v_counterparty_arap` + `aggregate_totals` |
+| A9 项目毛利 | 项目 `GY-2026-001`：收入 `100000`（`biz_type=工程款`，direction=receivable）、成本 `60000`（`biz_type=材料`，direction=payable）；另建 `direction='stock'` 的 `50000` | `revenue_cents=100000`、`cost_cents=60000`、`gross_profit_cents=40000`、`margin_bp=4000`；stock 单据**不计**（毛利仍 40000） | `v_project_pl` + `project_pl_list` |
+| A10 只有成本 | 项目上只有成本 `60000`，无收入 | `gross_profit_cents=−60000`、`margin_bp IS NULL`（不除零、不出现 Infinity/NaN） | 同上 |
+| A11 电站 | `type='ZC'` 项目：电费应收 `30000`、核销 `10000`；`payments` 进账 `50000`、出账 `20000` | `electricity_unsettled_cents=20000`、`cash_in_cents=50000`、`cash_out_cents=20000`、`payback_bp IS NULL`（Q4） | `v_station_cash` + `station_cash_list` |
+| A12 电表 | `meter_period_list` / `aggregate::meter_period` | `Err(NotImplemented)`；API 错误码 `not_implemented`（不是 500、不是空数组） | 命令层 |
+| A13 幂等 | 连调两次 `schema::init` | 第二次不报错；`SELECT COUNT(*) FROM v_biz_type_role` 恒为 8 | 纯 SQL |
+| A14 空库 | 全新库（无单据） | `v_counterparty_arap` 74 行、`v_project_pl` 63 行、`v_station_cash` 63 行；金额列全 `0`、无 `NULL` | 纯 SQL |
+
+> A14 的「三视图各返回 74/63 行」按主数据行数：ARAP 以 `parties`（74）为左表，项目两视图以 `projects`（63）为左表。
+
+## 2. 三条口径的独立证据（用户拍板项，不与实现共用推理）
+
+1. **电费不进项目收入**：`v_project_pl.revenue_cents` 只含 `biz_type IN ('工程款','并网款')`。取证方式：①在 A9 夹具里追加一张 `biz_type='电费'` 的应收 `30000`，断言项目 `revenue_cents` **仍为 100000**（不是 130000）；②`SELECT biz_type, role FROM v_biz_type_role` 中 `电费` 的 role 不是 `revenue`（代码按拍板取 `neutral`/单列）；③`grep` 视图 SQL 确认 `revenue` 分支不含「电费」。
+2. **业务算成本**：`v_biz_type_role` 里 `业务` 的 role = `cost`；在 A9 夹具追加一张 `biz_type='业务'` 的应付 `10000`，断言 `cost_cents=70000`、`gross_profit_cents` 由 40000 降到 30000。
+3. **「业务」= 成本后毛利率变化可复算**：加业务成本前后 `margin_bp` 分别为 `4000`（40.00%）与 `3000`（30.00%）；手算 `(100000−60000)/100000=40%`、`(100000−70000)/100000=30%`，与视图一致；且 `margin_bp` 为整数万分比（Q7）。
+
+## 3. #99 观察（WPS 用例脆弱性，与本批改动无关）
+
+- web-dev 报：同一棵树非 CI 口径 `cargo test --workspace --no-fail-fast` 出现 `661 passed / 8 failed / 2 ignored`，8 红全是 `services::wps_p2::tests::p2_*`（`P2_E_TIMEOUT`、「应只有一个进程取得资格」）；CI 口径（`-- --include-ignored`）同树 0 红。
+- 本条在 #99 已登记；本次取证按「如实记录复现次数 + 两口径差异 + 与本批改动无关的判据」处理，**不改断言**。复现记录见 §5 门禁结果与 `日志/test-workspace*.txt`。
+
+
+## 4. A1–A14 逐条结果
+
+运行环境：HEAD `9c98fd5` 的独立 worktree `/tmp/t27/wt-final`，`CARGO_TARGET_DIR=/tmp/t27-target`，命令
+`cargo test -p voucher-api --test t27_probe -- --nocapture`（临时探针，跑完即删除，源码见 `源码/探针源码.rs.txt`），
+原始输出 `日志/探针输出.txt`（`test result: ok. 1 passed; 0 failed`）。所有造数都走真实命令层（`document_create` /
+`payment_create` / `settlement_create`），SQL 校验直查 sqlite。
+
+| # | 手算基准 | 实测 | 判定 |
+|---|---|---|---|
+| A1 | 应收 1000，收款 600+400 → 未结 0、已结清 | `settled=100000/unsettled=0/status=已结清`；ARAP 100000/100000/0、openDocs 0；视图 SQL 同值 | 通过 |
+| A2 | 应收 1000，核销 600 → 未结 400 未结清 | `unsettled=40000/status=未结清`；ARAP 40000、openDocs 1 | 通过 |
+| A3 | 已结清单再核销 1000.01 → 拒，报可核销余额 | `invalid`：`超额核销：单据 … 可核销余额 0 分（0.00 元），本次 100001 分`；核销行 2→2 不变 | 通过 |
+| A4 | 差 200 分（2 元）→ 待抹零；差 201 分 → 未结清 | `unsettled=200/待抹零(rounding)`；边界对照 201 → `open`；ARAP 未收仍 200（视图不自动抹零） | 通过 |
+| A5 | 应收 1000 + adj 200 + 核销 1000 → −200 多收 | 计划字面写法被 **#98 上限（amount−adj=80000）**拒绝（见 §8.1）；对照单核销到上限 80000 → settled；**直写 100000 后** `unsettled=-20000/多收待处理(overpaid)`，ARAP 负值 −20000 原样保留 | 通过（两段取证） |
+| A6 | 单据 10-05、核销 11-02 属期间 11-01..12-01 | 无期间：应收 100000/已收 60000/未收 40000；期间过滤 → `periodReceivable=0 periodReceived=60000` | 通过 |
+| A7 | SUM(ARAP) == SUM(v_document_status)（有对象部分） | 应收 210401 = 210401（差 0）；应付 130000 = 130000（差 0）；行内不变式违例 0 行 | 通过 |
+| A8 | 未挂对象的单据不进 ARAP，但计入 totals | `unassignedReceivableDocs=1`；ARAP 中 `party_code=''` 行 0/金额 0；该单在状态视图未收 50000 | 通过 |
+| A9 | 1000 工程款 / 600 材料 → 毛利 400、40%；加电费不变；加业务 100 → 毛利 300、30% | `revenue=100000 cost=60000 gross=40000 margin_bp=4000`；加电费 30000 后仍 `100000/60000/40000`；加业务 10000 后 `cost=70000 gross=30000 margin_bp=3000`；手算复算一致；`stock 50000` 不计入 | 通过（三条硬口径） |
+| A10 | 只有成本 600 → 毛利 −600、比率 NULL 不除零 | `revenue=0 cost=60000 gross=-60000 margin_bp=Null`；`|margin_bp|>1e8` 的伪值行 0 | 通过 |
+| A11 | 电费应收 300 核销 100 → 缺口 200；现金 500/200；回本率 NULL | `elecRecv=30000 elecReceived=10000 elecUnsettled=20000 cashIn=50000 cashOut=20000 payback=Null`；同项目 `v_project_pl.revenue=0` | 通过 |
+| A12 | 电表未建表 → not_implemented | `未实现: meter_period：P3 建表后开放`（错误码 `not_implemented`） | 通过 |
+| A13 | 同目录二次 init 幂等，角色表恒 8 行 | 三次 `CoreContext::init` 均成功；`v_biz_type_role` 行数 8 | 通过 |
+| A14 | 空库三视图按主数据行数出行、金额 0 无 NULL | ARAP 74 行 / PL 63 行 / STATION 63 行；NULL 金额行 0；金额合计 0 | 通过 |
+
+补充说明（判定依据，不是自述）：
+
+- A3 的「核销行数 before=2 after=2」是拒绝后直查 `settlements` 计数，证明**拒绝不落半截数据**。
+- A4 的 200 分容差是「状态判定」容差，不是「视图金额」容差：`v_document_status.unsettled_cents` 仍返回 200，ARAP 也仍算 200 未收——与 §2.1 口径一致。
+- A5 的两段：第一段证明**服务层按 #98 上限拒绝**（与验收②同源），第二段把历史/外部多收数据直接写进 `settlements`（先建 `payments` 行避免外键失败），证明**视图对负未收不取绝对值、状态为「多收待处理」**。
+- A8 的 `party_code=''` 单据用 `aggregate_totals` 的 `unassignedReceivableDocs` 计数，视图侧 0 行/0 金额。
+
+## 5. 门禁 14 项（HEAD `9c98fd5`，全 exit 0）
+
+原始日志在 `日志/`（同名 `.txt`），汇总 `日志/门禁汇总.txt`、关键数字 `日志/门禁关键数字.txt`。
+
+| # | 门 | exit | 关键输出 |
+|---|---|---|---|
+| 1 | `npm run typecheck` | 0 | `vue-tsc --noEmit` 无输出 |
+| 2 | `npm run lint` | 0 | eslint 无告警 |
+| 3 | `npm run format:check` | 0 | `All matched files use Prettier code style!` |
+| 4 | `npm run test` | 0 | `Test Files 58 passed (58)`、`Tests 351 passed (351)` |
+| 5 | `npm run build` | 0 | `✓ built in 1.41s` |
+| 6 | `cargo fmt --all --check` | 0 | 无 diff |
+| 7 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 仅 `proc-macro-error2 v2.0.1` future-incompat 提示 |
+| 8 | `cargo test --workspace --no-fail-fast` | 0 | **669 passed / 0 failed / 2 ignored**（41 个 test 二进制） |
+| 9 | 同 + `-- --include-ignored`（CI 口径） | 0 | **671 passed / 0 failed / 0 ignored** |
+| 10 | `bash scripts/guards.sh --selftest` | 0 | `门禁脚本自证通过` |
+| 11 | `bash scripts/guards.sh layering` | 0 | 分层检查通过 |
+| 12 | `bash scripts/guards.sh platform` | 0 | 平台检查通过（无 Tauri / OpenCV 残留） |
+| 13 | `bash scripts/guards.sh web` | 0 | `Web 四门 + 文档防回潮全部通过`（`WPS 9 文件 134 例`） |
+| 14 | `bash scripts/audit.sh --fast` | 0 | **FAIL 0 ｜ WARN 6**（既有 6 条，未新增） |
+
+## 6. 真浏览器走查（临时数据目录 + 临时端口，未碰生产）
+
+- 造数：`/tmp/t27/seed.rs`（临时 test，`VOUCHER_T27_UI_DIR=/tmp/t27/ui-data`）用命令层建出 A1/A2/A4/A8/A9/A10/A11 夹具，输出见 `日志/造数输出.txt`。
+- 起服务：`CENTER_DATA_DIR=/tmp/t27/ui-data CENTER_ADDR=127.0.0.1:8821`（有数据）与 `CENTER_DATA_DIR=/tmp/t27/ui-empty … :8822`（空库），`CENTER_PASSWORD`/`CENTER_SECRETS_FILE` 均为临时值，`/api/health` 200；跑完即 kill（`日志/临时服务端启动日志.txt`）。
+- 浏览器：Playwright（仓库自带 `node_modules/playwright`），真实点击 tab/行/chip，截图为 2x（`截图/*.png`），同页数据落 `截图/*.json`；文本日志 `日志/浏览器走查-有数据.txt`、`-空库.txt`、`-筛选空态.txt`。
+
+| 检查项 | 实测 |
+|---|---|
+| 三块数据（往来应收应付） | 74 行；`01-001` 应收 2,300.00 / 已收 600.00 / 未收 1,700.00 / 应付 1,300.00 / 净 400.00 / 未结 6 张；`08-001` 未收 200.00；`02-001` 未收 2.00（A4 抹零） |
+| 三块数据（项目毛利） | 63 行；`GY-2026-001` 3,500.00 / 0.00 / 100.00%；`GY-2026-002` 1,000.00 / 700.00 / 300.00 / 30.00%；`GY-2026-003` 毛利率「—」 |
+| 三块数据（电站电费） | 63 行；`GY-2026-002` 电费缺口 300.00；`ZC-2026-001` 电费应收 300.00 / 已收 100.00 / 缺口 200.00 / 进账 500.00 / 出账 200.00 / 回本率「—」 |
+| 未挂合计 | 底部「未挂往来对象的单据 1 张应收 0 张应付 · 未挂项目的单据 0 张 · 未结净额合计（全部对象）602.00」 |
+| 抽屉开合 | 点电站页首行 → `.dd-panel[role=dialog]` 标题「博野县云纤纺织有限公司」、副标「GY-2026-002 · 工商业安装」，正文含「电费应收300.00…项目成本700.00回本率—（回本率需等 P4…P2 恒为「—」）」；点「关闭」后 `drawerPresentAfterClose=false` |
+| 期间筛选 | 点「本月」→ 合计追加「本期发生额≠余额变动，二者不勾稽（Q6）」 |
+| 空态 | 空库三视图仍 74/63/63 行全 0（A14 口径，**不是空表**）；搜索「不存在的对象zzz」→ 0 行 + 「该筛选下没有数据 / 换一个期间或去掉筛选再试。」且合计仍在（截图 `07-arap-筛选空态.png`） |
+| 控制台 | 有数据/空库/筛选空态三次走查 `console errors = []` |
+
+## 7. #102 / #103 前后对照（同一套断言，改前/改后各跑一次）
+
+前态取 `d60c7a3`（P2 视图/命令落地前的计划提交）的 worktree `/tmp/t27/wt-before`，命令
+`cargo test -p voucher-api --test t27_before -- --nocapture`，原始输出 `日志/前态-102-103-探针.txt`、源码 `源码/前态探针源码.rs.txt`。
+
+| 项 | 改前（`d60c7a3`） | 改后（`9c98fd5`） |
+|---|---|---|
+| `document_list({"voucherId":1})` | 参数被忽略，**整表 2 行**返回 | 只返回该凭证 1 行（`voucherId=[Some(1)]`）；无过滤对照 16 行 |
+| 前端数据页取数 | `src/pages/DataPage.vue:524-536` `api.documentList({limit:500})` 整表自建索引；注释「document_list 没有按凭证过滤的入参」已过期 | 核销台 `src/components/voucher/SettlementDesk.vue:256` 已带 `voucherId`；数据页**仍是整表 500**（§8.2） |
+| `biz_type_list` | `unknown_command「未知命令：biz_type_list」` | `bizTypes(8)` / `stockSubTypes(5)` 正常返回 |
+| 前端白名单来源 | `SettlementDesk.vue:43` 硬编码 `BIZ_TYPES` | 改为命令取数（`bizTypes`） |
+
+`git grep` 层面前后证据：`日志/102-103-前后对照-grep.txt`。
+
+## 8. 观察与非阻塞发现
+
+### 8.1 A5 与计划字面不一致（口径差异，已在 #98 登记）
+
+计划 A5 写「adj 20000 + 核销 100000 → −20000」，但 #98 之后服务层上限是 `amount − adj`（本单 80000），
+所以**正常命令路径无法造出多收**；多收只能来自历史迁移/外部数据。本次按「服务层拒绝（证据保留）+ 直写 settlements
+验证视图口径」两段取证，视图行为与 §2.1 手算完全一致。若要让 A5 可正常造出，需要业务上允许「核销额 > amount−adj」，
+这属规则变更，不在本批范围。
+
+### 8.2 #102 前端只还了一半
+
+后端 `document_list` 已支持 `voucherId`，核销台也已用上；但 `src/pages/DataPage.vue:524-536` 仍是
+`api.documentList({ limit: 500 })` 整表拉取后按 `voucherId` 建索引，注释还写着「document_list 没有按凭证过滤的入参」。
+影响：单据超过 500 张时，列表「单据状态」列会缺（不是算错，是取不到）。建议后续批次改成按当前页凭证 id 过滤。
+
+### 8.3 #99 WPS 用例脆弱性（与本批无关，如实复现）
+
+同一棵树非 CI 口径 `cargo test --workspace --no-fail-fast` 结果：**这次 669 passed / 0 failed / 2 ignored，未复现 8 红**；
+CI 口径 671/0/0。web-dev 报的 8 红（`services::wps_p2::tests::p2_*`，`P2_E_TIMEOUT`）本轮未出现，仍按 #99 保留观察，
+不改断言、不改用例。
+
+## 9. 复跑方式
+
+```bash
+# 1) 探针（零代码改动：跑完删掉临时测试文件）
+git worktree add /tmp/t27/wt-final 9c98fd5
+cp 源码/探针源码.rs.txt /tmp/t27/wt-final/crates/voucher-api/tests/t27_probe.rs
+cd /tmp/t27/wt-final && CARGO_TARGET_DIR=/tmp/t27-target \
+  cargo test -p voucher-api --test t27_probe -- --nocapture
+
+# 2) 门禁 14 项：见 日志/门禁汇总.txt 中每条的 exit 与日志文件
+bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && \
+bash scripts/guards.sh platform && bash scripts/guards.sh web
+bash scripts/audit.sh --fast
+
+# 3) 浏览器走查：造数（源码/造数源码.rs.txt）→ 起 center-server（临时 CENTER_DATA_DIR + 临时端口）→ Playwright
+```
+
+（本轮所有服务与临时 worktree 已清理；`/tmp/t27/*` 为一次性产物，仓库内只保留本目录的日志/截图/源码文本。）

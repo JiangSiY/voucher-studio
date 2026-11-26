@@ -1,0 +1,82 @@
+//! 前态探针（临时）：在 d60c7a3（#102/#103 修复前）上直调命令层，证明
+//! ① document_list 传 voucherId 也不会过滤（整表返回）② biz_type_list 不存在。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!("voucher-t27-before-secrets-{}.json", std::process::id())),
+        );
+    });
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path { &self.0 }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    dispatch(ctx, cmd, args).unwrap_or_else(|e| panic!("{cmd} 失败：{} {}", e.code, e.message))
+}
+
+#[test]
+fn t27_before_102_103() {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t27-before");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+
+    println!("\n== 前态 HEAD ==");
+    println!("  （由外部 git rev-parse 记录，见日志首行）");
+
+    // 建两张单据，其中一张挂凭证
+    let v = ok(&ctx, "create_memo_voucher", json!({"newVoucher": {
+        "voucherNo": "T27-BEFORE", "voucherDate": "2026-11-26", "description": "前态探针", "amountCents": 0,
+    }}));
+    let vid = v["id"].as_i64().unwrap();
+    println!("  凭证 id={vid}");
+    let base = |voucher: Option<i64>, note: &str| {
+        let mut a = json!({
+            "direction": "receivable", "bizType": "工程款", "docDate": "2026-11-26",
+            "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": 10_000, "note": note,
+        });
+        if let Some(id) = voucher { a["voucherId"] = json!(id); }
+        a
+    };
+    let d1 = ok(&ctx, "document_create", base(Some(vid), "挂凭证"));
+    let d2 = ok(&ctx, "document_create", base(None, "不挂凭证"));
+    println!("  建单 → {} / {}", d1["document"]["id"], d2["document"]["id"]);
+
+    let filtered = ok(&ctx, "document_list", json!({"voucherId": vid}));
+    let n = filtered.as_array().unwrap().len();
+    println!("  document_list(voucherId={vid}) → {n} 行（前态：参数被忽略，整表返回）");
+    assert_eq!(n, 2, "前态应返回整表（证明 voucherId 过滤尚未实现）");
+
+    let bt = dispatch(&ctx, "biz_type_list", json!({}));
+    match bt {
+        Ok(v) => println!("  biz_type_list → {v}（不应出现：前态无此命令）"),
+        Err(e) => println!("  biz_type_list → 错误 {}「{}」（前态无此命令）", e.code, e.message),
+    }
+    assert!(dispatch(&ctx, "biz_type_list", json!({})).is_err());
+
+    // 前端仍自带 BIZ_TYPES 副本（源码证据）：打印文件与行号由外部 grep 记录
+    println!("  前端源码副本证据见 日志/103-前态-前端副本.txt");
+
+    println!("\n== 前态探针完成 ==");
+}

@@ -1,0 +1,88 @@
+//! t27 浏览器走查用造数（临时）：把 A1/A2/A4/A8/A9/A11 的夹具写进指定数据目录，
+//! 供核算页三块表格显示真实数值。用法：VOUCHER_T27_UI_DIR=/tmp/t27/ui-data cargo test -p voucher-api --test t27_seed -- --nocapture
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    dispatch(ctx, cmd, args).unwrap_or_else(|e| panic!("{cmd} 失败：{} {}", e.code, e.message))
+}
+
+fn doc(ctx: &CoreContext, direction: &str, biz: &str, party: &str, project: &str, amount: i64, adj: i64, date: &str) -> String {
+    let mut a = json!({
+        "direction": direction, "bizType": biz, "docDate": date,
+        "partyCode": party, "projectCode": project, "amountCents": amount, "note": "t27 浏览器走查造数",
+    });
+    if adj != 0 { a["adjCents"] = json!(adj); a["adjReason"] = json!("验收造数"); }
+    ok(ctx, "document_create", a)["document"]["id"].as_str().unwrap().to_string()
+}
+
+fn pay(ctx: &CoreContext, direction: &str, party: &str, project: &str, amount: i64, date: &str) -> String {
+    ok(ctx, "payment_create", json!({
+        "direction": direction, "payDate": date, "account": "农行",
+        "amountCents": amount, "partyCode": party, "projectCode": project, "note": "t27 浏览器走查造数",
+    }))["payment"]["id"].as_str().unwrap().to_string()
+}
+
+fn settle(ctx: &CoreContext, d: &str, p: &str, amount: i64) {
+    ok(ctx, "settlement_create", json!({"documentId": d, "paymentId": p, "amountCents": amount, "note": "t27 核销"}));
+}
+
+#[test]
+fn seed_ui_fixtures() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var("CENTER_SECRETS_FILE", "/tmp/t27/secrets.json");
+    });
+    let dir = std::env::var("VOUCHER_T27_UI_DIR").expect("需要 VOUCHER_T27_UI_DIR");
+    let ctx = CoreContext::init(Some(std::path::PathBuf::from(&dir))).unwrap();
+
+    // A1 全额（08-001 蒋永辉）
+    let d1 = doc(&ctx, "receivable", "工程款", "08-001", "GY-2026-001", 100_000, 0, "2026-11-26");
+    let p1 = pay(&ctx, "in", "08-001", "GY-2026-001", 60_000, "2026-11-26");
+    let p2 = pay(&ctx, "in", "08-001", "GY-2026-001", 40_000, "2026-11-26");
+    settle(&ctx, &d1, &p1, 60_000);
+    settle(&ctx, &d1, &p2, 40_000);
+
+    // A2 部分（01-001）
+    let d2 = doc(&ctx, "receivable", "工程款", "01-001", "GY-2026-001", 100_000, 0, "2026-11-26");
+    let p3 = pay(&ctx, "in", "01-001", "GY-2026-001", 60_000, "2026-11-26");
+    settle(&ctx, &d2, &p3, 60_000);
+
+    // A4 抹零（02 类第一个）
+    let p4code = ok(&ctx, "party_list", json!({"category": "02"}))[0]["code"].as_str().unwrap().to_string();
+    let d4 = doc(&ctx, "receivable", "工程款", &p4code, "GY-2026-001", 100_000, 0, "2026-11-26");
+    let p4 = pay(&ctx, "in", &p4code, "GY-2026-001", 99_800, "2026-11-26");
+    settle(&ctx, &d4, &p4, 99_800);
+
+    // A8 未挂对象
+    let _d8 = doc(&ctx, "receivable", "工程款", "", "GY-2026-001", 50_000, 0, "2026-11-26");
+
+    // A9 项目毛利（GY-2026-002）
+    let _rev = doc(&ctx, "receivable", "工程款", "01-001", "GY-2026-002", 100_000, 0, "2026-11-26");
+    let _cost = doc(&ctx, "payable", "材料", "01-001", "GY-2026-002", 60_000, 0, "2026-11-26");
+    let _elec = doc(&ctx, "receivable", "电费", "01-001", "GY-2026-002", 30_000, 0, "2026-11-26");
+    let _biz = doc(&ctx, "payable", "业务", "01-001", "GY-2026-002", 10_000, 0, "2026-11-26");
+
+    // A10 只有成本（GY-2026-003）
+    let _cost10 = doc(&ctx, "payable", "材料", "01-001", "GY-2026-003", 60_000, 0, "2026-11-26");
+
+    // A11 电站（ZC-2026-001）
+    let zc = ok(&ctx, "project_master_list", json!({"type": "ZC"}))[0]["code"].as_str().unwrap().to_string();
+    let elec = doc(&ctx, "receivable", "电费", "08-001", &zc, 30_000, 0, "2026-11-26");
+    let cin = pay(&ctx, "in", "08-001", &zc, 50_000, "2026-11-26");
+    settle(&ctx, &elec, &cin, 10_000);
+    let _cout = pay(&ctx, "out", "08-001", &zc, 20_000, "2026-11-26");
+
+    let arap = ok(&ctx, "counterparty_arap_list", json!({"limit": 5}));
+    let pl = ok(&ctx, "project_pl_list", json!({"onlyWithActivity": true, "limit": 5}));
+    let st = ok(&ctx, "station_cash_list", json!({"onlyWithActivity": true, "limit": 5}));
+    let totals = ok(&ctx, "aggregate_totals", json!({}));
+    println!("造数完成 dir={dir}");
+    println!("ARAP 前 5：{arap}");
+    println!("PL 前 5：{pl}");
+    println!("STATION 前 5：{st}");
+    println!("TOTALS：{totals}");
+}

@@ -1,0 +1,482 @@
+//! t27 验收探针（临时文件，跑完即删，不入库）。
+//! A1–A14 + 三条用户拍板口径的独立断言；尽量走 dispatch（命令层），
+//! 只有服务层明确拒绝的账实状态（A5 多收）才直写 settlements 行，并同时留「服务层拒绝」证据。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!("voucher-t27-probe-secrets-{}.json", std::process::id())),
+        );
+    });
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path { &self.0 }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t27-probe");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, voucher_api::ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    match call(ctx, cmd, args) {
+        Ok(v) => v,
+        Err(e) => panic!("命令 {cmd} 失败：{} {}", e.code, e.message),
+    }
+}
+
+fn s(v: &Value) -> String { v.as_str().unwrap_or_default().to_string() }
+fn i(v: &Value) -> i64 { v.as_i64().unwrap_or(-999_999) }
+
+fn q_i64(ctx: &CoreContext, sql: &str) -> i64 {
+    ctx.db
+        .with_conn(|c| {
+            c.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map_err(voucher_core::CoreError::from)
+        })
+        .unwrap()
+}
+
+fn exec(ctx: &CoreContext, sql: &str) {
+    ctx.db
+        .with_conn(|c| {
+            c.execute(sql, []).map_err(voucher_core::CoreError::from)?;
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn doc(ctx: &CoreContext, direction: &str, biz: &str, party: &str, project: &str, amount: i64, adj: i64, date: &str, sub: Option<&str>) -> String {
+    let mut args = json!({
+        "direction": direction, "bizType": biz, "docDate": date,
+        "partyCode": party, "projectCode": project,
+        "amountCents": amount, "note": "t27 探针",
+    });
+    if adj != 0 {
+        args["adjCents"] = json!(adj);
+        args["adjReason"] = json!("验收造数：合同外增项/优惠");
+    }
+    if let Some(st) = sub {
+        args["subType"] = json!(st);
+    }
+    let out = ok(ctx, "document_create", args);
+    let id = s(&out["document"]["id"]);
+    println!("  document_create → id={id} direction={direction} biz={biz} amount={amount} adj={adj} date={date}");
+    id
+}
+
+fn pay(ctx: &CoreContext, direction: &str, party: &str, project: &str, amount: i64, date: &str) -> String {
+    let out = ok(ctx, "payment_create", json!({
+        "direction": direction, "payDate": date, "account": "农行",
+        "amountCents": amount, "partyCode": party, "projectCode": project, "note": "t27 探针",
+    }));
+    let id = s(&out["payment"]["id"]);
+    println!("  payment_create → id={id} direction={direction} amount={amount} date={date}");
+    id
+}
+
+fn settle(ctx: &CoreContext, doc_id: &str, pay_id: &str, amount: i64) -> Value {
+    let out = ok(ctx, "settlement_create", json!({
+        "documentId": doc_id, "paymentId": pay_id, "amountCents": amount, "note": "t27 核销",
+    }));
+    println!("  settlement_create → id={} doc={doc_id} pay={pay_id} amount={amount}", s(&out["id"]));
+    out
+}
+
+fn status(ctx: &CoreContext, doc_id: &str) -> Value {
+    ok(ctx, "document_status", json!({"id": doc_id}))
+}
+
+fn arap_of(ctx: &CoreContext, party: &str) -> Value {
+    let rows = ok(ctx, "counterparty_arap_list", json!({"partyCode": party, "limit": 5}));
+    let arr = rows.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "ARAP 应恰有一行：{rows}");
+    arr[0].clone()
+}
+
+fn pl_of(ctx: &CoreContext, project: &str) -> Value {
+    let rows = ok(ctx, "project_pl_list", json!({"limit": 500}));
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["projectCode"] == project)
+        .unwrap_or_else(|| panic!("项目 {project} 不在 project_pl_list"))
+        .clone()
+}
+
+fn station_of(ctx: &CoreContext, project: &str) -> Value {
+    let rows = ok(ctx, "station_cash_list", json!({"limit": 500}));
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["projectCode"] == project)
+        .unwrap_or_else(|| panic!("项目 {project} 不在 station_cash_list"))
+        .clone()
+}
+
+#[test]
+fn t27_acceptance_probe() {
+    let (_d, ctx) = ctx();
+    let parties = ok(&ctx, "party_list", json!({}));
+    let parties = parties.as_array().unwrap();
+    let pick = |cat: &str| -> String {
+        parties
+            .iter()
+            .find(|p| p["category"] == cat)
+            .unwrap_or_else(|| panic!("主数据缺类别 {cat}"))["code"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let p_a1 = "08-001".to_string();
+    let p_a2 = pick("01");
+    let p_a4 = pick("02");
+    let p_a5 = pick("03");
+    let p_a6 = pick("04");
+    let projects = ok(&ctx, "project_master_list", json!({}));
+    let projects = projects.as_array().unwrap();
+    let zc = projects
+        .iter()
+        .find(|p| p["type"] == "ZC")
+        .expect("主数据应含 ZC 电站项目")["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    println!("\n== 夹具 ==\n  parties={} projects={} ZC={zc}", parties.len(), projects.len());
+
+    // ---------------- A1 全额 ----------------
+    println!("\n== A1 全额：应收 100000 + 收款 60000/40000 各一笔 ==");
+    let d1 = doc(&ctx, "receivable", "工程款", &p_a1, "GY-2026-001", 100_000, 0, "2026-11-26", None);
+    let pay1 = pay(&ctx, "in", &p_a1, "GY-2026-001", 60_000, "2026-11-26");
+    let pay2 = pay(&ctx, "in", &p_a1, "GY-2026-001", 40_000, "2026-11-26");
+    settle(&ctx, &d1, &pay1, 60_000);
+    settle(&ctx, &d1, &pay2, 40_000);
+    let st1 = status(&ctx, &d1);
+    println!("  document_status → settled={} unsettled={} status={} code={}", i(&st1["settledCents"]), i(&st1["unsettledCents"]), s(&st1["status"]), s(&st1["statusCode"]));
+    assert_eq!(i(&st1["settledCents"]), 100_000);
+    assert_eq!(i(&st1["unsettledCents"]), 0);
+    assert_eq!(s(&st1["statusCode"]), "settled");
+    assert_eq!(s(&st1["status"]), "已结清");
+    let a1 = arap_of(&ctx, &p_a1);
+    println!("  ARAP → receivable={} received={} unsettled={} openDocs={}", i(&a1["receivableCents"]), i(&a1["receivedCents"]), i(&a1["receivableUnsettledCents"]), i(&a1["receivableOpenDocs"]));
+    assert_eq!(i(&a1["receivedCents"]), 100_000);
+    assert_eq!(i(&a1["receivableUnsettledCents"]), 0);
+    let view_sql = q_i64(&ctx, &format!("SELECT settled_cents FROM v_document_status WHERE document_id='{d1}'"));
+    let view_un = q_i64(&ctx, &format!("SELECT unsettled_cents FROM v_document_status WHERE document_id='{d1}'"));
+    println!("  视图 SQL 直查 → settled_cents={view_sql} unsettled_cents={view_un}");
+
+    // ---------------- A2 部分 ----------------
+    println!("\n== A2 部分：应收 100000，核销 60000 ==");
+    let d2 = doc(&ctx, "receivable", "工程款", &p_a2, "GY-2026-001", 100_000, 0, "2026-11-26", None);
+    let pay3 = pay(&ctx, "in", &p_a2, "GY-2026-001", 60_000, "2026-11-26");
+    settle(&ctx, &d2, &pay3, 60_000);
+    let st2 = status(&ctx, &d2);
+    println!("  document_status → unsettled={} status={} code={}", i(&st2["unsettledCents"]), s(&st2["status"]), s(&st2["statusCode"]));
+    assert_eq!(i(&st2["unsettledCents"]), 40_000);
+    assert_eq!(s(&st2["statusCode"]), "open");
+    let a2 = arap_of(&ctx, &p_a2);
+    println!("  ARAP → unsettled={} openDocs={}", i(&a2["receivableUnsettledCents"]), i(&a2["receivableOpenDocs"]));
+    assert_eq!(i(&a2["receivableUnsettledCents"]), 40_000);
+    assert_eq!(i(&a2["receivableOpenDocs"]), 1);
+
+    // ---------------- A3 超额被拒 ----------------
+    println!("\n== A3 超额被拒：在 A1 已结清单上再核销 100001 ==");
+    let before = q_i64(&ctx, &format!("SELECT COUNT(*) FROM settlements WHERE document_id='{d1}'"));
+    let pay4 = pay(&ctx, "in", &p_a1, "GY-2026-001", 200_000, "2026-11-26");
+    let err = call(&ctx, "settlement_create", json!({
+        "documentId": d1, "paymentId": pay4, "amountCents": 100_001,
+    }))
+    .unwrap_err();
+    println!("  错误码={} 原文=「{}」", err.code, err.message);
+    assert_eq!(err.code, "invalid");
+    assert!(err.message.contains("可核销余额 0 分"), "A3 文案：{}", err.message);
+    let after = q_i64(&ctx, &format!("SELECT COUNT(*) FROM settlements WHERE document_id='{d1}'"));
+    println!("  核销行数 before={before} after={after}");
+    assert_eq!(before, 2);
+    assert_eq!(after, 2, "被拒后不得新增核销行");
+
+    // ---------------- A4 抹零（差 200 分） ----------------
+    println!("\n== A4 抹零：应收 100000，核销 99800（差 200 分 = 2 元）==");
+    let d4 = doc(&ctx, "receivable", "工程款", &p_a4, "GY-2026-001", 100_000, 0, "2026-11-26", None);
+    let pay5 = pay(&ctx, "in", &p_a4, "GY-2026-001", 99_800, "2026-11-26");
+    settle(&ctx, &d4, &pay5, 99_800);
+    let st4 = status(&ctx, &d4);
+    println!("  document_status → unsettled={} status={} code={}", i(&st4["unsettledCents"]), s(&st4["status"]), s(&st4["statusCode"]));
+    assert_eq!(i(&st4["unsettledCents"]), 200);
+    assert_eq!(s(&st4["statusCode"]), "rounding");
+    assert_eq!(s(&st4["status"]), "待抹零");
+    let a4 = arap_of(&ctx, &p_a4);
+    println!("  ARAP → unsettled={}（视图不自动抹零） openDocs={}", i(&a4["receivableUnsettledCents"]), i(&a4["receivableOpenDocs"]));
+    assert_eq!(i(&a4["receivableUnsettledCents"]), 200);
+    assert_eq!(i(&a4["receivableOpenDocs"]), 1);
+    // 边界对照：差 201 → open（确认 200 分是容差上界）
+    let d4b = doc(&ctx, "receivable", "工程款", &p_a4, "GY-2026-001", 100_000, 0, "2026-11-26", None);
+    let pay5b = pay(&ctx, "in", &p_a4, "GY-2026-001", 99_799, "2026-11-26");
+    settle(&ctx, &d4b, &pay5b, 99_799);
+    let st4b = status(&ctx, &d4b);
+    println!("  边界对照（差 201 分）→ unsettled={} code={}", i(&st4b["unsettledCents"]), s(&st4b["statusCode"]));
+    assert_eq!(s(&st4b["statusCode"]), "open");
+
+    // ---------------- A5 多收（负值） ----------------
+    println!("\n== A5 多收：应收 100000 + adj 20000 + 核销 100000 ==");
+    let d5 = doc(&ctx, "receivable", "工程款", &p_a5, "GY-2026-001", 100_000, 20_000, "2026-11-26", None);
+    let pay6 = pay(&ctx, "in", &p_a5, "GY-2026-001", 100_000, "2026-11-26");
+    let cap_err = call(&ctx, "settlement_create", json!({
+        "documentId": d5, "paymentId": pay6, "amountCents": 100_000,
+    }));
+    if let Err(e) = &cap_err {
+        println!("  服务层拒绝（#98 上限 = amount−adj = 80000）→ {}「{}」", e.code, e.message);
+    }
+    // 上限内正常核销在本例不做（否则与「100000 一笔核销」的历史状态叠加）；
+    // 另建一张对照单证明「核销到上限 = 结清」。
+    let d5b = doc(&ctx, "receivable", "工程款", &p_a5, "GY-2026-001", 100_000, 20_000, "2026-11-26", None);
+    let pay6b = pay(&ctx, "in", &p_a5, "GY-2026-001", 80_000, "2026-11-26");
+    settle(&ctx, &d5b, &pay6b, 80_000);
+    let st5a = status(&ctx, &d5b);
+    println!("  对照单核销到上限 80000 → unsettled={} code={}（上限=amount−adj，故多收只能来自历史/外部数据）", i(&st5a["unsettledCents"]), s(&st5a["statusCode"]));
+    // 账实状态：超额到账（多收）在真实世界存在，但服务层按 #98 拒收；用直写核销行构造该状态，
+    // 验证视图/聚合对「负未收」的处理（不修改任何代码，只造数据）。
+    exec(&ctx, &format!("INSERT INTO payments (id, direction, pay_date, account, amount_cents, party_code, project_code, note, created_at, updated_at) VALUES ('probe-pay-over', 'in', '2026-11-26', '验收直写', 100000, '{p_a5}', 'GY-2026-001', 't27 直写造数', '2026-11-26T00:00:00.000Z', '2026-11-26T00:00:00.000Z')"));
+    exec(&ctx, &format!("INSERT INTO settlements (id, document_id, payment_id, amount_cents, settled_at) VALUES ('probe-over-{d5}', '{d5}', 'probe-pay-over', 100000, '2026-11-26')"));
+    let st5 = status(&ctx, &d5);
+    println!("  直写多收 100000 后 → unsettled={} status={} code={}", i(&st5["unsettledCents"]), s(&st5["status"]), s(&st5["statusCode"]));
+    assert_eq!(i(&st5["unsettledCents"]), -20_000);
+    assert_eq!(s(&st5["statusCode"]), "overpaid");
+    assert_eq!(s(&st5["status"]), "多收待处理");
+    let a5 = arap_of(&ctx, &p_a5);
+    println!("  ARAP → unsettled={}（负值保留，不取绝对值）", i(&a5["receivableUnsettledCents"]));
+    assert_eq!(i(&a5["receivableUnsettledCents"]), -20_000);
+
+    // ---------------- A6 跨期发生额 ----------------
+    println!("\n== A6 跨期：doc_date=2026-10-05，核销=今天(2026-11-26) ==");
+    let d6 = doc(&ctx, "receivable", "工程款", &p_a6, "GY-2026-001", 100_000, 0, "2026-10-05", None);
+    let pay7 = pay(&ctx, "in", &p_a6, "GY-2026-001", 60_000, "2026-11-26");
+    settle(&ctx, &d6, &pay7, 60_000);
+    let a6_bal = arap_of(&ctx, &p_a6);
+    println!("  无期间（余额口径）→ 应收={} 已收={} 未收={}", i(&a6_bal["receivableCents"]), i(&a6_bal["receivedCents"]), i(&a6_bal["receivableUnsettledCents"]));
+    assert_eq!(i(&a6_bal["receivableUnsettledCents"]), 40_000);
+    let rows = ok(&ctx, "counterparty_arap_list", json!({"partyCode": p_a6, "period": {"from": "2026-11-01", "to": "2026-12-01"}}));
+    let a6 = &rows.as_array().unwrap()[0];
+    println!("  期间 2026-11-01..2026-12-01 → periodReceivable={} periodReceived={}", i(&a6["periodReceivableCents"]), i(&a6["periodReceivedCents"]));
+    assert_eq!(i(&a6["periodReceivableCents"]), 0, "10-05 的单据不在 11 月期间");
+    assert_eq!(i(&a6["periodReceivedCents"]), 60_000, "核销发生在 11 月");
+    assert_eq!(i(&a6["receivableUnsettledCents"]), 40_000, "期间列不影响余额口径");
+
+    // ---------------- A8 未挂对象（先建，随后 A7 全局一致性要用到已挂全量） ----------------
+    println!("\n== A8 未挂对象：party_code='' 的应收 50000 ==");
+    let d8 = doc(&ctx, "receivable", "工程款", "", "GY-2026-001", 50_000, 0, "2026-11-26", None);
+    let totals = ok(&ctx, "aggregate_totals", json!({}));
+    println!("  aggregate_totals → unassignedReceivableDocs={} unassignedPayableDocs={} unassignedProjectDocs={}", i(&totals["unassignedReceivableDocs"]), i(&totals["unassignedPayableDocs"]), i(&totals["unassignedProjectDocs"]));
+    assert_eq!(i(&totals["unassignedReceivableDocs"]), 1);
+    let blank_rows = q_i64(&ctx, "SELECT COUNT(*) FROM v_counterparty_arap WHERE party_code = ''");
+    let blank_amount = q_i64(&ctx, "SELECT COALESCE(SUM(receivable_unsettled_cents),0) FROM v_counterparty_arap WHERE party_code = ''");
+    println!("  ARAP 中 party_code='' 的行数={blank_rows} 金额={blank_amount}（应为 0/0）");
+    assert_eq!(blank_rows, 0);
+    assert_eq!(blank_amount, 0);
+    // 反证：该单据在 v_document_status 里确实存在 50000
+    let d8_un = q_i64(&ctx, &format!("SELECT unsettled_cents FROM v_document_status WHERE document_id='{d8}'"));
+    println!("  该单据在 v_document_status 的未收={d8_un}（未挂对象≠没发生）");
+    assert_eq!(d8_un, 50_000);
+
+    // ---------------- A9 项目毛利（含 Q2/Q1 口径） ----------------
+    println!("\n== A9 项目毛利：GY-2026-002 收入 100000（工程款）/ 成本 60000（材料）/ stock 50000 不计 ==");
+    let proj9 = "GY-2026-002";
+    let _rev = doc(&ctx, "receivable", "工程款", &p_a2, proj9, 100_000, 0, "2026-11-26", None);
+    let _cost = doc(&ctx, "payable", "材料", &p_a2, proj9, 60_000, 0, "2026-11-26", None);
+    let _stock = doc(&ctx, "stock", "材料", "", proj9, 50_000, 0, "2026-11-26", Some("采购入库"));
+    let pl9 = pl_of(&ctx, proj9);
+    println!("  v_project_pl → revenue={} cost={} gross={} margin_bp={:?}", i(&pl9["revenueCents"]), i(&pl9["costCents"]), i(&pl9["grossProfitCents"]), pl9["marginBp"]);
+    assert_eq!(i(&pl9["revenueCents"]), 100_000);
+    assert_eq!(i(&pl9["costCents"]), 60_000);
+    assert_eq!(i(&pl9["grossProfitCents"]), 40_000);
+    assert_eq!(i(&pl9["marginBp"]), 4_000, "40.00% = 4000 万分比（Q7）");
+    assert_eq!(i(&pl9["revenueDocs"]), 1);
+    assert_eq!(i(&pl9["costDocs"]), 1);
+
+    // 硬口径 1：电费不进项目收入
+    println!("  -- 硬口径①：同项目加电费应收 30000，项目收入不得变 --");
+    let _elec = doc(&ctx, "receivable", "电费", &p_a2, proj9, 30_000, 0, "2026-11-26", None);
+    let pl9b = pl_of(&ctx, proj9);
+    println!("  加电费后 → revenue={} cost={} gross={}", i(&pl9b["revenueCents"]), i(&pl9b["costCents"]), i(&pl9b["grossProfitCents"]));
+    assert_eq!(i(&pl9b["revenueCents"]), 100_000, "电费不得计入项目收入（Q2）");
+    let role_elec = q_i64(&ctx, "SELECT COUNT(*) FROM v_biz_type_role WHERE biz_type='电费' AND role='electricity'");
+    println!("  v_biz_type_role 电费 role='electricity' 行数={role_elec}");
+    assert_eq!(role_elec, 1);
+    let role_biz = q_i64(&ctx, "SELECT COUNT(*) FROM v_biz_type_role WHERE biz_type='业务' AND role='cost'");
+    println!("  v_biz_type_role 业务 role='cost' 行数={role_biz}");
+    assert_eq!(role_biz, 1);
+
+    // 硬口径 2：「业务」算成本，毛利率可复算
+    println!("  -- 硬口径②：同项目加业务应付 10000，成本 60000→70000，毛利率 40%→30% --");
+    let _biz = doc(&ctx, "payable", "业务", &p_a2, proj9, 10_000, 0, "2026-11-26", None);
+    let pl9c = pl_of(&ctx, proj9);
+    println!("  加业务成本后 → revenue={} cost={} gross={} margin_bp={:?}", i(&pl9c["revenueCents"]), i(&pl9c["costCents"]), i(&pl9c["grossProfitCents"]), pl9c["marginBp"]);
+    assert_eq!(i(&pl9c["costCents"]), 70_000);
+    assert_eq!(i(&pl9c["grossProfitCents"]), 30_000);
+    assert_eq!(i(&pl9c["marginBp"]), 3_000, "手算 (100000-70000)/100000 = 30.00% = 3000");
+    // 手算复算（独立于视图）
+    let rev = i(&pl9c["revenueCents"]) - i(&pl9c["revenueAdjCents"]);
+    let cost = i(&pl9c["costCents"]) - i(&pl9c["costAdjCents"]);
+    let hand = (rev - cost) * 10_000 / rev;
+    println!("  手算复算 → (revenue−adj)={rev} (cost−adj)={cost} (rev−cost)*10000/rev={hand}（视图 margin_bp={:?}）", pl9c["marginBp"]);
+    assert_eq!(Some(hand), pl9c["marginBp"].as_i64());
+
+    // ---------------- A10 只有成本 ----------------
+    println!("\n== A10 只有成本：GY-2026-003 仅成本 60000 ==");
+    let proj10 = "GY-2026-003";
+    let _cost10 = doc(&ctx, "payable", "材料", &p_a2, proj10, 60_000, 0, "2026-11-26", None);
+    let pl10 = pl_of(&ctx, proj10);
+    println!("  v_project_pl → revenue={} cost={} gross={} margin_bp={:?}", i(&pl10["revenueCents"]), i(&pl10["costCents"]), i(&pl10["grossProfitCents"]), pl10["marginBp"]);
+    assert_eq!(i(&pl10["revenueCents"]), 0);
+    assert_eq!(i(&pl10["costCents"]), 60_000);
+    assert_eq!(i(&pl10["grossProfitCents"]), -60_000);
+    assert!(pl10["marginBp"].is_null(), "收入为 0 时 margin_bp 必须为 NULL（不除零）：{pl10}");
+    let inf = q_i64(&ctx, "SELECT COUNT(*) FROM v_project_pl WHERE margin_bp IS NOT NULL AND (margin_bp > 100000000 OR margin_bp < -100000000)");
+    println!("  异常比率行数（|margin_bp|>1e8 视为溢出/除零伪值）={inf}");
+    assert_eq!(inf, 0);
+
+    // ---------------- A11 电站 ----------------
+    println!("\n== A11 电站（ZC={zc}）：电费应收 30000、核销 10000；进账 50000、出账 20000 ==");
+    let elec_doc = doc(&ctx, "receivable", "电费", &p_a1, &zc, 30_000, 0, "2026-11-26", None);
+    let cash_in = pay(&ctx, "in", &p_a1, &zc, 50_000, "2026-11-26");
+    settle(&ctx, &elec_doc, &cash_in, 10_000);
+    let _cash_out = pay(&ctx, "out", &p_a1, &zc, 20_000, "2026-11-26");
+    let sta = station_of(&ctx, &zc);
+    println!("  v_station_cash → elecRecv={} elecReceived={} elecUnsettled={} cashIn={} cashOut={} payback={:?}", i(&sta["electricityReceivableCents"]), i(&sta["electricityReceivedCents"]), i(&sta["electricityUnsettledCents"]), i(&sta["cashInCents"]), i(&sta["cashOutCents"]), sta["paybackBp"]);
+    assert_eq!(i(&sta["electricityUnsettledCents"]), 20_000);
+    assert_eq!(i(&sta["cashInCents"]), 50_000);
+    assert_eq!(i(&sta["cashOutCents"]), 20_000);
+    assert!(sta["paybackBp"].is_null(), "Q4：P2 payback_bp 恒 NULL");
+    // 电费不得出现在项目毛利（电站项目自身收入）
+    let pl_zc = pl_of(&ctx, &zc);
+    println!("  同项目 v_project_pl.revenue={}（电费不进项目收入）", i(&pl_zc["revenueCents"]));
+    assert_eq!(i(&pl_zc["revenueCents"]), 0);
+
+    // ---------------- A12 电表 NotImplemented ----------------
+    println!("\n== A12 电表：meter_period_list ==");
+    let m_err = call(&ctx, "meter_period_list", json!({"period": "2026-11"})).unwrap_err();
+    println!("  错误码={} 原文=「{}」", m_err.code, m_err.message);
+    assert_eq!(m_err.code, "not_implemented");
+
+    // ---------------- A7 全局一致性 ----------------
+    println!("\n== A7 一致性：SUM(ARAP) == SUM(v_document_status)（party_code<>''）==");
+    let ar = q_i64(&ctx, "SELECT COALESCE(SUM(receivable_unsettled_cents),0) FROM v_counterparty_arap");
+    let st = q_i64(&ctx, "SELECT COALESCE(SUM(unsettled_cents),0) FROM v_document_status WHERE direction='receivable' AND party_code<>''");
+    let ap = q_i64(&ctx, "SELECT COALESCE(SUM(payable_unsettled_cents),0) FROM v_counterparty_arap");
+    let stp = q_i64(&ctx, "SELECT COALESCE(SUM(unsettled_cents),0) FROM v_document_status WHERE direction='payable' AND party_code<>''");
+    println!("  应收：ARAP={ar} 状态视图={st} 差={}", ar - st);
+    println!("  应付：ARAP={ap} 状态视图={stp} 差={}", ap - stp);
+    assert_eq!(ar, st, "应收未结合计必须与 v_document_status 一致");
+    assert_eq!(ap, stp, "应付未结合计必须与 v_document_status 一致");
+    // 行内不变式
+    let bad = q_i64(&ctx, "SELECT COUNT(*) FROM v_counterparty_arap WHERE receivable_unsettled_cents <> receivable_cents - receivable_adj_cents - received_cents OR payable_unsettled_cents <> payable_cents - payable_adj_cents - paid_cents");
+    println!("  行内不变式违例行数={bad}");
+    assert_eq!(bad, 0);
+
+    // ---------------- #102 / #103 命令级前后对照（前态证据另存日志） ----------------
+    println!("\n== #102：document_list 按 voucherId 过滤（此前命令无此参数、返回整表）==");
+    let voucher = ok(&ctx, "create_memo_voucher", json!({"newVoucher": {
+        "voucherNo": "T27-102", "voucherDate": "2026-11-26", "description": "t27 #102 探针", "amountCents": 0,
+    }}));
+    let vid = voucher["id"].as_i64().unwrap();
+    println!("  凭证 → id={vid} no={}", s(&voucher["voucherNo"]));
+    let mut with_v = json!({
+        "direction": "receivable", "bizType": "工程款", "docDate": "2026-11-26",
+        "partyCode": p_a2, "projectCode": "GY-2026-001", "amountCents": 12_345, "voucherId": vid,
+        "note": "t27 #102 挂凭证",
+    });
+    with_v["voucherId"] = json!(vid);
+    let dv = ok(&ctx, "document_create", with_v);
+    println!("  document_create（voucherId={vid}）→ id={} voucherId={}", s(&dv["document"]["id"]), dv["document"]["voucherId"]);
+    let only = ok(&ctx, "document_list", json!({"voucherId": vid}));
+    let only_arr = only.as_array().unwrap();
+    println!("  document_list(voucherId={vid}) → {} 行，其中 voucherId 值={:?}", only_arr.len(), only_arr.iter().map(|r| r["document"]["voucherId"].as_i64()).collect::<Vec<_>>());
+    assert_eq!(only_arr.len(), 1, "#102：只应返回该凭证的单据");
+    assert_eq!(only_arr[0]["document"]["voucherId"].as_i64(), Some(vid));
+    let all_docs = ok(&ctx, "document_list", json!({}));
+    let all_len = all_docs.as_array().unwrap().len();
+    println!("  document_list(无过滤) → {all_len} 行（对照：过滤生效前会返回这么多）");
+    assert!(all_len > 1);
+
+    println!("\n== #103：biz_type_list 单一数据源 ==");
+    let bt = ok(&ctx, "biz_type_list", json!({}));
+    let types: Vec<String> = bt["bizTypes"].as_array().unwrap().iter().map(|v| s(v)).collect();
+    let subs: Vec<String> = bt["stockSubTypes"].as_array().unwrap().iter().map(|v| s(v)).collect();
+    println!("  bizTypes({}) = {types:?}", types.len());
+    println!("  stockSubTypes({}) = {subs:?}", subs.len());
+    assert_eq!(types.len(), 8);
+    assert!(types.contains(&"电费".to_string()) && types.contains(&"业务".to_string()));
+    assert_eq!(subs.len(), 5);
+
+    // ---------------- A13 幂等 ----------------
+    println!("\n== A13 幂等：同目录二次 CoreContext::init ==");
+    let dir2 = tempdir::TempDir::new("voucher-t27-idem");
+    let _c1 = CoreContext::init(Some(dir2.path().to_path_buf())).unwrap();
+    let _c2 = CoreContext::init(Some(dir2.path().to_path_buf())).unwrap();
+    let roles = {
+        let c3 = CoreContext::init(Some(dir2.path().to_path_buf())).unwrap();
+        c3.db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM v_biz_type_role", [], |r| r.get::<_, i64>(0)).map_err(voucher_core::CoreError::from))
+            .unwrap()
+    };
+    println!("  三次 init 均成功；v_biz_type_role 行数={roles}");
+    assert_eq!(roles, 8);
+
+    // ---------------- A14 空库 ----------------
+    println!("\n== A14 空库：全新库三视图行数与空值 ==");
+    let dir14 = tempdir::TempDir::new("voucher-t27-empty");
+    let c14 = CoreContext::init(Some(dir14.path().to_path_buf())).unwrap();
+    c14.db
+        .with_conn(|c| {
+            let arap: i64 = c.query_row("SELECT COUNT(*) FROM v_counterparty_arap", [], |r| r.get(0))?;
+            let pl: i64 = c.query_row("SELECT COUNT(*) FROM v_project_pl", [], |r| r.get(0))?;
+            let st: i64 = c.query_row("SELECT COUNT(*) FROM v_station_cash", [], |r| r.get(0))?;
+            let nulls: i64 = c.query_row(
+                "SELECT (SELECT COUNT(*) FROM v_counterparty_arap WHERE receivable_cents IS NULL OR received_cents IS NULL OR receivable_unsettled_cents IS NULL) + (SELECT COUNT(*) FROM v_project_pl WHERE revenue_cents IS NULL OR cost_cents IS NULL OR gross_profit_cents IS NULL) + (SELECT COUNT(*) FROM v_station_cash WHERE electricity_unsettled_cents IS NULL OR cash_in_cents IS NULL OR cash_out_cents IS NULL)",
+                [], |r| r.get(0))?;
+            let sums: i64 = c.query_row(
+                "SELECT (SELECT COALESCE(SUM(receivable_cents),0) FROM v_counterparty_arap) + (SELECT COALESCE(SUM(revenue_cents),0) FROM v_project_pl) + (SELECT COALESCE(SUM(electricity_receivable_cents),0) FROM v_station_cash)",
+                [], |r| r.get(0))?;
+            println!("  ARAP={arap} 行，PL={pl} 行，STATION={st} 行；NULL 金额行={nulls}；金额合计={sums}");
+            Ok((arap, pl, st, nulls, sums))
+        })
+        .map(|(a, p, st, nulls, sums)| {
+            assert_eq!(a, 74);
+            assert_eq!(p, 63);
+            assert_eq!(st, 63);
+            assert_eq!(nulls, 0);
+            assert_eq!(sums, 0);
+        })
+        .unwrap();
+
+    println!("\n== 全部 A1–A14 断言通过 ==");
+}

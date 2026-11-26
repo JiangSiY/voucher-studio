@@ -1,0 +1,24 @@
+# 前态探针（HEAD d60c7a3 = P2 命令层/服务层落地前的计划提交）
+# git -C /Users/apple/Downloads/开发/voucher-studio rev-parse d60c7a3 = d60c7a3dd9412ffac97a6528a3d88dfa9f0d75ab
+# 命令：CARGO_TARGET_DIR=/tmp/t27-target-before cargo test -p voucher-api --test t27_before -- --nocapture（worktree /tmp/t27/wt-before）
+   Compiling voucher-api v0.25.0 (/private/tmp/t27/wt-before/crates/voucher-api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.19s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/t27_before.rs (/tmp/t27-target-before/debug/deps/t27_before-dab262d5d2eab203)
+
+running 1 test
+
+== 前态 HEAD ==
+  （由外部 git rev-parse 记录，见日志首行）
+  凭证 id=1
+  建单 → "doc-18eb864a159415f8-0" / "doc-18eb864a159bab60-1"
+  document_list(voucherId=1) → 2 行（前态：参数被忽略，整表返回）
+  biz_type_list → 错误 unknown_command「未知命令：biz_type_list」（前态无此命令）
+  前端源码副本证据见 日志/103-前态-前端副本.txt
+
+== 前态探针完成 ==
+test t27_before_102_103 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
