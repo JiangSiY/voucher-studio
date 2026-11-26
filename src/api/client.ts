@@ -1487,6 +1487,146 @@ export interface SeedApplyResult {
   projects: number;
 }
 
+// ---- P2 聚合视图（核算）：往来应收应付 / 项目毛利 / 电站电费 ----
+// 口径唯一真源在 Rust `services/aggregate.rs` 与四条视图；前端只做展示映射，
+// **不得**在前端做金额推导（`amountCents -` 之类）或把电费并入项目收入。
+
+/** 期间窗口：闭开区间 `[from, to)`，ISO 日期或 `YYYY-MM`；null = 不限 */
+export interface AggregatePeriod {
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface ArapFilter {
+  period?: AggregatePeriod;
+  partyCode?: string;
+  /** 主数据 11 类之一（01..11） */
+  category?: string;
+  onlyUnsettled?: boolean;
+  limit?: number;
+}
+
+/** 往来对象一行（`counterparty_arap_list`）：余额 + 本期发生额，本期列仅在传 period 时非 0 */
+export interface ArapRow {
+  partyCode: string;
+  partyName: string;
+  category: string;
+  receivableCents: number;
+  receivableAdjCents: number;
+  receivedCents: number;
+  receivableUnsettledCents: number;
+  receivableDocs: number;
+  receivableOpenDocs: number;
+  payableCents: number;
+  payableAdjCents: number;
+  paidCents: number;
+  payableUnsettledCents: number;
+  payableDocs: number;
+  payableOpenDocs: number;
+  netUnsettledCents: number;
+  periodReceivableCents: number;
+  periodReceivedCents: number;
+  periodPayableCents: number;
+  periodPaidCents: number;
+}
+
+export interface PlFilter {
+  /** 项目类型 7 类之一（GY/ZC/CQ/DQ/DL/HZ/XM） */
+  type?: string;
+  year?: number;
+  onlyWithActivity?: boolean;
+  limit?: number;
+}
+
+/** 项目毛利一行（`project_pl_list`）：收入只含工程款/并网款，电费不进这里 */
+export interface PlRow {
+  projectCode: string;
+  projectName: string;
+  /** JSON 键就是 `type`（Rust 用了 `#[serde(rename = "type")]`） */
+  type: string;
+  typeLabel: string;
+  year: number;
+  revenueCents: number;
+  revenueAdjCents: number;
+  costCents: number;
+  costAdjCents: number;
+  grossProfitCents: number;
+  /** 整数万分比（4000 = 40.00%）；收入为 0 时为 null */
+  marginBp: number | null;
+  revenueDocs: number;
+  costDocs: number;
+  contractAmountCents: number | null;
+}
+
+export interface StationFilter {
+  type?: string;
+  onlyWithActivity?: boolean;
+  limit?: number;
+}
+
+/** 电站一行（`station_cash_list`）：电费应收/已收/缺口与现金流；paybackBp 在 P2 恒 null */
+export interface StationRow {
+  projectCode: string;
+  projectName: string;
+  type: string;
+  typeLabel: string;
+  capacityKw: number | null;
+  electricityReceivableCents: number;
+  electricityReceivedCents: number;
+  electricityUnsettledCents: number;
+  electricityDocs: number;
+  cashInCents: number;
+  cashOutCents: number;
+  projectCostCents: number;
+  paybackBp: number | null;
+}
+
+/** 口径自检（`aggregate_totals`）：未挂对象/未挂项目的单据张数必须显式暴露 */
+export interface AggregateTotals {
+  receivableUnsettledCents: number;
+  payableUnsettledCents: number;
+  netUnsettledCents: number;
+  unassignedReceivableDocs: number;
+  unassignedPayableDocs: number;
+  unassignedProjectDocs: number;
+}
+
+/**
+ * 业务类型白名单（`biz_type_list`，无入参）。
+ * 与后端 `crates/voucher-core/src/db/schema.rs` 的 `BIZ_TYPES` / `STOCK_SUB_TYPES` 同源，
+ * 前端不再手抄（挂账 #103 的修法）。
+ */
+export interface BizTypeList {
+  bizTypes: string[];
+  stockSubTypes: string[];
+}
+
+/**
+ * 电表期间（P3 才建 `meters` / `meter_readings` 表）。
+ * 命令已注册，P2 期间**固定返回错误** `code="not_implemented"`（不是空数组、不是 500），
+ * 前端按错误处理显示「待 P3」即可；这里先把形状对齐，避免 P3 再改一遍前端。
+ */
+export interface MeterPeriodFilter {
+  meterNo?: string;
+  projectCode?: string;
+  /** `YYYY-MM` */
+  period?: string;
+}
+
+export interface MeterPeriodRow {
+  meterNo: string;
+  projectCode: string;
+  period: string;
+  prevReading: number;
+  currReading: number;
+  ratio: number;
+  price: number;
+  quantity: number;
+  amountCents: number;
+  shareRatio: number | null;
+  shareCents: number;
+}
+
 export const api = {
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   /** 只读：本机同步状态与待处理队列；零网络、不触发任何同步或重试。 */
@@ -1697,6 +1837,19 @@ export const api = {
     invoke<ProjectMaster>("project_master_create", { ...input }),
   /** 幂等导入 137 条种子（parties 74 + projects 63）；二跑返回 0 / 0 */
   partySeedApply: () => invoke<SeedApplyResult>("party_seed_apply"),
+
+  // ---- P2 聚合视图（核算）：四条只读聚合 + 白名单下发 ----
+  counterpartyArapList: (filter: ArapFilter = {}) =>
+    invoke<ArapRow[]>("counterparty_arap_list", { ...filter }),
+  projectPlList: (filter: PlFilter = {}) => invoke<PlRow[]>("project_pl_list", { ...filter }),
+  stationCashList: (filter: StationFilter = {}) =>
+    invoke<StationRow[]>("station_cash_list", { ...filter }),
+  aggregateTotals: () => invoke<AggregateTotals>("aggregate_totals", {}),
+  /** 业务类型 / 库存子类型白名单（真源在 Rust `schema.rs`，前端不手抄） */
+  bizTypeList: () => invoke<BizTypeList>("biz_type_list", {}),
+  /** 电表期间（P3 前固定 `not_implemented`；调用方按错误处理，别当空数组） */
+  meterPeriodList: (filter: MeterPeriodFilter = {}) =>
+    invoke<MeterPeriodRow[]>("meter_period_list", { ...filter }),
 
   // ---- v0.26 Center：台账字段与会计投影 ----
   getBizFields: (voucherId: number) => invoke<BizDetail>("get_biz_fields", { voucherId }),

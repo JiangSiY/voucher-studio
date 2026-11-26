@@ -4,8 +4,9 @@ import { useSessionStore } from "../stores/session";
 
 /**
  * 路由表：
- * - 五个固定页签：/workbench、/data、/reconcile、/accounting、/master-data
- *   （批一新增主数据页：七类单据的「对方」「项目」都要引用它）；
+ * - 六个固定页签：/workbench、/data、/reconcile、/accounting-views、/accounting、/master-data
+ *   （批一新增主数据页：七类单据的「对方」「项目」都要引用它；
+ *    P2 新增核算页：往来应收应付 / 项目毛利 / 电站电费三块只读聚合）；
  * - 辅助功能全部改 URL 驱动的弹层（?modal=settings|backup|export|duplicates|help）；
  * - 旧路由全部做重定向，书签/深链不断。
  */
@@ -46,6 +47,12 @@ export const router = createRouter({
           name: "accounting",
           component: () => import("../pages/AccountingPage.vue"),
           meta: { title: "会计投影" },
+        },
+        {
+          path: "accounting-views",
+          name: "accountingViews",
+          component: () => import("../pages/AccountingViewsPage.vue"),
+          meta: { title: "核算" },
         },
         {
           path: "master-data",

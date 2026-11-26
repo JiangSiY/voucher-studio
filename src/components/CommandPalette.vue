@@ -47,6 +47,13 @@ const commands: Command[] = [
     run: () => router.push("/reconcile"),
   },
   {
+    key: "nav:accounting-views",
+    label: "前往 核算",
+    hint: "往来应收应付 / 项目毛利 / 电站电费（只读聚合）",
+    icon: "chart",
+    run: () => router.push("/accounting-views"),
+  },
+  {
     key: "nav:accounting",
     label: "前往 会计投影",
     hint: "预演分录 / 导出 KIS / 回写台账",

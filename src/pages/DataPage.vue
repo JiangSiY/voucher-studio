@@ -908,6 +908,30 @@ function runFilter() {
   filterOpen.value = false;
 }
 
+/**
+ * 深链种子：核算页（P2）点「在数据页查看相关凭证」会带 `?counterparty=<对象名>` 或
+ * `?keyword=<项目名>` 过来，这里一次性落成**生效中的筛选**再发首屏请求。
+ *
+ * 为什么只读一次而不是 watch 它：这两个参数是「跳转时点」的意图，不是页面状态；
+ * 用户随后在筛选面板里改条件/点重置时不能又被 URL 拽回去。参数本身保留在地址栏，
+ * 刷新或再次从核算页跳进来时仍然生效（仍是后端过滤，前端零过滤）。
+ */
+function seedFiltersFromQuery(): void {
+  const q = route.query;
+  let seeded = false;
+  const party = typeof q.counterparty === "string" ? q.counterparty.trim() : "";
+  if (party) {
+    filters.counterparty = party;
+    seeded = true;
+  }
+  const kw = typeof q.keyword === "string" ? q.keyword.trim() : "";
+  if (kw) {
+    filters.keyword = kw;
+    seeded = true;
+  }
+  if (seeded) appliedFilters.value = { ...filters };
+}
+
 function resetFilters() {
   filters.dateFrom = "";
   filters.dateTo = "";
@@ -979,6 +1003,7 @@ watch(
 );
 
 onMounted(() => {
+  seedFiltersFromQuery();
   void load();
   // 七类单据声明（列清单/展示名的唯一真源）：失败静默，列表照常用既有列
   void loadDocKindList();

@@ -35,12 +35,13 @@ import { docStatusAmount, docStatusLabel, docStatusTone } from "../../composable
 import { formatDate } from "../../composables/docKind";
 import { fmtAmount } from "../../composables/format";
 import { centsToYuanInput, parseYuanToCents } from "../../composables/money";
+import { useBizTypes } from "../../composables/bizTypes";
 
 /**
- * 业务类型下拉（8 值）。**真源在 Rust**：`crates/voucher-core/src/db/schema.rs` 的
- * `BIZ_TYPES`；本表只是录入用的副本，改白名单必须两边一起改。
+ * 业务类型下拉（8 值）**从后端取**（`biz_type_list`，真源是 `crates/voucher-core/src/db/schema.rs`
+ * 的 `BIZ_TYPES`）。前端不再手抄副本：手抄会导致「界面能选、后端 CHECK 拒绝」的死角。
+ * 取不到时选择框禁用并提示，不静默改用一份本地表（见 `src/composables/bizTypes.ts`）。
  */
-const BIZ_TYPES = ["工程款", "并网款", "材料", "施工", "业务", "运输", "上料", "电费"];
 
 const props = defineProps<{
   voucher: Voucher;
@@ -49,6 +50,9 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ changed: [] }>();
+
+/** 业务类型白名单（后端下发；失败时 `bizTypesFailed` 让选择框禁用并提示） */
+const { bizTypes: BIZ_TYPES, failed: bizTypesFailed, ensureLoaded: ensureBizTypes } = useBizTypes();
 
 const loading = ref(false);
 const busy = ref(false);
@@ -493,6 +497,7 @@ watch(
 );
 
 onMounted(() => {
+  void ensureBizTypes();
   void load();
 });
 </script>
@@ -532,7 +537,13 @@ onMounted(() => {
       </label>
       <label class="sd-field">
         <span class="sd-label">业务类型</span>
-        <select v-model="bizType" class="input">
+        <select
+          v-model="bizType"
+          class="input"
+          :disabled="bizTypesFailed || BIZ_TYPES.length === 0"
+          :title="bizTypesFailed ? '业务类型白名单没取到（biz_type_list 失败），先点刷新重试' : ''"
+        >
+          <option v-if="BIZ_TYPES.length === 0" value="">业务类型未取到</option>
           <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
         </select>
       </label>
