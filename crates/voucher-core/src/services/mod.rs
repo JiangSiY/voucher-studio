@@ -18,6 +18,7 @@ pub(crate) fn new_id(prefix: &str) -> String {
 }
 
 pub mod accounting;
+pub mod aggregate;
 pub mod archive_migration;
 pub mod attachment_view;
 pub mod backup;

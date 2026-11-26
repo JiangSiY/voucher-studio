@@ -77,6 +77,8 @@ pub struct PaymentFilter {
     pub direction: Option<String>,
     pub party_code: Option<String>,
     pub project_code: Option<String>,
+    /// 按关联凭证过滤（#102；None 表示不过滤）
+    pub voucher_id: Option<i64>,
     pub limit: Option<usize>,
 }
 
@@ -172,6 +174,12 @@ fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> Cor
     if let rusqlite::Error::SqliteFailure(err, _) = &e {
         if err.code == rusqlite::ErrorCode::ConstraintViolation {
             if let Some(vid) = voucher_id {
+                // 787 = SQLITE_CONSTRAINT_FOREIGNKEY：凭证不存在，不能挂在收付款上。
+                if err.extended_code == 787 {
+                    return CoreError::Invalid(format!(
+                        "凭证 {vid} 不存在（收付款的关联凭证必须已存在），请先在凭证页建该凭证"
+                    ));
+                }
                 return CoreError::Invalid(format!(
                     "凭证 {vid} 已挂过一笔收付款（一张凭证最多挂一笔），请先解绑"
                 ));
@@ -318,10 +326,11 @@ pub fn list(conn: &Connection, filter: &PaymentFilter) -> Result<Vec<PaymentView
           WHERE (?1 IS NULL OR p.direction = ?1)
             AND (?2 IS NULL OR p.party_code = ?2)
             AND (?3 IS NULL OR p.project_code = ?3)
+            AND (?4 IS NULL OR p.voucher_id = ?4)
           ORDER BY p.pay_date DESC, p.created_at DESC, p.id DESC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![direction, party, project], |r| {
+    let rows = stmt.query_map(params![direction, party, project, filter.voucher_id], |r| {
         let payment = row_payment(r)?;
         let allocated: i64 = r.get(11)?;
         Ok(PaymentView {
@@ -358,6 +367,7 @@ pub fn settlement_candidates(
             project_code: project_code.map(str::to_string),
             status_code: None,
             only_open: true,
+            voucher_id: None,
             limit: None,
         },
     )

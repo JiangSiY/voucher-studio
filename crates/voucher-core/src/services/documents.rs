@@ -204,6 +204,8 @@ pub struct DocumentFilter {
     pub status_code: Option<String>,
     /// 只看未结清（open + rounding）
     pub only_open: bool,
+    /// 按关联凭证过滤（#102：数据页单据状态列按当前页凭证取；None 表示不过滤）
+    pub voucher_id: Option<i64>,
     /// 截断条数（在状态过滤之后）
     pub limit: Option<usize>,
 }
@@ -449,6 +451,12 @@ fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> Cor
     if let rusqlite::Error::SqliteFailure(err, _) = &e {
         if err.code == rusqlite::ErrorCode::ConstraintViolation {
             if let Some(vid) = voucher_id {
+                // 787 = SQLITE_CONSTRAINT_FOREIGNKEY：凭证不存在，不能挂在单据上。
+                if err.extended_code == 787 {
+                    return CoreError::Invalid(format!(
+                        "凭证 {vid} 不存在（单据的关联凭证必须已存在），请先在凭证页建该凭证"
+                    ));
+                }
                 return CoreError::Invalid(format!(
                     "凭证 {vid} 已挂过一张单据（一张凭证最多挂一张单据），请先解绑"
                 ));
@@ -582,10 +590,11 @@ pub fn list(conn: &Connection, filter: &DocumentFilter) -> Result<Vec<DocumentVi
           WHERE (?1 IS NULL OR d.direction = ?1)
             AND (?2 IS NULL OR d.party_code = ?2)
             AND (?3 IS NULL OR d.project_code = ?3)
+            AND (?4 IS NULL OR d.voucher_id = ?4)
           ORDER BY d.doc_date DESC, d.created_at DESC, d.id DESC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![direction, party, project], |r| {
+    let rows = stmt.query_map(params![direction, party, project, filter.voucher_id], |r| {
         let doc = row_document(r)?;
         let settled: i64 = r.get(26)?;
         Ok((doc, settled))
