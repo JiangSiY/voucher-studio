@@ -5,7 +5,8 @@
 //!    的地方；余额口径一律来自视图，视图余额来自 `v_document_status`，这里不再重写
 //!    `amount_cents - adj_cents - settled_cents`。
 //! 2. 金额一律**整数分**（`i64`），比率用整数万分比（`*_bp`，`NULL` = 不适用），不用浮点做金额。
-//! 3. 只读：本模块不写任何表；`meter_period` 在 P3 建表前一律 `NotImplemented`。
+//! 3. 只读：本模块不写任何表；`meter_period` 也照此铁律，金额只 `SELECT v_meter_period`，
+//!    电量/电费/分成三公式一个字都不在这里重算（P3 起表已建，见 `services/meters.rs`）。
 //! 4. 期间窗口只影响「本期发生额」四列（`period_*_cents`），**不参与**余额勾稽——
 //!    跨期核销的期间切分 P2 不做（计划 §2.5 / §8 Q6）。
 
@@ -94,6 +95,28 @@ impl Period {
             }
         }
         Ok((from, to))
+    }
+
+    /// 账期窗口（左闭右开，按 `YYYY-MM` 整月比较）。
+    ///
+    /// `from` 所在月起（含）；`to` 若落在某月 1 日（`YYYY-MM` 展开的次月首日）则该月整体不含，
+    /// 否则该月整月仍属窗口——日期精度只到月，宁可多含一个月，也不静默丢整月。
+    fn month_bounds(&self) -> Result<(Option<String>, Option<String>)> {
+        let (from, to) = self.bounds()?;
+        let lower = from.as_deref().map(month_of);
+        let upper = match to.as_deref() {
+            None => None,
+            Some(t) => {
+                let month = month_of(t);
+                let first_of_month = t.get(8..10) == Some("01");
+                Some(if first_of_month {
+                    month
+                } else {
+                    next_month(&month)?
+                })
+            }
+        };
+        Ok((lower, upper))
     }
 }
 
@@ -277,6 +300,37 @@ struct Occurrence {
     received_cents: i64,
     payable_cents: i64,
     paid_cents: i64,
+}
+
+/// `YYYY-MM-DD` / `YYYY-MM` 取前 7 位（`YYYY-MM`）。
+fn month_of(value: &str) -> String {
+    value.chars().take(7).collect()
+}
+
+/// 下一个自然月（`YYYY-MM` → `YYYY-MM`）。
+fn next_month(month: &str) -> Result<String> {
+    if month.len() != 7 || month.as_bytes()[4] != b'-' {
+        return Err(CoreError::Invalid(format!(
+            "期间「{month}」应为 YYYY-MM，无法换算月份"
+        )));
+    }
+    let year: i32 = month[..4]
+        .parse()
+        .map_err(|_| CoreError::Invalid(format!("期间「{month}」的年份应为四位数字")))?;
+    let m: u32 = month[5..]
+        .parse()
+        .map_err(|_| CoreError::Invalid(format!("期间「{month}」的月份应为两位数字")))?;
+    if !(1..=12).contains(&m) {
+        return Err(CoreError::Invalid(format!(
+            "期间「{month}」的月份应在 01–12"
+        )));
+    }
+    let (year, m) = if m == 12 {
+        (year + 1, 1)
+    } else {
+        (year, m + 1)
+    };
+    Ok(format!("{year:04}-{m:02}"))
 }
 
 fn period_occurrences(
@@ -534,20 +588,21 @@ pub fn station_cash(conn: &Connection, filter: &StationFilter) -> Result<Vec<Sta
 }
 
 // ---------------------------------------------------------------------------
-// 电表期间（P3 前 NotImplemented）
+// 电表期间（P3）
 // ---------------------------------------------------------------------------
 
-/// 电表期间过滤条件（P3 建表后启用）
+/// 电表期间过滤条件
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MeterPeriodFilter {
     pub meter_no: Option<String>,
     pub project_code: Option<String>,
-    /// `YYYY-MM`
-    pub period: Option<String>,
+    /// 账期区间（左闭右开，按 `YYYY-MM` 整月比较；解析与别的期间窗口同一套 `Period`）
+    pub period: Period,
+    pub limit: Option<usize>,
 }
 
-/// 电表期间一行（P3 建表后启用）
+/// 电表期间一行（三公式全部来自视图，本结构体只搬运）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterPeriodRow {
@@ -564,15 +619,49 @@ pub struct MeterPeriodRow {
     pub share_cents: i64,
 }
 
-/// P3 建表前的固定错误文案（API 层映射为 `not_implemented`，不是 500、不是空数组）
-pub const METER_PERIOD_UNAVAILABLE: &str = "meter_period：P3 建表后开放";
-
-/// 电表期间：`meters` / `meter_readings` 表在 P3 才建，P2 一律 `NotImplemented`
-pub fn meter_period(
-    _conn: &Connection,
-    _filter: &MeterPeriodFilter,
-) -> Result<Vec<MeterPeriodRow>> {
-    Err(CoreError::NotImplemented(METER_PERIOD_UNAVAILABLE))
+/// 电表期间：电量/电费/分成一律 `SELECT v_meter_period`（视图才是唯一计算入口）
+pub fn meter_period(conn: &Connection, filter: &MeterPeriodFilter) -> Result<Vec<MeterPeriodRow>> {
+    let meter_no = filter
+        .meter_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let project_code = filter
+        .project_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (from, to) = filter.period.month_bounds()?;
+    let sql = "SELECT meter_no, project_code, period, prev_reading, curr_reading, ratio, price,
+                      quantity, amount_cents, share_ratio, share_cents
+                 FROM v_meter_period
+                WHERE (?1 IS NULL OR meter_no = ?1)
+                  AND (?2 IS NULL OR project_code = ?2)
+                  AND (?3 IS NULL OR period >= ?3)
+                  AND (?4 IS NULL OR period <  ?4)
+                ORDER BY period DESC, meter_no ASC";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![meter_no, project_code, from, to], |r| {
+        Ok(MeterPeriodRow {
+            meter_no: r.get(0)?,
+            project_code: r.get(1)?,
+            period: r.get(2)?,
+            prev_reading: r.get(3)?,
+            curr_reading: r.get(4)?,
+            ratio: r.get(5)?,
+            price: r.get(6)?,
+            quantity: r.get(7)?,
+            amount_cents: r.get(8)?,
+            share_ratio: r.get(9)?,
+            share_cents: r.get(10)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    out.truncate(effective_limit(filter.limit));
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ pub mod ledger_check;
 pub mod links;
 pub mod logbook;
 pub mod master_data;
+pub mod meters;
 pub mod naming;
 pub mod ocr;
 pub mod ocr_fields;

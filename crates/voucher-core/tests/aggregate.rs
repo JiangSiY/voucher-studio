@@ -480,16 +480,15 @@ fn a11_station_electricity_and_cash() {
     assert_eq!(pl.margin_bp, None);
 }
 
-// A12 电表期间：P3 前一律 NotImplemented（不是 500、不是空数组）
+// A12 电表期间：P3 起改为查 `v_meter_period`（t40），空库返回空数组而不是 NotImplemented
 #[test]
-fn a12_meter_period_not_implemented() {
+fn a12_meter_period_reads_view_after_p3() {
     let (_dir, ctx) = test_ctx();
-    let err = ctx
+    let rows = ctx
         .db
         .with_conn(|conn| aggregate::meter_period(conn, &aggregate::MeterPeriodFilter::default()))
-        .expect_err("应为 NotImplemented");
-    assert!(matches!(err, CoreError::NotImplemented(_)), "{err:?}");
-    assert!(err.to_string().contains("P3 建表后开放"), "{err}");
+        .expect("P3 起应查视图，不再 NotImplemented");
+    assert!(rows.is_empty(), "空库不应有电表读数行：{rows:?}");
 }
 
 // #102 单据按凭证过滤

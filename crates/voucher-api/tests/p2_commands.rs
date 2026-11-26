@@ -1,6 +1,6 @@
 //! P2 聚合视图命令层端到端：dispatch → core（`services::aggregate`）→ 视图。
 //!
-//! 覆盖验收四件事：五条聚合命令各一例（含 `meter_period_list` 报 `not_implemented`、
+//! 覆盖验收四件事：五条聚合命令各一例（`meter_period_list` 自 P3（t40）起查 `v_meter_period`、
 //! `aggregate_totals` 与列表一致）、`biz_type_list` 下发 8 + 5、`document_list` /
 //! `payment_list` 的 `voucherId` 透传命中与不命中。
 //!
@@ -212,17 +212,19 @@ fn station_cash_reports_electricity_gap_and_leaves_payback_null() {
     );
 }
 
+// P3（t40）起 `meter_period_list` 查 `v_meter_period`：期间窗口按 `Period`（from/to，左闭右开），
+// 空库返回空数组；未实装时的 `not_implemented` 分支已随表落地撤掉。
 #[test]
-fn meter_period_is_not_implemented_before_p3() {
+fn meter_period_reads_view_after_p3() {
     let (_dir, ctx) = ctx();
-    let err = call(&ctx, "meter_period_list", json!({ "period": "2026-11" }))
-        .expect_err("P3 前必须报错，不得返回空数组");
-    assert_eq!(err.code, "not_implemented", "错误码应为 not_implemented");
-    assert!(
-        err.message.contains("P3") || err.message.contains("meter_period"),
-        "错误文案应指明未实装对象，实际：{}",
-        err.message
-    );
+    let rows = call(
+        &ctx,
+        "meter_period_list",
+        json!({ "period": { "from": "2026-11", "to": "2026-12" } }),
+    )
+    .expect("P3 起应查视图");
+    let list = rows.as_array().expect("应回数组");
+    assert!(list.is_empty(), "空库不应有电表读数行：{rows}");
 }
 
 #[test]
