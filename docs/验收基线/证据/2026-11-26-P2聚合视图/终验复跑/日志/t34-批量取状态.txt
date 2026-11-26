@@ -1,0 +1,43 @@
+t34 / #110 前端修复 —— 数据页「单据状态」按页批量取（临时库，非生产）
+生成时间：2026-11-26 15:59–16:02（Asia/Shanghai）
+
+== 环境（禁碰生产库与 8787） ==
+二进制：/tmp/t34-target/debug/center-server（HEAD 1322e88 编出，含 t33 的 document_status_bulk）
+数据目录：/tmp/t34-data（全新）
+端口：127.0.0.1:8798
+密码：t34pass123
+前端：仓库 dist（npm run build，✓ built in 1.35s，DataPage-Ce98Ov1l.js 93.52 kB）
+启动日志：/tmp/t34-data/server.log
+health：{"ok":true,"version":"0.25.0"}；登录 {"ok":true}
+
+== 数据集（脚本造，520 张凭证 = 11 页 × 50） ==
+create_memo_voucher × 520 → id 1..520，编号 PZ-500-0001..PZ-500-0520，日期 2026-11-01，金额 ¥1,000.00
+document_create + payment_create（全额核销）→ 凭证 1、2 单据为「已结清」
+  voucher 1: doc-18eb897505e1aae8-0 / pay-18eb897505f9de38-1 / 1 笔核销 / settledCents 100000 / unsettled 0
+  voucher 2: doc-18eb8975061afeb0-3 / pay-18eb8975062a96e0-4 / 1 笔核销 / settledCents 100000 / unsettled 0
+document_create（不核销）→ 凭证 3 单据为「未结清」
+  voucher 3: doc-18eb897506432bd8-6 / settledCents 0 / unsettled 100000 / statusCode open
+其余 517 张：无 documents 行（预期显示「—」，存量口径不回填）
+
+== 服务端按页批量（与页面实际发出的请求一致） ==
+document_status_bulk {"voucherIds":[1..20]} → statuses 有 1、2（已结清）、3（未结清）；missing 列出 4..20（无单据）
+
+== 浏览器实测（http://127.0.0.1:8798/?v=t34#/data，playwright） ==
+翻到第 11 页：.data-pager「共 520 条 · 每页 50」「第 11 页」，本页 20 行
+本页「单据状态」列实测：已结清 2 行（PZ-500-0002 / PZ-500-0001）、未结清 1 行（PZ-500-0003）、「—」17 行
+（修复前同一页 20 行全是「—」，其中 0001/0002 库里为 settled —— verifier 的对照截图见 截图/11-110-第11页.png）
+
+性能面板统计（performance.getEntriesByType('resource') 过滤 /api/cmd/）：
+  document_status_bulk 11 次 = 访问了 11 页（每页恰好 1 次）
+  document_list 0 次（旧的全表 500 条拉取已不再发出）
+  list_vouchers 21 次（goto 与 watch(query) 各发一次，属既有行为；bulk 靠 fetched/in-flight 去重，没跟着翻倍）
+
+请求体（浏览器实际发出的）：
+  第 1 页：{"voucherIds":[520,519,...,471]}（50 个）
+  第 11 页：{"voucherIds":[20,19,...,1]}（20 个）
+
+== 代码改动（本轮） ==
+src/api/client.ts：新增 DocumentStatusBulk 类型 + documentStatusBulk(voucherIds) 封装；DocumentFilter 补 voucherId（t33 起支持）
+src/pages/DataPage.vue：删掉 api.documentList({limit:500}) 全表拉取；loadDocStatuses(list) 只问本页 id，
+  docStatusSeq 丢弃晚到旧响应、docStatusFetched/docStatusInFlight 去重；onSaved 清该 id 缓存以便核销后重取
+src/pages/__tests__/dataPageDocStatus.test.ts：7 → 9 例（四态徽标 / 「—」 / 20 行一条 bulk / 翻页重取 / 旧响应晚到不覆盖）
