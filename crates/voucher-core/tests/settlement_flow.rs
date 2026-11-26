@@ -699,7 +699,10 @@ fn payment_side_blocks_over_allocation_and_recovers_on_unsettle() {
         .with_conn(|c| settlements::settle(c, &doc_b.id, &pay.id, 1, "超分配"))
         .expect_err("款项侧已用完");
     let text = error_text(&err);
-    assert!(text.contains("该笔收款剩余可核销 0 分（0.00 元）"), "{text}");
+    assert!(
+        text.contains("该笔收款剩余可核销 0 分（0.00 元）"),
+        "{text}"
+    );
     assert_eq!(count(&ctx, "settlements"), 1);
 
     // 撤销核销是硬删：款项侧额度随之恢复，同一笔收款可以改分给 B
@@ -768,7 +771,10 @@ fn payment_side_allows_split_allocation_until_zero() {
         .with_conn(|c| settlements::settle(c, &doc_c.id, &pay.id, 1, "再挤 1 分"))
         .expect_err("款项侧已用完");
     let text = error_text(&err);
-    assert!(text.contains("该笔收款剩余可核销 0 分（0.00 元）"), "{text}");
+    assert!(
+        text.contains("该笔收款剩余可核销 0 分（0.00 元）"),
+        "{text}"
+    );
     assert_eq!(status_of(&ctx, &doc_a.id).unsettled_cents, 80_000);
     assert_eq!(status_of(&ctx, &doc_b.id).unsettled_cents, 60_000);
     assert_eq!(count(&ctx, "settlements"), 2);
@@ -799,7 +805,10 @@ fn payment_side_payable_is_symmetric_and_document_side_reports_first() {
         .with_conn(|c| settlements::settle(c, &another.id, &out.id, 1, "超分配"))
         .expect_err("付款侧已用完");
     let text = error_text(&err);
-    assert!(text.contains("该笔付款剩余可核销 0 分（0.00 元）"), "{text}");
+    assert!(
+        text.contains("该笔付款剩余可核销 0 分（0.00 元）"),
+        "{text}"
+    );
 
     // 单据侧与款项侧同时超：先报单据侧（顺序固定，不随 SQL 变化）
     let small = ctx

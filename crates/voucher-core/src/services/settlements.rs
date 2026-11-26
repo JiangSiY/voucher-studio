@@ -154,7 +154,11 @@ pub fn settle(
     let allocated = payments::allocated_cents(conn, &payment.id)?;
     let payment_balance = (payment.amount_cents - allocated).max(0);
     if allocated + amount_cents > payment.amount_cents {
-        let label = if payment.direction == "in" { "收款" } else { "付款" };
+        let label = if payment.direction == "in" {
+            "收款"
+        } else {
+            "付款"
+        };
         return Err(CoreError::Invalid(format!(
             "该笔{label}剩余可核销 {payment_balance} 分（{} 元），本次 {amount_cents} 分；\
              请先反核销或改选其它{label}",
