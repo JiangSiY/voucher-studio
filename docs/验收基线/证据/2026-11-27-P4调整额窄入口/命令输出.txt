@@ -1,0 +1,69 @@
+t57 调整额窄入口（document_update_adj）取证命令与输出
+日期：2026-11-27（Asia/Shanghai）
+仓库：/Users/apple/Downloads/开发/voucher-studio
+HEAD 起点：9c817b0 docs: P4-a 计数按最终 HEAD 复核（575 / 735 / 737，WPS 136）
+
+== 1. 真机环境（临时库 + 临时端口，未碰生产库与 8787） ==
+构建：. "$HOME/.cargo/env" && CARGO_TARGET_DIR=/tmp/t57-target cargo build -p center-server
+      → exit 0（55.52s）
+启动：CENTER_DATA_DIR=/tmp/t57-data
+      CENTER_ADDR=127.0.0.1:8793
+      CENTER_PASSWORD=t57pass123
+      CENTER_SECRETS_FILE=/tmp/t57-data/secrets.json
+      CENTER_WEB_DIR=<repo>/dist
+      /tmp/t57-target/debug/center-server
+健康：GET /api/health → {"ok":true,"version":"0.25.0"}
+登录：POST /api/auth/login {"password":"t57pass123"} → {"ok":true}（cookie 存 /tmp/t57-data/cookies.txt）
+
+== 2. 造数（命令原文与返回） ==
+create_memo_voucher → 凭证 id 1（编号 T57-ADJ-01，金额 100000 分）
+  {"newVoucher":{"voucherNo":"T57-ADJ-01","voucherDate":"2026-11-27","description":"t57 调整额窄入口","counterparty":"甲方","amountCents":100000,"tags":[],"note":""}}
+document_create → doc-18eba4611d055f88-0
+  {"direction":"receivable","bizType":"工程款","docDate":"2026-11-27","amountCents":100000,"voucherId":1,"note":"t57 窄入口取证"}
+payment_create（收款 600 分+全额分配）→ pay-18eba4628348acb8-1
+  {"direction":"in","payDate":"2026-11-27","account":"","amountCents":60000,"voucherId":1,"note":"t57 核销 600",
+   "allocations":[{"documentId":"doc-18eba4611d055f88-0","amountCents":60000}]}
+document_get 基线 → adj 0 / amount 100000 / settled 60000 / unsettled 40000 / status 未结清（open）
+
+== 3. 浏览器三步（playwright，http://127.0.0.1:8793/?v=t57b#/data） ==
+步骤一：调整额 -200.00、原因「实收 1200 多于应收 1000，差 200 作调整（t57 步骤一）」
+  POST /api/cmd/document_update_adj → 200
+  结果：.sd-adj-value = "-200.00 元"
+        .sd-adj-cap   = "单据 ¥1,000.00 · 已核销 ¥600.00 · 未结 ¥600.00"（上限 = 100000-(-20000)-60000 = 60000）
+        单据状态列 = 未结清
+  截图：01-adj-minus200-上限1200.png
+
+步骤二：改回 0、原因「t57 步骤二：改回 0，上限回落 1000」
+  POST /api/cmd/document_update_adj → 200
+  请求体（网络面板实测，只有三个键）：
+    {"id":"doc-18eba4611d055f88-0","adjCents":0,"adjReason":"t57 步骤二：改回 0，上限回落 1000"}
+  结果：notice「调整额已改为 无，可核销未结变为 ¥400.00」
+        .sd-adj-value = "无"，.sd-adj-cap 未结 = "¥400.00"
+  截图：02-adj-zero-上限回1000.png
+
+步骤三：调整额 +500（把上限压到 50000 分，低于已核销 60000 分）
+  POST /api/cmd/document_update_adj → 400
+  后端原文（页面红条逐字一致）：
+    无效操作: 调整后上限（金额 100000 分 − 调整 50000 分 = 50000 分）低于已核销 60000 分，请先反核销
+  结果：表单保持展开、输入框仍 500、未结仍 ¥400.00（服务端值未变）
+  截图：03-adj-plus500-被后端拒.png
+
+== 4. grep 证明 ==
+grep -rn "docInputFromRecord" src/          → 0 命中（23 字段手抄清单已删）
+grep -rn "document_update_adj" src/         → src/api/client.ts（DocumentAdjInput + documentUpdateAdj 封装）
+                                              src/components/voucher/SettlementDesk.vue（saveAdj 唯一调用点）
+grep -rn "limit: 500" src/                  → 0 命中（#110 同类截断在 src/ 绝迹，沿用 t34/t36 判据）
+
+== 5. 门禁 ==
+npm run typecheck      → exit 0
+npm run lint           → exit 0
+npm run format:check   → All matched files use Prettier code style!
+npm run test           → 59 files / 378 tests passed（基线 58/377；本单 settlementDesk 25→26 例）
+npm run build          → ✓ built in 1.38s（DataPage-aVWDcDHg.js 92.95 kB / gzip 31.07 kB）
+bash scripts/guards.sh web → 末行「OK：Web 四门 + 文档防回潮全部通过（WPS 9 文件 136 例）」
+cargo test --workspace --no-fail-fast → exit 0，47 个测试二进制 + 2 段 Doc-tests = 49 条 result，
+                                       745 passed / 0 failed / 2 ignored（日志 /tmp/t57-rust2.log）
+  注：首次复跑有一次 `p2_https_hostname_mismatch_stops_before_http_request` 报
+      left P2_E_TIMEOUT / right P2_E_HOST（挂账 #99 的脆弱用例，单独重跑即 ok），
+      与本次改动无关（本单未动 crates/）。
+bash scripts/audit.sh --fast → FAIL 0 ｜ WARN 7（计数三处同步后，见下一节）
