@@ -39,7 +39,7 @@ fn usage() -> &'static str {
   voucher-cli import-ledger --csv <清单.csv> --kind <shoukuan|fukuan|jiti> [--dry-run] [--data-dir <目录>]
   voucher-cli list-pending [--json] [--data-dir <目录>]
   voucher-cli restore --zip <备份.zip> --target <目录> [--allow-overwrite]
-  voucher-cli wps-p2-read --grant <授权.json> [--state <状态.db>] [--check]
+  voucher-cli wps-p2-read --grant <授权.json> [--state <状态.db>] [--check] [--eval-dir <目录>]
                           [--transport offline|loopback-tls --trust-root <ca.der>]
                           [--transport https --allow-real-endpoint --token-file <t>]
   voucher-cli w2-create-dry-run --db <sqlite 路径> --input <输入.json> [--allow-existing-db]
@@ -54,7 +54,9 @@ fn usage() -> &'static str {
   wps-p2-read    P2 只读入口：--check 只校验授权单；执行时默认 offline（零发网），
                  loopback-tls 仅允许 p2-local.test/localhost/127.0.0.1 且须显式提供测试 CA；
                 https 真实端点模式另需 --allow-real-endpoint 与 --token-file（默认关闭，
-                 缺任一项即拒绝）；offline/loopback-tls 用合成 token，不读钥匙串
+                 缺任一项即拒绝）；offline/loopback-tls 用合成 token，不读钥匙串；
+                 形状不符或非 2xx 时把打码后的原始响应落盘到 --eval-dir（缺省
+                 <数据目录>/evidence/p2-raw），错误文案带出文件名
   w2-create-dry-run
                 离线干跑：--db 只接受「不存在或 0 字节」的路径（新建库并建表）；
                 既有非空库默认直接 exit 2，确需试跑须显式 --allow-existing-db，
@@ -445,9 +447,24 @@ fn p2_execute<T: P2Transport>(
     gate: &P2Gate,
     state: Arc<SqliteP2State>,
     request: &P2ReadRequest,
+    evidence_dir: Option<PathBuf>,
 ) -> std::result::Result<P2ReadOutcome, P2Error> {
-    let entry = P2ReadOnlyEntry::new(transport, Some(credential)).with_state(state);
+    let mut entry = P2ReadOnlyEntry::new(transport, Some(credential)).with_state(state);
+    if let Some(dir) = evidence_dir {
+        entry = entry.with_evidence_dir(dir);
+    }
     entry.read(gate, request)
+}
+
+/// 取证目录：`--eval-dir` 优先；缺省落到数据目录 `evidence/p2-raw`（失败也留现场）。
+fn p2_evidence_dir(args: &[String]) -> Option<PathBuf> {
+    if let Some(path) = arg_value(args, "--eval-dir") {
+        return Some(PathBuf::from(path));
+    }
+    let data_dir = arg_value(args, "--data-dir").map(PathBuf::from);
+    voucher_core::AppPaths::resolve(data_dir)
+        .ok()
+        .map(|paths| paths.base.join("evidence").join("p2-raw"))
 }
 
 /// `wps-p2-read`：P2 只读入口的最小 CLI。
@@ -585,6 +602,7 @@ fn wps_p2_read(args: &[String]) -> ExitCode {
         }
     };
     let gate = P2Gate::open(grant.clone());
+    let evidence_dir = p2_evidence_dir(args);
     let outcome = match transport_kind.as_str() {
         "offline" => p2_execute(
             UnavailableP2Transport,
@@ -594,6 +612,7 @@ fn wps_p2_read(args: &[String]) -> ExitCode {
             &gate,
             state,
             &request,
+            evidence_dir.clone(),
         ),
         "loopback-tls" => {
             let trust = match std::fs::read(arg_value(args, "--trust-root").unwrap_or_default()) {
@@ -620,6 +639,7 @@ fn wps_p2_read(args: &[String]) -> ExitCode {
                 &gate,
                 state,
                 &request,
+                evidence_dir.clone(),
             )
         }
         _ => {
@@ -649,6 +669,7 @@ fn wps_p2_read(args: &[String]) -> ExitCode {
                 &gate,
                 state,
                 &request,
+                evidence_dir.clone(),
             )
         }
     };
@@ -1004,9 +1025,14 @@ fn wps_p2_scan(args: &[String]) -> ExitCode {
         }),
     };
 
+    let evidence_dir = p2_evidence_dir(args);
     let outcome = match transport_kind.as_str() {
         "offline" => {
-            let run = P2ScanRun::new(UnavailableP2Transport, Some(credential)).with_state(state);
+            let mut run =
+                P2ScanRun::new(UnavailableP2Transport, Some(credential)).with_state(state);
+            if let Some(dir) = evidence_dir {
+                run = run.with_evidence_dir(dir);
+            }
             run.run(&spec)
         }
         _ => {
@@ -1031,7 +1057,10 @@ fn wps_p2_scan(args: &[String]) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let run = P2ScanRun::new(transport, Some(credential)).with_state(state);
+            let mut run = P2ScanRun::new(transport, Some(credential)).with_state(state);
+            if let Some(dir) = evidence_dir {
+                run = run.with_evidence_dir(dir);
+            }
             run.run(&spec)
         }
     };

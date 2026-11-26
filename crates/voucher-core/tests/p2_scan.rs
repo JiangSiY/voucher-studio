@@ -17,6 +17,8 @@ enum Mode {
     LeakField,
     Alternate,
     ShortCursor,
+    /// 200 但形状不符（缺 records），且响应体里回显 token / cookie。
+    Malformed,
 }
 
 struct Scripted {
@@ -104,6 +106,13 @@ impl P2Transport for Scripted {
                     Ok(page(sheet, Some("c2"), "v"))
                 }
             }
+            Mode::Malformed => Ok(json!({
+                "code": 0,
+                "message": "ok",
+                "token": "synthetic-scan-token",
+                "cookie": "session=scan",
+                "data": { "detail": { "total": 0 } }
+            })),
         }
     }
 }
@@ -256,6 +265,67 @@ fn scan_rejects_subject_mismatch_before_any_request() {
     let err = run.run(&spec(&[(1, 1)], 2, 12)).unwrap_err();
     assert_eq!(err.code(), "P2_E_SCOPE");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "主体不符不得发网");
+}
+
+#[test]
+fn scan_keeps_redacted_raw_response_on_malformed_shape() {
+    let dir = std::env::temp_dir().join(format!(
+        "p2-raw-scan-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let transport = Scripted::new(Mode::Malformed);
+    let calls = transport.handle();
+    let run = P2ScanRun::new(transport, Some(Arc::new(Tok)))
+        .with_state(Arc::new(MemoryConsumption::default()))
+        .with_clock(Arc::new(FixedClock(at(1))))
+        .with_evidence_dir(dir.clone());
+    let err = run.run(&spec(&[(1, 1)], 2, 12)).unwrap_err();
+    let text = err.to_string();
+    assert_eq!(err.code(), "P2_E_MALFORMED");
+    assert!(
+        text.contains("原始响应已存到"),
+        "错误里要带出落盘路径：{text}"
+    );
+    assert!(
+        text.contains("本单已消费、不可复用"),
+        "错误里要说明单据已消费：{text}"
+    );
+    assert!(
+        text.contains("先用已签的长期只读单验证链路"),
+        "错误里要提示先验链路：{text}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "只发一次读请求就停止");
+
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("证据目录应存在")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    assert_eq!(files.len(), 1, "失败页只留一份现场：{files:?}");
+    let name = files[0]
+        .file_name()
+        .expect("file name")
+        .to_string_lossy()
+        .to_string();
+    assert!(name.contains("sheet1"), "文件名要含表号：{name}");
+    assert!(name.contains("page1"), "文件名要含页码：{name}");
+    assert!(text.contains(&name), "错误文案要含文件名：{text}");
+
+    let content = std::fs::read_to_string(&files[0]).expect("现场可读");
+    assert!(content.contains("<redacted>"), "凭据要打码：{content}");
+    assert!(
+        !content.contains("synthetic-scan-token"),
+        "落盘不得含 token 明文：{content}"
+    );
+    assert!(
+        !content.contains("session=scan"),
+        "落盘不得含 cookie 明文：{content}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 struct FixedClock(DateTime<Utc>);

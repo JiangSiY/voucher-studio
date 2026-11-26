@@ -11,6 +11,7 @@
 //!   因此本模块只交付守卫、策略与离线测试；真实传输与 A2 参数仍待签批方填写。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,6 +82,9 @@ pub enum P2Error {
     Server(u16),
     /// 响应结构不合法（缺 records 数组等）。
     Malformed(String),
+    /// 带取证附注的错误：保留原错误码，文案已追加「原始响应已存到 …」。
+    /// 只在错误最终上抛时构造；循环内的可重试判定仍看原始变体。
+    Evidence(&'static str, String),
     /// 真实线协议/端点依据不足，传输未接线。
     ProtocolPending(String),
     /// 扫描运行缺页：任一遍未覆盖授权页集。
@@ -120,6 +124,7 @@ impl P2Error {
             Self::Timeout => "P2_E_TIMEOUT",
             Self::Server(_) => "P2_E_SERVER",
             Self::Malformed(_) => "P2_E_MALFORMED",
+            Self::Evidence(code, _) => code,
             Self::ProtocolPending(_) => "P2_E_PROTOCOL_PENDING",
             Self::Incomplete(_) => "P2_E_INCOMPLETE",
             Self::Drift(_) => "P2_E_DRIFT",
@@ -166,11 +171,183 @@ impl std::fmt::Display for P2Error {
             Self::RateLimited => write!(f, "{}: WPS 限流", self.code()),
             Self::Timeout => write!(f, "{}: 请求超时", self.code()),
             Self::Server(status) => write!(f, "{}: 服务端 HTTP {status}", self.code()),
+            Self::Evidence(_, msg) => write!(f, "{msg}"),
         }
     }
 }
 
+impl P2Error {
+    /// 追加取证附注：保留原错误码，文案追加「原始响应已存到 <路径>（token/cookie 已打码）」。
+    /// 只应在错误最终上抛时调用；循环内的重试判定必须先看原始变体。
+    pub fn with_evidence(self, path: &Path) -> Self {
+        let note = format!("原始响应已存到 {}（token/cookie 已打码）", path.display());
+        match self {
+            Self::Evidence(code, msg) => Self::Evidence(code, format!("{msg}；{note}")),
+            other => Self::Evidence(other.code(), format!("{other}；{note}")),
+        }
+    }
+
+    /// 追加一条固定说明（保留错误码），用于把「本单已消费」这类后果写进文案。
+    pub fn with_note(self, note: &str) -> Self {
+        match self {
+            Self::Evidence(code, msg) => Self::Evidence(code, format!("{msg}；{note}")),
+            other => Self::Evidence(other.code(), format!("{other}；{note}")),
+        }
+    }
+}
+
+/// 单次授权已登记消费后的固定提示：单据不能复用，先验链路再签新单。
+pub const P2_CONSUMED_HINT: &str =
+    "本单已消费、不可复用；请先用已签的长期只读单验证链路，再签新单跑全量";
+
+/// 原始响应落盘上限（字符）。超过即截断并在文件里标 `truncated: true`。
+pub const P2_RAW_RESPONSE_LIMIT: usize = 64 * 1024;
+
+/// 需要整值打码的键（大小写不敏感；另含 `*_token` / `*-token` 后缀）。
+fn is_secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "token"
+            | "access_token"
+            | "refresh_token"
+            | "authorization"
+            | "cookie"
+            | "set-cookie"
+            | "session_id"
+            | "mcp-session-id"
+            | "secret"
+            | "password"
+            | "api_key"
+            | "x-api-key"
+    ) || key.ends_with("_token")
+        || key.ends_with("-token")
+}
+
+/// 递归把凭据类键的值替换成 `<redacted>`；其余结构原样保留。
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| {
+                    if is_secret_key(key) {
+                        (key.clone(), Value::String("<redacted>".into()))
+                    } else {
+                        (key.clone(), redact_value(item))
+                    }
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn truncate_chars(text: String, limit: usize) -> (String, bool) {
+    if text.len() <= limit {
+        return (text, false);
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text[..end].to_string();
+    out.push('…');
+    (out, true)
+}
+
+fn utc_stamp(now: DateTime<Utc>) -> String {
+    now.format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// 把一份原始响应落盘到证据目录：递归打码 → 明文 token 二次擦除 → 截断 → 写 JSON。
+///
+/// 文件名含 `sheet_id` + 页码 + UTC 时间戳，失败时返回 `None`（调用方继续上抛原错误）。
+pub fn persist_raw_response(
+    dir: &Path,
+    sheet_id: i64,
+    page: u32,
+    note: &str,
+    now: DateTime<Utc>,
+    response: &Value,
+    secrets: &[&str],
+) -> Option<PathBuf> {
+    let mut text = serde_json::to_string(&redact_value(response))
+        .unwrap_or_else(|_| String::from("<unserializable>"));
+    for secret in secrets {
+        if !secret.is_empty() {
+            text = text.replace(secret, "<redacted>");
+        }
+    }
+    let (text, truncated) = truncate_chars(text, P2_RAW_RESPONSE_LIMIT);
+    let document = match serde_json::from_str::<Value>(&text) {
+        Ok(response) => json!({
+            "note": note,
+            "sheet_id": sheet_id,
+            "page": page,
+            "captured_at": now.to_rfc3339(),
+            "truncated": truncated,
+            "response": response,
+        }),
+        Err(_) => json!({
+            "note": note,
+            "sheet_id": sheet_id,
+            "page": page,
+            "captured_at": now.to_rfc3339(),
+            "truncated": truncated,
+            "response_text": text,
+        }),
+    };
+    let path = dir.join(format!(
+        "p2-raw-sheet{sheet_id}-page{page}-{}.json",
+        utc_stamp(now)
+    ));
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        log::error!("p2-raw 证据目录不可建（{}）：{err}", dir.display());
+        return None;
+    }
+    match serde_json::to_vec_pretty(&document) {
+        Ok(payload) => {
+            if let Err(err) = std::fs::write(&path, payload) {
+                log::error!("p2-raw 落盘失败（{}）：{err}", path.display());
+                return None;
+            }
+        }
+        Err(err) => {
+            log::error!("p2-raw 序列化失败：{err}");
+            return None;
+        }
+    }
+    log::info!(
+        "p2-raw sheet={sheet_id} page={page} note={note} evidence={}",
+        path.display()
+    );
+    Some(path)
+}
+
 impl std::error::Error for P2Error {}
+
+/// 证据目录 + 时钟的组合落盘；未配置目录时直接跳过（保持既有行为）。
+fn persist_evidence(
+    dir: Option<&Path>,
+    now: DateTime<Utc>,
+    sheet_id: i64,
+    page: u32,
+    note: &str,
+    response: &Value,
+    secrets: &[&str],
+) -> Option<PathBuf> {
+    let dir = dir?;
+    persist_raw_response(dir, sheet_id, page, note, now, response, secrets)
+}
+
+/// 把落盘路径贴到错误文案上；没有路径就原样返回（错误码不变）。
+fn attach_evidence(err: P2Error, path: Option<PathBuf>) -> P2Error {
+    match path {
+        Some(path) => err.with_evidence(&path),
+        None => err,
+    }
+}
 
 /// 已批准的 HTTPS 端点；只接受固定 scheme/host/path，不接受查询串与片段。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -577,6 +754,12 @@ pub trait P2Transport: Send + Sync {
         auth: Option<&str>,
         deadline: Duration,
     ) -> Result<Value, P2Error>;
+
+    /// 最近一次非 2xx 响应的原始体（已尽力解析为 JSON）；默认不保留。
+    /// 入口在最终上抛错误时把它落盘到取证目录，供事后核对服务端到底回了什么。
+    fn last_error_body(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// 真实 HTTPS 传输的占位实现：会话报文、请求头与服务端只读权限尚无核实依据，
@@ -704,6 +887,8 @@ pub struct HttpsP2Transport {
     endpoint: P2Endpoint,
     client: reqwest::blocking::Client,
     timeout: Duration,
+    /// 最近一次非 2xx 响应体：只给入口取证落盘用，不参与重试判定。
+    last_error: std::sync::Mutex<Option<Value>>,
 }
 
 impl std::fmt::Debug for HttpsP2Transport {
@@ -717,6 +902,17 @@ impl std::fmt::Debug for HttpsP2Transport {
 impl HttpsP2Transport {
     pub fn builder(endpoint: P2Endpoint) -> HttpsP2TransportBuilder {
         HttpsP2TransportBuilder::new(endpoint)
+    }
+
+    /// 记下非 2xx 的原始响应体，供入口在最终报错时落盘取证。
+    fn remember_error_body(&self, response: reqwest::blocking::Response) {
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        let body = serde_json::from_str::<Value>(&text)
+            .unwrap_or_else(|_| json!({ "_http_status": status, "_raw_text": text }));
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = Some(body);
+        }
     }
 
     fn post(
@@ -841,6 +1037,7 @@ impl HttpsP2TransportBuilder {
             endpoint: self.endpoint,
             client,
             timeout,
+            last_error: std::sync::Mutex::new(None),
         })
     }
 }
@@ -864,6 +1061,7 @@ impl P2Transport for HttpsP2Transport {
         });
         let response = self.post(endpoint, None, auth, &body, deadline)?;
         if let Some(err) = classify_http_status(response.status().as_u16()) {
+            self.remember_error_body(response);
             return Err(err);
         }
         let session = response
@@ -906,6 +1104,7 @@ impl P2Transport for HttpsP2Transport {
         });
         let response = self.post(endpoint, Some(session_id), auth, &body, deadline)?;
         if let Some(err) = classify_http_status(response.status().as_u16()) {
+            self.remember_error_body(response);
             return Err(err);
         }
         let text = response
@@ -944,6 +1143,10 @@ impl P2Transport for HttpsP2Transport {
             }
         }
         Ok(result)
+    }
+
+    fn last_error_body(&self) -> Option<Value> {
+        self.last_error.lock().ok().and_then(|slot| slot.clone())
     }
 
     fn notify(
@@ -1211,9 +1414,9 @@ impl P2Consumption for MemoryConsumption {
             .lock()
             .map_err(|_| P2Error::State("执行状态库不可用".into()))?;
         if !seen.insert(grant_id.to_string()) {
-            return Err(P2Error::AlreadyUsed(
-                "该授权已在执行状态库登记消费，不能再次启动".into(),
-            ));
+            return Err(P2Error::AlreadyUsed(format!(
+                "该授权已在执行状态库登记消费，不能再次启动；{P2_CONSUMED_HINT}"
+            )));
         }
         Ok(())
     }
@@ -1232,6 +1435,8 @@ pub struct P2ReadOnlyEntry<T: P2Transport> {
     claimed: std::sync::Mutex<std::collections::HashSet<String>>,
     /// 持久消费登记：配置后必须在发网前登记成功，跨重启/并发有效。
     state: Option<Arc<dyn P2Consumption>>,
+    /// 取证目录：响应形状不符或非 2xx 时，把打码后的原始响应落盘到这里。
+    evidence_dir: Option<PathBuf>,
 }
 
 impl<T: P2Transport> P2ReadOnlyEntry<T> {
@@ -1245,6 +1450,7 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
             audit_sink: None,
             claimed: std::sync::Mutex::new(std::collections::HashSet::new()),
             state: None,
+            evidence_dir: None,
         }
     }
 
@@ -1257,6 +1463,12 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
     /// 测试用：把审计行同时写入给定缓冲，便于证据用例逐字核对。
     pub fn with_audit_sink(mut self, sink: Arc<std::sync::Mutex<Vec<String>>>) -> Self {
         self.audit_sink = Some(sink);
+        self
+    }
+
+    /// 接入取证目录：校验失败或非 2xx 时把打码后的原始响应落盘（文件名含表号/页码/UTC 时间）。
+    pub fn with_evidence_dir(mut self, dir: PathBuf) -> Self {
+        self.evidence_dir = Some(dir);
         self
     }
 
@@ -1335,26 +1547,43 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
         let mut sent = 0usize;
         let mut reinitialized = false;
         let mut last_error: Option<P2Error> = None;
+        let mut last_evidence: Option<PathBuf> = None;
         loop {
             if sent >= self.max_attempts {
                 let err = last_error.unwrap_or_else(|| {
                     P2Error::Malformed(format!("读取预算耗尽（上限 {sent} 次）"))
                 });
                 self.audit(grant, request.sheet_id, err.code(), sent);
-                return Err(err);
+                return Err(attach_evidence(err, last_evidence.take()));
             }
             // 每次发网前核对窗口剩余时间与整场请求上限；超时上限即剩余窗口。
             let deadline = self.reserve(grant, &mut counts)?;
             sent += 1;
             counts.read += 1;
-            match self.transport.call(
+            let call = self.transport.call(
                 &grant.endpoint,
                 &session,
                 P2_ACTION_LIST_RECORDS,
                 &args,
                 token.as_deref(),
                 deadline,
-            ) {
+            );
+            // 非 2xx 的原始体由传输层保留：先落盘，等最终上抛时再把路径贴到错误文案上。
+            let body_evidence = match &call {
+                Ok(_) => None,
+                Err(err) => self.transport.last_error_body().and_then(|body| {
+                    persist_evidence(
+                        self.evidence_dir.as_deref(),
+                        self.clock.now(),
+                        request.sheet_id,
+                        1,
+                        &format!("transport_error:{}", err.code()),
+                        &body,
+                        &[token.as_deref().unwrap_or(""), session.as_str()],
+                    )
+                }),
+            };
+            match call {
                 Ok(value) => {
                     let (records, total, cursor) =
                         match self.validate_records(grant, request.sheet_id, &value) {
@@ -1362,7 +1591,19 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
                             Err(err) => {
                                 // 响应越界也要留审计：只记错误码与脱敏范围，不记字段值。
                                 self.audit(grant, request.sheet_id, err.code(), sent);
-                                return Err(err);
+                                // 形状不符时服务端到底回了什么，只留这一份打码现场。
+                                let evidence = persist_evidence(
+                                    self.evidence_dir.as_deref(),
+                                    self.clock.now(),
+                                    request.sheet_id,
+                                    1,
+                                    &format!("validate_failed:{}", err.code()),
+                                    &value,
+                                    &[token.as_deref().unwrap_or(""), session.as_str()],
+                                );
+                                return Err(
+                                    attach_evidence(err, evidence).with_note(P2_CONSUMED_HINT)
+                                );
                             }
                         };
                     self.audit(grant, request.sheet_id, "ok", sent);
@@ -1417,7 +1658,7 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
                     // 会话重建最多一次；读取额度已用尽时不再重建。
                     if reinitialized || sent >= self.max_attempts {
                         self.audit(grant, request.sheet_id, "P2_E_SESSION", sent);
-                        return Err(P2Error::SessionExpired);
+                        return Err(attach_evidence(P2Error::SessionExpired, body_evidence));
                     }
                     reinitialized = true;
                     session = self.start_session(grant, token.as_deref(), &mut counts)?;
@@ -1425,6 +1666,7 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
                 }
                 Err(err) if err.is_retryable() => {
                     last_error = Some(err);
+                    last_evidence = body_evidence;
                     if sent < self.max_attempts {
                         // 退避不得超过窗口剩余时间；剩余不足则直接停止，不再发网。
                         let remain = self.remaining(grant)?;
@@ -1437,7 +1679,7 @@ impl<T: P2Transport> P2ReadOnlyEntry<T> {
                 }
                 Err(err) => {
                     self.audit(grant, request.sheet_id, err.code(), sent);
-                    return Err(err);
+                    return Err(attach_evidence(err, body_evidence).with_note(P2_CONSUMED_HINT));
                 }
             }
         }
@@ -1773,6 +2015,8 @@ pub struct P2ScanRun<T: P2Transport> {
     clock: Arc<dyn P2Clock>,
     state: Option<Arc<dyn P2Consumption>>,
     audit_sink: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    /// 取证目录：校验失败或非 2xx 时把打码后的原始响应落盘到这里。
+    evidence_dir: Option<PathBuf>,
 }
 
 impl<T: P2Transport> P2ScanRun<T> {
@@ -1783,6 +2027,7 @@ impl<T: P2Transport> P2ScanRun<T> {
             clock: Arc::new(SystemP2Clock),
             state: None,
             audit_sink: None,
+            evidence_dir: None,
         }
     }
 
@@ -1798,6 +2043,12 @@ impl<T: P2Transport> P2ScanRun<T> {
 
     pub fn with_audit_sink(mut self, sink: Arc<std::sync::Mutex<Vec<String>>>) -> Self {
         self.audit_sink = Some(sink);
+        self
+    }
+
+    /// 接入取证目录：某一页形状不符或非 2xx 时，把该页打码后的原始响应落盘。
+    pub fn with_evidence_dir(mut self, dir: PathBuf) -> Self {
+        self.evidence_dir = Some(dir);
         self
     }
 
@@ -1874,15 +2125,47 @@ impl<T: P2Transport> P2ScanRun<T> {
                     counts.read += 1;
                     counts.total += 1;
                     reads += 1;
-                    let value = self.transport.call(
+                    let value = match self.transport.call(
                         &spec.endpoint,
                         &session,
                         P2_ACTION_LIST_RECORDS,
                         &args,
                         token.as_deref(),
                         deadline,
-                    )?;
-                    let (kept, next) = validate_scan_page(*sheet_id, fields, &value)?;
+                    ) {
+                        Ok(value) => value,
+                        Err(err) => {
+                            // 非 2xx：把服务端原始体（若传输层保留了）落到证据目录再上抛。
+                            let evidence = self.transport.last_error_body().and_then(|body| {
+                                persist_evidence(
+                                    self.evidence_dir.as_deref(),
+                                    self.clock.now(),
+                                    *sheet_id,
+                                    page,
+                                    &format!("transport_error:{}", err.code()),
+                                    &body,
+                                    &[token.as_deref().unwrap_or(""), session.as_str()],
+                                )
+                            });
+                            return Err(attach_evidence(err, evidence).with_note(P2_CONSUMED_HINT));
+                        }
+                    };
+                    let (kept, next) = match validate_scan_page(*sheet_id, fields, &value) {
+                        Ok(validated) => validated,
+                        Err(err) => {
+                            // 形状不符也要留现场：这一页到底长什么样，只留打码后的这一份。
+                            let evidence = persist_evidence(
+                                self.evidence_dir.as_deref(),
+                                self.clock.now(),
+                                *sheet_id,
+                                page,
+                                &format!("validate_failed:{}", err.code()),
+                                &value,
+                                &[token.as_deref().unwrap_or(""), session.as_str()],
+                            );
+                            return Err(attach_evidence(err, evidence).with_note(P2_CONSUMED_HINT));
+                        }
+                    };
                     for record in &kept {
                         let id = record
                             .get("id")
@@ -2450,6 +2733,179 @@ mod tests {
         fn subject(&self) -> Option<String> {
             self.subject.clone()
         }
+    }
+
+    #[test]
+    fn malformed_response_is_persisted_redacted_with_path_in_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "p2-raw-read-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 服务端 200 但形状不符，且响应体里回显了 token / cookie：落盘必须打码。
+        let transport = CountingTransport::with_script(vec![Ok(json!({
+            "code": 0,
+            "message": "ok",
+            "access_token": "synthetic-p2-token",
+            "cookie": "session=abc",
+            "data": { "detail": { "total": 0 } }
+        }))]);
+        let entry = P2ReadOnlyEntry::new(
+            transport,
+            Some(Arc::new(SyntheticCredential {
+                subject: Some("tenant-a/reader".into()),
+            })),
+        )
+        .with_clock_and_backoff(
+            Arc::new(FixedClock(
+                DateTime::parse_from_rfc3339("2026-11-22T10:30:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+            )),
+            Duration::ZERO,
+            2,
+        )
+        .with_evidence_dir(dir.clone());
+        let err = entry
+            .read(
+                &P2Gate::open(grants(&[(7, &["A"])])),
+                &P2ReadRequest {
+                    sheet_id: 7,
+                    cursor: None,
+                    page_size: 50,
+                },
+            )
+            .unwrap_err();
+        let text = err.to_string();
+        assert_eq!(err.code(), "P2_E_MALFORMED");
+        assert!(
+            text.contains("原始响应已存到"),
+            "错误里要带出落盘路径：{text}"
+        );
+        assert!(
+            text.contains("本单已消费、不可复用"),
+            "错误里要说明单据已消费：{text}"
+        );
+        assert!(
+            text.contains("先用已签的长期只读单验证链路"),
+            "错误里要提示先验链路：{text}"
+        );
+
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("证据目录应存在")
+            .map(|entry| entry.expect("dir entry").path())
+            .collect();
+        assert_eq!(files.len(), 1, "一次校验失败只留一份现场：{files:?}");
+        let name = files[0]
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .to_string();
+        assert!(name.contains("sheet7"), "文件名要含表号：{name}");
+        assert!(name.contains("page1"), "文件名要含页码：{name}");
+        assert!(text.contains(&name), "错误文案要含文件名：{text}");
+
+        let content = std::fs::read_to_string(&files[0]).expect("现场可读");
+        assert!(content.contains("<redacted>"), "凭据要打码：{content}");
+        assert!(
+            !content.contains("synthetic-p2-token"),
+            "落盘不得含 token 明文：{content}"
+        );
+        assert!(
+            !content.contains("session=abc"),
+            "落盘不得含 cookie 明文：{content}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_error_body_is_persisted_and_path_kept_on_error() {
+        struct HttpErrorTransport;
+        impl P2Transport for HttpErrorTransport {
+            fn initialize(
+                &self,
+                _endpoint: &P2Endpoint,
+                _auth: Option<&str>,
+                _deadline: Duration,
+            ) -> Result<String, P2Error> {
+                Ok("session-1".into())
+            }
+            fn call(
+                &self,
+                _endpoint: &P2Endpoint,
+                _session_id: &str,
+                _action: &str,
+                _args: &Value,
+                _auth: Option<&str>,
+                _deadline: Duration,
+            ) -> Result<Value, P2Error> {
+                Err(P2Error::Server(500))
+            }
+            fn last_error_body(&self) -> Option<Value> {
+                Some(json!({
+                    "code": 500,
+                    "message": "internal error",
+                    "token": "synthetic-p2-token"
+                }))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "p2-raw-http-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let entry = P2ReadOnlyEntry::new(
+            HttpErrorTransport,
+            Some(Arc::new(SyntheticCredential {
+                subject: Some("tenant-a/reader".into()),
+            })),
+        )
+        .with_clock_and_backoff(
+            Arc::new(FixedClock(
+                DateTime::parse_from_rfc3339("2026-11-22T10:30:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+            )),
+            Duration::ZERO,
+            1,
+        )
+        .with_evidence_dir(dir.clone());
+        let err = entry
+            .read(
+                &P2Gate::open(grants(&[(7, &["A"])])),
+                &P2ReadRequest {
+                    sheet_id: 7,
+                    cursor: None,
+                    page_size: 50,
+                },
+            )
+            .unwrap_err();
+        let text = err.to_string();
+        assert_eq!(err.code(), "P2_E_SERVER", "非 2xx 的错误码不得被改成别的");
+        assert!(
+            text.contains("原始响应已存到"),
+            "错误里要带出落盘路径：{text}"
+        );
+        let content = std::fs::read_dir(&dir)
+            .expect("证据目录应存在")
+            .map(|entry| std::fs::read_to_string(entry.expect("dir entry").path()).unwrap())
+            .next()
+            .expect("非 2xx 也要留一份现场");
+        assert!(content.contains("<redacted>"), "凭据要打码：{content}");
+        assert!(
+            !content.contains("synthetic-p2-token"),
+            "落盘不得含 token 明文：{content}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Default)]
