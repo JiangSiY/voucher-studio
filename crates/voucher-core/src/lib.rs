@@ -81,6 +81,11 @@ impl CoreContext {
         // 首次建 WPS 同步表前，对已有库做一次快照；失败则中止，不允许无备份改库。
         db::schema::snapshot_before_wps(&conn, &paths.backups)?;
         db::schema::init(&conn)?;
+        // P1 主数据种子（137 条：往来 74 + 项目 63）。幂等：INSERT OR IGNORE by code，
+        // 已存在的行（含用户改过的名称/容量）原样保留；放在 init 里是为了「开箱即有编码」，
+        // 不必等某个页面第一次打开。业务失败不应阻断启动（种子失败说明库不可写，属该拦）。
+        services::parties::seed_defaults(&conn)?;
+        services::projects::seed_defaults(&conn)?;
 
         let config = AppConfig::load(&paths.config_file())?;
 

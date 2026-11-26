@@ -99,6 +99,13 @@ fn counterparty_and_project_lifecycle_and_dry_run() {
     )
     .unwrap();
 
+    // P1 起 `projects` 里有 63 条项目种子（启动时幂等导入），先取基线再比增量，
+    // 避免把「种子条数」写死进这个批二的冒烟用例。
+    let baseline = call(&ctx, "project_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
     let p = call(
         &ctx,
         "project_create",
@@ -115,9 +122,9 @@ fn counterparty_and_project_lifecycle_and_dry_run() {
     .unwrap();
     call(&ctx, "project_deactivate", json!({"id":pid})).unwrap();
     let active = call(&ctx, "project_list", json!({})).unwrap();
-    assert_eq!(active.as_array().unwrap().len(), 1);
+    assert_eq!(active.as_array().unwrap().len(), baseline + 1);
     let all = call(&ctx, "project_list", json!({"includeInactive":true})).unwrap();
-    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert_eq!(all.as_array().unwrap().len(), baseline + 2);
 
     // 附件干跑：空库不报错，也不改任何文件
     let preview = call(&ctx, "archive_rename_preview", json!({})).unwrap();

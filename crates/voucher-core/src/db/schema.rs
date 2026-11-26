@@ -699,6 +699,196 @@ CREATE INDEX IF NOT EXISTS idx_projects_status
     ON projects(status, name);
 "#;
 
+/// 往来对象主数据（`parties`，方案 §3「主数据」；P1 新增）。
+///
+/// 与 `counterparties` 并存、互不替代：`counterparties` 是旧主数据页的「客户/供应商」两类，
+/// `parties` 是核算口径的 11 类往来（含职员、电网、银行、资方），并按「类别-序号」取码。
+/// - `code` 是业务主键（`01-001`），`id` 与 `code` 同值；新实体取同类别 `MAX+1`，不复用空号；
+/// - `roles` 存 JSON 数组（customer/supplier/contractor/business/employee/lender/investor/grid/epc），
+///   一个往来可同时是供应商与借款债权人；
+/// - `legacy_kis_code` 保留旧台账编码（`1-001` / `ZQJG-001` / `10-001`），便于对上一期数据；
+/// - 停用写 `status='inactive'`，不物理删除（历史单据仍要能解析出名字）。
+pub const SCHEMA_PARTIES: &str = r#"
+CREATE TABLE IF NOT EXISTS parties (
+    id              TEXT PRIMARY KEY,
+    code            TEXT NOT NULL UNIQUE,
+    name            TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    roles           TEXT NOT NULL DEFAULT '[]',
+    legacy_kis_code TEXT,
+    short_name      TEXT NOT NULL DEFAULT '',
+    tax_no          TEXT NOT NULL DEFAULT '',
+    contact         TEXT NOT NULL DEFAULT '',
+    address         TEXT NOT NULL DEFAULT '',
+    remark          TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_parties_category_name
+    ON parties(category, status, name);
+CREATE INDEX IF NOT EXISTS idx_parties_name
+    ON parties(name);
+CREATE INDEX IF NOT EXISTS idx_parties_legacy
+    ON parties(legacy_kis_code);
+"#;
+
+/// P1 核销三表 + 派生视图（单据 / 收付款 / 核销）。
+///
+/// 口径（2026-11-26 拍板，写死在这里，服务层不得另立一套）：
+/// - `amount_cents` 恒为正，方向只由 `direction` 表达（documents: receivable/payable/stock；
+///   payments: in/out）；
+/// - `adj_cents` 可正可负，语义固定 `unsettled = amount_cents - adj_cents - settled_cents`；
+/// - 未核销余额**一律派生**（`amount_cents - SUM(settlements.amount_cents)`），不落列，
+///   否则撤销核销/改单据时会出现双份真值；
+/// - 状态判定顺序（先判容差再判方向，顺序不可换）：
+///   `ABS(unsettled) <= 1 分` → 已结清；`unsettled < 0` → 多收待处理；
+///   `0 < unsettled <= 200 分` → 待抹零（2 元内不追）；否则未结清；
+/// - `voucher_id` 对 `vouchers` 只做 `ON DELETE SET NULL`：硬删/改历史凭证不能因为
+///   新表缺行而失败（P1 验收第 8 条）；
+/// - `biz_type` 与库存 `sub_type` 的白名单在 DB 层强约束（P1 即强制，空串也不放行）；
+/// - `settlements` 的 `UNIQUE(document_id, payment_id)` 保证「一张收付款对一张单据只核销一次」，
+///   撤销核销 = 硬删该行（审计写 logbook，由服务层负责）。
+pub const SCHEMA_SETTLE: &str = r#"
+CREATE TABLE IF NOT EXISTS documents (
+    id                TEXT PRIMARY KEY,
+    direction         TEXT NOT NULL CHECK (direction IN ('receivable','payable','stock')),
+    biz_type          TEXT NOT NULL CHECK (biz_type IN
+                          ('工程款','并网款','材料','施工','业务','运输','上料','电费')),
+    sub_type          TEXT CHECK (sub_type IS NULL OR sub_type IN
+                          ('领用出库','采购入库','退货入库','盘亏','盘盈')),
+    doc_date          TEXT NOT NULL,
+    due_date          TEXT,
+    party_code        TEXT NOT NULL DEFAULT '',
+    project_code      TEXT NOT NULL DEFAULT '',
+    amount_cents      INTEGER NOT NULL CHECK (amount_cents >= 0),
+    adj_cents         INTEGER NOT NULL DEFAULT 0,
+    adj_reason        TEXT NOT NULL DEFAULT '',
+    invoice_no        TEXT NOT NULL DEFAULT '',
+    invoice_date      TEXT,
+    ticket_type       TEXT NOT NULL DEFAULT '',
+    quantity          REAL,
+    unit              TEXT NOT NULL DEFAULT '',
+    material_name     TEXT NOT NULL DEFAULT '',
+    gl_voucher_no     TEXT NOT NULL DEFAULT '',
+    archive_status    TEXT NOT NULL DEFAULT '',
+    archive_date      TEXT,
+    archive_location  TEXT NOT NULL DEFAULT '',
+    voucher_id        INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    source_doc_ref    TEXT NOT NULL DEFAULT '',
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_date
+    ON documents(direction, doc_date);
+CREATE INDEX IF NOT EXISTS idx_documents_party
+    ON documents(party_code);
+CREATE INDEX IF NOT EXISTS idx_documents_project
+    ON documents(project_code);
+CREATE INDEX IF NOT EXISTS idx_documents_biz_type
+    ON documents(biz_type, doc_date);
+-- 一张凭证最多挂一张单据（1 : 0..1）；NULL 不参与唯一性
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_voucher
+    ON documents(voucher_id) WHERE voucher_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS payments (
+    id           TEXT PRIMARY KEY,
+    direction    TEXT NOT NULL CHECK (direction IN ('in','out')),
+    pay_date     TEXT NOT NULL,
+    account      TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    party_code   TEXT NOT NULL DEFAULT '',
+    project_code TEXT NOT NULL DEFAULT '',
+    voucher_id   INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payments_date
+    ON payments(direction, pay_date);
+CREATE INDEX IF NOT EXISTS idx_payments_party
+    ON payments(party_code);
+CREATE INDEX IF NOT EXISTS idx_payments_project
+    ON payments(project_code);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_voucher
+    ON payments(voucher_id) WHERE voucher_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS settlements (
+    id          TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents(id),
+    payment_id  TEXT NOT NULL REFERENCES payments(id),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    settled_at  TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    UNIQUE (document_id, payment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_settlements_document
+    ON settlements(document_id);
+CREATE INDEX IF NOT EXISTS idx_settlements_payment
+    ON settlements(payment_id);
+
+CREATE VIEW IF NOT EXISTS v_document_status AS
+SELECT
+    d.id                                              AS document_id,
+    d.direction                                       AS direction,
+    d.biz_type                                        AS biz_type,
+    d.sub_type                                        AS sub_type,
+    d.doc_date                                        AS doc_date,
+    d.due_date                                        AS due_date,
+    d.party_code                                      AS party_code,
+    d.project_code                                    AS project_code,
+    d.amount_cents                                    AS amount_cents,
+    d.adj_cents                                       AS adj_cents,
+    COALESCE(s.settled_cents, 0)                      AS settled_cents,
+    d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0) AS unsettled_cents,
+    CASE
+        WHEN ABS(d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0)) <= 1
+            THEN '已结清'
+        WHEN d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0) < 0
+            THEN '多收待处理'
+        WHEN d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0) <= 200
+            THEN '待抹零'
+        ELSE '未结清'
+    END                                               AS status,
+    CASE
+        WHEN ABS(d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0)) <= 1
+            THEN 'settled'
+        WHEN d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0) < 0
+            THEN 'overpaid'
+        WHEN d.amount_cents - d.adj_cents - COALESCE(s.settled_cents, 0) <= 200
+            THEN 'rounding'
+        ELSE 'open'
+    END                                               AS status_code
+FROM documents d
+LEFT JOIN (
+    SELECT document_id, SUM(amount_cents) AS settled_cents
+    FROM settlements
+    GROUP BY document_id
+) s ON s.document_id = d.id;
+"#;
+
+/// `documents.biz_type` 白名单（8 值，P1 强制；与 [`SCHEMA_SETTLE`] 的 CHECK 同源）。
+pub const BIZ_TYPES: &[&str] = &[
+    "工程款",
+    "并网款",
+    "材料",
+    "施工",
+    "业务",
+    "运输",
+    "上料",
+    "电费",
+];
+
+/// `documents.sub_type` 白名单（5 值，仅 `direction='stock'` 使用）。
+pub const STOCK_SUB_TYPES: &[&str] = &["领用出库", "采购入库", "退货入库", "盘亏", "盘盈"];
+
+/// `documents.direction` 白名单。
+pub const DOC_DIRECTIONS: &[&str] = &["receivable", "payable", "stock"];
+
+/// `payments.direction` 白名单。
+pub const PAYMENT_DIRECTIONS: &[&str] = &["in", "out"];
+
 /// 初始化/升级 schema。
 ///
 /// v1（多图凭证）→ v2（一图一凭证）：不做数据迁移，v1 表整体删除重建
@@ -805,8 +995,92 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_V15)?;
     // 批二主数据（幂等只增；不动 SCHEMA_VERSION，避免触发清库）
     conn.execute_batch(SCHEMA_MASTER_DATA)?;
+    // P1 主数据 A 案：往来新建表 + 既有 projects 扩列（加列不幂等，走 has_column 探测）
+    conn.execute_batch(SCHEMA_PARTIES)?;
+    apply_projects_v2(conn)?;
+    // P1 核销三表 + v_document_status（幂等只增；同不动 SCHEMA_VERSION）
+    conn.execute_batch(SCHEMA_SETTLE)?;
     // v0.28 WPS 台账同步：独立表，幂等只增，不 bump SCHEMA_VERSION。
     apply_wps_schema(conn)?;
+    Ok(())
+}
+
+/// `projects` 扩列（P1 主数据 A 案，方案 §3「项目」）。
+///
+/// 不新建第二张项目表：旧主数据页、台账同步、`master_data` 服务都还指着 `projects`，
+/// 另起一张等于让「项目」有两份真值。这里只加列：
+/// - `code` 允许存量行为 NULL（旧数据没有核算码），新行由服务层取号后必填；
+///   `UNIQUE` 用**部分索引**表达（`WHERE code IS NOT NULL`），否则多条 NULL 会互相冲突；
+/// - `type`/`year` 是取号与筛选的维度；`parent_code` 只给 DL 子项目用（山西忻州五寨 → 创维户用）；
+/// - `legacy_kis_code` 保留旧编码（`GY-001`、`CQ-001`、`DL-1-01`…）便于对上旧台账。
+///
+/// `ALTER TABLE ... ADD COLUMN` 不幂等，故逐列 `has_column` 探测；可重复执行。
+fn apply_projects_v2(conn: &Connection) -> Result<()> {
+    // (列名, 加列 DDL)；顺序即迁移顺序，追加新列只能往末尾加
+    const COLUMNS: &[(&str, &str)] = &[
+        ("code", "ALTER TABLE projects ADD COLUMN code TEXT"),
+        ("type", "ALTER TABLE projects ADD COLUMN type TEXT"),
+        ("year", "ALTER TABLE projects ADD COLUMN year INTEGER"),
+        (
+            "parent_code",
+            "ALTER TABLE projects ADD COLUMN parent_code TEXT",
+        ),
+        (
+            "legacy_kis_code",
+            "ALTER TABLE projects ADD COLUMN legacy_kis_code TEXT",
+        ),
+        (
+            "component_spec",
+            "ALTER TABLE projects ADD COLUMN component_spec TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "has_storage",
+            "ALTER TABLE projects ADD COLUMN has_storage INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "complete_date",
+            "ALTER TABLE projects ADD COLUMN complete_date TEXT",
+        ),
+        (
+            "contract_amount_cents",
+            "ALTER TABLE projects ADD COLUMN contract_amount_cents INTEGER",
+        ),
+        (
+            "address",
+            "ALTER TABLE projects ADD COLUMN address TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "contact",
+            "ALTER TABLE projects ADD COLUMN contact TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "contact_phone",
+            "ALTER TABLE projects ADD COLUMN contact_phone TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "biz_owner",
+            "ALTER TABLE projects ADD COLUMN biz_owner TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "customer_code",
+            "ALTER TABLE projects ADD COLUMN customer_code TEXT NOT NULL DEFAULT ''",
+        ),
+    ];
+    for (column, ddl) in COLUMNS {
+        if !has_column(conn, "projects", column)? {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_code
+             ON projects(code) WHERE code IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_projects_type_year
+             ON projects(type, year);
+         CREATE INDEX IF NOT EXISTS idx_projects_legacy
+             ON projects(legacy_kis_code);
+         CREATE INDEX IF NOT EXISTS idx_projects_parent
+             ON projects(parent_code);",
+    )?;
     Ok(())
 }
 
