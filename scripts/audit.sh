@@ -9,6 +9,10 @@
 #   --fast  跳过门禁（前端五门 + Rust 三门），只跑静态检查（本地迭代用）
 #   --deps  额外跑依赖漏洞扫描（cargo audit / npm audit --omit=dev；需网络与工具，
 #           默认**不跑**——避免离线环境把它变成长期 WARN 噪声）
+#
+# 硬失败（t74）：第 3 节「用例数三处口径」不看 --strict —— 数字漂移时直接 exit 1。
+# 背景：P4 这一轮三处用例数漂了四次（t50/t56/t66/t73 各人工对齐一次），根因就是
+# 这项检查原来只 WARN：改了代码忘改文档数字，照样能提交、照样「自动检查无 FAIL」。
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,9 +32,13 @@ done
 
 FAILS=0
 WARNS=0
+# 用例数口径不一致的条数：出现即硬失败（与 --strict 无关，见文件头）。
+COUNT_FAILS=0
 ok()   { printf '  [OK]   %s\n' "$1"; }
 warn() { printf '  [WARN] %s\n' "$1"; WARNS=$((WARNS + 1)); }
 fail() { printf '  [FAIL] %s\n' "$1"; FAILS=$((FAILS + 1)); }
+# 计数漂移专用：同时计入 FAILS（汇总/--strict 可见）与 COUNT_FAILS（强制 exit 1）。
+count_fail() { printf '  [FAIL] %s\n' "$1"; FAILS=$((FAILS + 1)); COUNT_FAILS=$((COUNT_FAILS + 1)); }
 section() { printf '\n=== %s ===\n' "$1"; }
 
 # ---------- 1. 门禁复用 ----------
@@ -119,30 +127,71 @@ fi
 printf '  实测：Rust %s（单元 %s + 集成 %s）；前端 %s 文件 %s 用例（vitest 实测）\n' \
   "${RUST_TOTAL}" "${RUST_UNIT}" "${RUST_INTEG}" "${FE_FILES}" "${FE_TESTS}"
 
-# 期望：README 的 "cargo test" 注释行、清单1 修订注记、开发日志最新条目三者与实测一致
+# ---- 判定口径（t74 定死，别再改回 WARN）----
+# 单一数据源 = **本脚本能确定性算出来的实测值**：
+#   Rust：`crates/voucher-core/src` + `crates/voucher-core/tests` 里 `#[test]` 的静态条数
+#         （与 `cargo test` 实跑一致：`--lib` 344 + `--tests` 606 含 2 ignored = 608；
+#          用静态而不是实跑，是因为 audit 不该为了数数字再跑一遍全量测试，几分钟代价）
+#   前端：`npx vitest --reporter=json` 的实测（拿不到时才退回静态，此时**不拦**，只 WARN）
+# 文档**跟随**实测：三处（README 首个「共 N 用例」/ 清单1 首个「测试 **N 个…**」/
+# 开发日志最后一个「voucher-core **N」）必须各自等于实测；缺失锚点同样算漂移。
+# 漂移 = [FAIL] + exit 1（不看 --strict）；[OK] 时与旧版一致，WARN 数不变。
 README_N=$(grep -oE '共 [0-9]+ 用例' README.md | head -1 | grep -oE '[0-9]+' | head -1 || echo "")
 # 现行注记可能写作「测试 **421 个（含 1 例挂账失败 #65）**」，
 # 后面的历史注记仍有 410/401 等数字；必须取当前注记里的 421，而不是第一处「**N 个**」。
 Q1_N=$(grep -oE '测试 \*\*[0-9]+ 个[^*]*\*\*' docs/验收基线/清单1-非GUI测试映射.md | head -1 | grep -oE '[0-9]+' | head -1 || echo "")
 LOG_N=$(grep -oE 'voucher-core \*\*[0-9]+' docs/开发日志.md | tail -1 | grep -oE '[0-9]+' || echo "")
 RUST_CORE=$((RUST_UNIT + RUST_INTEG))
-# README 仍保留历史「加壳 3 用例共 N」的旧口径，纯 Web 后不再作为门禁判据；
-# 只核对 voucher-core 的用例数（README 由 captain 在批一收口时统一同步）。
-[ -n "${README_N}" ] && { [ "${README_N}" = "${RUST_CORE}" ] && ok "README 的 voucher-core 数与实测一致（${README_N}）" || warn "README 写 voucher-core ${README_N}，实测 ${RUST_CORE}"; } || warn "README 未找到用例数"
-[ -n "${Q1_N}" ] && { [ "${Q1_N}" = "${RUST_CORE}" ] && ok "清单1 与实测一致（${Q1_N}）" || warn "清单1 写 ${Q1_N}，实测 voucher-core ${RUST_CORE}"; } || warn "清单1 未找到用例数"
-[ -n "${LOG_N}" ] && { [ "${LOG_N}" = "${RUST_CORE}" ] && ok "开发日志 与实测一致（${LOG_N}）" || warn "开发日志写 ${LOG_N}，实测 voucher-core ${RUST_CORE}"; } || warn "开发日志 未找到用例数"
+
+# 漂移时统一给一条「怎么改」的指引：指名道姓到文件 + 锚点写法 + 要写成的数字。
+count_fix_hint() {
+  printf '         怎么改：把下列三处都改成 %s（实测 = 单元 %s + 集成 %s）——\n' \
+    "${RUST_CORE}" "${RUST_UNIT}" "${RUST_INTEG}"
+  printf '           ① README.md 首个「共 N 用例」→ 共 %s 用例\n' "${RUST_CORE}"
+  printf '           ② docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个**」→ 测试 **%s 个**\n' "${RUST_CORE}"
+  printf '           ③ docs/开发日志.md 最新一笔里的「voucher-core **N」→ voucher-core **%s\n' "${RUST_CORE}"
+  printf '         注意：清单1/开发日志里还有历史数字，只改「首个/最新一笔」那处；改完重跑 audit。\n'
+}
+
+check_rust_count() {
+  # $1=来源名  $2=读到的数字（空=锚点缺失）  $3=改哪个文件的哪个锚点
+  local name="$1" got="$2" anchor="$3"
+  if [ -z "${got}" ]; then
+    count_fail "${name} 找不到用例数锚点（${anchor}）——锚点被删/改写了，无法核对，按漂移处理"
+    count_fix_hint
+  elif [ "${got}" = "${RUST_CORE}" ]; then
+    ok "${name} 与实测一致（${got}）"
+  else
+    # 10# 防止 "0608" 之类被当成八进制
+    count_fail "${name} 写 ${got}（${anchor}），实测 voucher-core ${RUST_CORE} = 单元 ${RUST_UNIT} + 集成 ${RUST_INTEG}；差 $((10#${got} - RUST_CORE))"
+    count_fix_hint
+  fi
+}
+
+check_rust_count "README" "${README_N}" "README.md 首个「共 N 用例」"
+check_rust_count "清单1" "${Q1_N}" "docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个」"
+check_rust_count "开发日志" "${LOG_N}" "docs/开发日志.md 最后一个「voucher-core **N」"
 
 FE_DOC=$(grep -oE '前端[^*]*\*\*[0-9]+ 文件 [0-9]+ 用例\*\*' docs/验收基线/清单1-非GUI测试映射.md | head -1 || echo "")
-if [ -n "${FE_DOC}" ]; then
-  DOC_F=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 文件' | grep -oE '[0-9]+')
-  DOC_T=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 用例' | grep -oE '[0-9]+')
-  if [ "${DOC_F}" = "${FE_FILES}" ] && [ "${DOC_T}" = "${FE_TESTS}" ]; then
-    ok "清单1 前端用例数与实测一致（${FE_FILES} 文件 ${FE_TESTS} 用例）"
+if [ -z "${FE_DOC}" ]; then
+  if [ -n "${FE_TESTS}" ] && [ -n "${FE_FILES}" ]; then
+    count_fail "清单1 找不到前端用例锚点「前端 **N 文件 M 用例**」，无法核对实测 ${FE_FILES} 文件 ${FE_TESTS} 用例"
+    printf '         怎么改：在 docs/验收基线/清单1-非GUI测试映射.md 顶部注记写「前端 **%s 文件 %s 用例**」\n' "${FE_FILES}" "${FE_TESTS}"
   else
-    warn "清单1 前端写 ${DOC_F} 文件 ${DOC_T} 用例，实测 ${FE_FILES} 文件 ${FE_TESTS} 用例"
+    warn "清单1 未记录前端用例数（vitest 实测也不可用，本轮不拦）"
   fi
 else
-  warn "清单1 未记录前端用例数"
+  DOC_F=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 文件' | grep -oE '[0-9]+')
+  DOC_T=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 用例' | grep -oE '[0-9]+')
+  if [ -z "${FE_TESTS}" ] || [ -z "${FE_FILES}" ]; then
+    # 拿不到实测就不拦（离线/未装 node_modules 时不该把门禁卡死），但要让人知道「这次没核对」。
+    warn "清单1 写前端 ${DOC_F} 文件 ${DOC_T} 用例；vitest 实测不可用，无法核对（未拦）"
+  elif [ "${DOC_F}" = "${FE_FILES}" ] && [ "${DOC_T}" = "${FE_TESTS}" ]; then
+    ok "清单1 前端用例数与实测一致（${FE_FILES} 文件 ${FE_TESTS} 用例）"
+  else
+    count_fail "清单1 前端写 ${DOC_F} 文件 ${DOC_T} 用例，实测 ${FE_FILES} 文件 ${FE_TESTS} 用例"
+    printf '         怎么改：把 docs/验收基线/清单1-非GUI测试映射.md 首个「前端 **N 文件 M 用例**」改成「前端 **%s 文件 %s 用例**」\n' "${FE_FILES}" "${FE_TESTS}"
+  fi
 fi
 
 # ---------- 4. 生产代码危险模式 ----------
@@ -324,5 +373,11 @@ if [ "${FAILS}" -gt 0 ]; then
   [ "${STRICT}" -eq 1 ] && exit 1
 else
   printf '  自动检查无 FAIL；人工部分见 docs/审计指南.md §3.2 与 §4.3\n'
+fi
+# 用例数口径不一致=硬失败：不看 --strict（本轮漂了四次，只有拦下来才改得动）。
+if [ "${COUNT_FAILS}" -gt 0 ]; then
+  printf '  用例数口径不一致 %s 处 → 硬失败 exit 1（与 --strict 无关）。\n' "${COUNT_FAILS}"
+  printf '  按上面第 3 节给出的「怎么改」把三处数字改成 %s，或把新增/删除的用例数补进文档后重跑。\n' "${RUST_CORE}"
+  exit 1
 fi
 exit 0
