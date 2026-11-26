@@ -482,3 +482,158 @@ fn update_keeps_absent_fields_and_clears_only_when_explicit() {
         })
         .expect("更新语义");
 }
+
+// ---------------------------------------------------------------------------
+// P4-d（t61）：`code` 为 NULL 的历史项目行不得让读取侧整表报错
+//
+// `projects.code`/`type`/`year` 是 P1 才加的列、允许 NULL：存量项目与 P4 之前用户
+// 在软件里建的项目都可能三者皆 NULL。读取侧若直接 `row.get::<String>`，只要库里有一行
+// NULL，`project_master_list` / `list_projects` 就整表失败。以下用例钉住修复后的行为：
+// - NULL code 行照常列出，且**不自动补号**（补号属业务口径，要用户定）；
+// - 从 code 派生的 `type`/`year` 给明确空值语义（`""` / `0`），不从名称或 biz_type 猜；
+// - 九项资料（`project_master_update`）对这类行仍可写。
+
+/// 造一行「P1 之前就存在、没有 code、type/year 也为 NULL」的项目。
+fn insert_legacy_project(ctx: &voucher_core::CoreContext, id: &str, name: &str, status: &str) {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, customer_key, name, biz_type, module_spec,
+                                       status, created_at, updated_at)
+                 VALUES (?1, '', ?2, '', '', ?3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                params![id, name, status],
+            )?;
+            Ok(())
+        })
+        .expect("插入历史项目行失败");
+}
+
+#[test]
+fn legacy_row_without_code_is_listed_and_keeps_null_code() {
+    let (_tmp, ctx) = test_ctx();
+    insert_legacy_project(&ctx, "legacy-001", "老项目·无编码", "active");
+
+    let rows = ctx
+        .db
+        .with_conn(|conn| projects::list_projects(conn, None, false))
+        .expect("列表读取不应因 code 为 NULL 而报错");
+
+    let row = rows
+        .iter()
+        .find(|p| p.id == "legacy-001")
+        .expect("code 为 NULL 的历史项目必须照常列出");
+
+    assert_eq!(row.name, "老项目·无编码");
+    // 空值语义：code 为空 → 不给臆造编码；type/year 也不猜。
+    assert_eq!(row.code, "", "历史行没有编码，不许自动补");
+    assert_eq!(row.type_code, "", "code 为空时不得猜类型");
+    assert_eq!(row.type_label, "", "类型标签同样为空");
+    assert_eq!(row.year, 0, "code 为空时年份取 0（未知），不得臆造");
+
+    // 库里仍是 NULL：读取侧只做 COALESCE，绝不回写补号。
+    let raw: Option<String> = ctx
+        .db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT code FROM projects WHERE id = 'legacy-001'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .expect("回读 code 失败");
+    assert_eq!(raw, None, "不得给历史行自动补 code（补号属业务口径）");
+}
+
+#[test]
+fn mixed_rows_listed_together_with_and_without_code() {
+    let (_tmp, ctx) = test_ctx();
+    insert_legacy_project(&ctx, "legacy-002", "老项目·无编码二", "active");
+    insert_legacy_project(&ctx, "legacy-003", "老项目·已停用", "inactive");
+
+    let active = ctx
+        .db
+        .with_conn(|conn| projects::list_projects(conn, None, false))
+        .expect("默认列表（不含停用）不应报错");
+    // 63 条种子 + 1 条 active 历史行。
+    assert_eq!(active.len(), 64, "种子 63 + 无编码历史行 1");
+    assert!(active
+        .iter()
+        .any(|p| p.code == "GY-2026-001" && p.type_code == "GY"));
+    assert!(active
+        .iter()
+        .any(|p| p.id == "legacy-002" && p.code.is_empty()));
+    assert!(!active.iter().any(|p| p.id == "legacy-003"));
+
+    let all = ctx
+        .db
+        .with_conn(|conn| projects::list_projects(conn, None, true))
+        .expect("含停用列表不应报错");
+    assert_eq!(all.len(), 65);
+    assert!(all
+        .iter()
+        .any(|p| p.id == "legacy-003" && p.status == "inactive"));
+}
+
+#[test]
+fn type_filter_does_not_pull_in_code_less_rows() {
+    let (_tmp, ctx) = test_ctx();
+    insert_legacy_project(&ctx, "legacy-004", "老项目·无编码三", "active");
+
+    let gy = ctx
+        .db
+        .with_conn(|conn| projects::list_projects(conn, Some("GY"), false))
+        .expect("按类型过滤不应报错");
+    assert!(gy.iter().all(|p| p.type_code == "GY"));
+    assert!(
+        !gy.iter().any(|p| p.id == "legacy-004"),
+        "无编码行不属于任何类型"
+    );
+}
+
+#[test]
+fn nine_fields_of_code_less_row_are_editable() {
+    let (_tmp, ctx) = test_ctx();
+    insert_legacy_project(&ctx, "legacy-005", "老项目·可编辑", "active");
+
+    let updated = ctx
+        .db
+        .with_conn(|conn| {
+            let input = projects::ProjectInput {
+                name: "老项目·改名后".into(),
+                contract_no: Some("HT-LEGACY-01".into()),
+                payment_terms: Some("预付 30%、货到 60%".into()),
+                invest_ratio: Some(60.0),
+                grid_date: Some("2026-07-01".into()),
+                salesperson: Some("李业务".into()),
+                build_team: Some("施工一队".into()),
+                archive_contract: Some(1),
+                archive_acceptance: Some(0),
+                archive_invoice: Some(1),
+                ..Default::default()
+            };
+            projects::update_project(conn, "legacy-005", &input)
+        })
+        .expect("无编码行的九项资料应可保存");
+
+    assert_eq!(updated.id, "legacy-005");
+    assert_eq!(updated.code, "", "改九项不得顺手补编码");
+    assert_eq!(updated.name, "老项目·改名后");
+    assert_eq!(updated.contract_no, "HT-LEGACY-01");
+    assert_eq!(updated.payment_terms, "预付 30%、货到 60%");
+    assert_eq!(updated.invest_ratio, 60.0);
+    assert_eq!(updated.grid_date.as_deref(), Some("2026-07-01"));
+    assert_eq!(updated.salesperson, "李业务");
+    assert_eq!(updated.build_team, "施工一队");
+    assert_eq!(updated.archive_contract, 1);
+    assert_eq!(updated.archive_acceptance, 0);
+    assert_eq!(updated.archive_invoice, 1);
+
+    // 再读一遍列表：历史行仍在，内容已是新值；库里 code 仍为 NULL。
+    let again = ctx
+        .db
+        .with_conn(|conn| projects::list_projects(conn, None, false))
+        .expect("保存后列表仍应可用");
+    let row = again.iter().find(|p| p.id == "legacy-005").expect("行还在");
+    assert_eq!(row.contract_no, "HT-LEGACY-01");
+    assert_eq!(row.code, "");
+}

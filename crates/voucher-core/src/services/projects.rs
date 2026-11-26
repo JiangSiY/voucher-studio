@@ -291,11 +291,18 @@ pub const SEED_PROJECTS: &[SeedProject] = &[
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
+    /// 业务编码 `{类型}-{年份}-{序号}`。
+    ///
+    /// **可能为空串**：`projects.code` 是 P1 才加的列、允许 NULL，存量项目与 P4 之前
+    /// 用户在软件里建的项目都可能没有编码。读取侧一律 `COALESCE(code,'')`，
+    /// 空串即「无编码」，**不自动补号**（补号属业务口径，要用户定）。
     pub code: String,
     pub name: String,
+    /// 类型码（GY/ZC/…）。无编码的历史行为空串——不从名称或 `biz_type` 猜。
     #[serde(rename = "type")]
     pub type_code: String,
     pub type_label: String,
+    /// 年份。无编码的历史行为 `0`（未知），同样不猜。
     pub year: i64,
     pub parent_code: Option<String>,
     pub legacy_kis_code: Option<String>,
@@ -532,7 +539,12 @@ fn p4_columns_for_create(input: &ProjectInput) -> Result<P4Columns> {
     })
 }
 
-const SELECT_COLUMNS: &str = "id, code, name, type, year, parent_code, legacy_kis_code, \
+///
+/// `code` / `type` / `year` 三列是 P1 才加的、允许 NULL：存量行与 P4 之前用户建的项目
+/// 都可能三者皆 NULL。这里一律 `COALESCE` 成「空串 / 空串 / 0」，让这些行照常读出；
+/// **不补号**、也不从名称或 `biz_type` 猜类型（补号与归类都属业务口径）。
+const SELECT_COLUMNS: &str = "id, COALESCE(code, ''), name, COALESCE(type, ''), COALESCE(year, 0), \
+     parent_code, legacy_kis_code, \
      capacity_kw, component_spec, has_storage, sign_date, complete_date, contract_amount_cents, \
      address, contact, contact_phone, biz_owner, customer_code, remark, status, created_at, updated_at, \
      COALESCE(share_ratio, 0), contract_no, payment_terms, COALESCE(invest_ratio, 100), grid_date, \
