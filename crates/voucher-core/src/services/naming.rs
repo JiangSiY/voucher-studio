@@ -144,24 +144,43 @@ pub mod archive {
         }
     }
 
-    /// 「3 单据」附件名：`{yyMMdd}-{项目简称}-{应收|应付|仓}{单据号:0000}[-{对方|物料}]`
+    /// 单据方向 → 附件名声段（`receivable` 应收 / `payable` 应付 / 其余含 `stock` → 仓）
     ///
-    /// 尾段规则与公式一致：应付看对方，其余（应收/仓库）看物料——应收单的对方已经
+    /// P1 起段位**只看方向**，不看台账里的中文单据类型标签：三表（documents）的
+    /// `direction` 是唯一真源，`仓库` / `领用出库` 之类标签只是展示文案，换标签不改名。
+    pub fn direction_kind(direction: &str) -> &'static str {
+        match direction {
+            "receivable" => "应收",
+            "payable" => "应付",
+            _ => "仓",
+        }
+    }
+
+    /// 旧「3 单据」单据类型（中文标签）→ 方向，供历史调用点过渡用
+    ///
+    /// `应付`→`payable`、`应收`→`receivable`，其余（仓库/库存子类型）→`stock`。
+    pub fn doc_type_direction(doc_type: &str) -> &'static str {
+        match doc_type {
+            "应付" => "payable",
+            "应收" => "receivable",
+            _ => "stock",
+        }
+    }
+
+    /// 「3 单据」附件名（方向版）：`{yyMMdd}-{项目简称}-{应收|应付|仓}{单据号:0000}[-{对方|物料}]`
+    ///
+    /// 尾段规则与公式一致：应付看对方，其余（应收/仓）看物料——应收单的对方已经
     /// 隐含在项目简称里，再拼一次反而重名。
-    pub fn doc(
+    pub fn doc_by_direction(
         date: &str,
         project: &str,
-        doc_type: &str,
+        direction: &str,
         doc_no: i64,
         counterparty: &str,
         material: &str,
     ) -> String {
-        let kind = match doc_type {
-            "应付" => "应付",
-            "应收" => "应收",
-            _ => "仓",
-        };
-        let tail = if doc_type == "应付" {
+        let kind = direction_kind(direction);
+        let tail = if direction == "payable" {
             counterparty.trim()
         } else {
             material.trim()
@@ -178,6 +197,27 @@ pub mod archive {
             s.push_str(tail);
         }
         s
+    }
+
+    /// 「3 单据」附件名（旧中文单据类型版，保留兼容）
+    ///
+    /// 内部转成方向后走 [`doc_by_direction`]，历史调用点与历史命名一字不变。
+    pub fn doc(
+        date: &str,
+        project: &str,
+        doc_type: &str,
+        doc_no: i64,
+        counterparty: &str,
+        material: &str,
+    ) -> String {
+        doc_by_direction(
+            date,
+            project,
+            doc_type_direction(doc_type),
+            doc_no,
+            counterparty,
+            material,
+        )
     }
 
     /// 「4 资金流水」附件名：`{yyMMdd}-{项目简称}-{收|付}{流水序号:0000}[-{对方}]`
@@ -297,6 +337,40 @@ mod tests {
         );
         // 无日期：公式的 ISBLANK 分支 → 无前缀
         assert_eq!(doc("", "张帅", "应收", 4, "", ""), "张帅-应收0004");
+    }
+
+    #[test]
+    fn archive_doc_segment_follows_direction_not_doc_type_label() {
+        use archive::*;
+        // 段位只看 direction：即便旧标签是「仓库」，方向为 payable 也出「应付」
+        assert_eq!(
+            doc_by_direction("2026-07-16", "张帅", "payable", 1, "某供应商", "电缆"),
+            "260716-张帅-应付0001-某供应商"
+        );
+        // 方向 receivable 时尾段取物料（与旧标签「应收」一致）
+        assert_eq!(
+            doc_by_direction("2026-09-02", "张帅", "receivable", 4, "张帅", ""),
+            "260902-张帅-应收0004"
+        );
+        // 方向 stock / 未知方向的兜底都是「仓」，尾段取物料
+        assert_eq!(
+            doc_by_direction("2026-09-02", "", "stock", 12, "", "电缆"),
+            "260902-公司费用-仓0012-电缆"
+        );
+        assert_eq!(
+            doc_by_direction("", "张帅", "stock", 4, "某供应商", ""),
+            "张帅-仓0004"
+        );
+        // 旧中文标签仍按同一张映射表落到方向
+        for (label, direction) in [
+            ("应付", "payable"),
+            ("应收", "receivable"),
+            ("仓库", "stock"),
+            ("领用出库", "stock"),
+            ("", "stock"),
+        ] {
+            assert_eq!(doc_type_direction(label), direction, "标签「{label}」");
+        }
     }
 
     #[test]

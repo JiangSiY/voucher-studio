@@ -268,14 +268,18 @@ fn archive_name_impl(conn: Option<&Connection>, v: &Voucher, b: &BizFields) -> R
             .map_err(|_| CoreError::Invalid("归档名需要来源单据号（V5 单据号/流水序号）".into()))
     };
     match b.doc_type.as_str() {
-        DOC_TYPE_RECEIVABLE | DOC_TYPE_PAYABLE | DOC_TYPE_WAREHOUSE => Ok(archive::doc(
-            &v.voucher_date,
-            &b.project_name,
-            &b.doc_type,
-            doc_no()?,
-            &v.counterparty,
-            &b.material_name,
-        )),
+        DOC_TYPE_RECEIVABLE | DOC_TYPE_PAYABLE | DOC_TYPE_WAREHOUSE => {
+            // 应收/应付/仓段由**方向**决定（P1 口径），中文标签只用来反推方向：
+            // 台账里换标签（如「仓库」→「领用出库」）不再改名。
+            Ok(archive::doc_by_direction(
+                &v.voucher_date,
+                &b.project_name,
+                archive::doc_type_direction(&b.doc_type),
+                doc_no()?,
+                &v.counterparty,
+                &b.material_name,
+            ))
+        }
         DOC_TYPE_CASH_IN | DOC_TYPE_CASH_OUT => {
             let dir = if b.flow_dir.trim().is_empty() {
                 if b.doc_type == DOC_TYPE_CASH_IN {
@@ -334,16 +338,17 @@ fn archive_name_impl(conn: Option<&Connection>, v: &Voucher, b: &BizFields) -> R
             Ok(name)
         }
         DOC_TYPE_INVOICE => {
-            // 发票不新增命名函数：沿用 archive::doc，发票号/票据类型只存字段、不进名。
-            let kind = if b.flow_dir.trim() == "付" {
-                DOC_TYPE_PAYABLE
+            // 发票不新增命名函数：沿用单据名，发票号/票据类型只存字段、不进名。
+            // 段位按资金流向取方向（付→应付，其余→应收），不再绕回中文标签。
+            let direction = if b.flow_dir.trim() == "付" {
+                "payable"
             } else {
-                DOC_TYPE_RECEIVABLE
+                "receivable"
             };
-            Ok(archive::doc(
+            Ok(archive::doc_by_direction(
                 &v.voucher_date,
                 &b.project_name,
-                kind,
+                direction,
                 doc_no()?,
                 &v.counterparty,
                 &b.material_name,

@@ -1,0 +1,592 @@
+//! 单据（`documents`）：应收 / 应付 / 库存三个方向的建、改、查与状态派生。
+//!
+//! P1 口径（2026-11-26 已拍板，本层是**唯一计算入口**）：
+//! - 金额一律整数分；`amount_cents` 恒正，`adj_cents` 可正可负；
+//! - 未结余额**派生不落列**：`unsettled = amount_cents - adj_cents - SUM(settlements.amount_cents)`；
+//! - 状态按固定顺序判定：`|未结| ≤ 1 分` → 已结清；`未结 < 0` → 多收待处理；
+//!   `0 < 未结 ≤ 200 分` → 待抹零；否则 → 未结清（2 元抹零容差 = 200 分）；
+//! - `direction` / `biz_type` 白名单与库存 5 子类型在**本层**强制；表上的 CHECK 只是兜底，
+//!   业务口径不写进 SQL，也不写进 API 层。
+//!
+//! 状态判定顺序是刻意的：先看绝对值再看向号，`-1 分`属于「已结清」而不是「多收待处理」；
+//! 「待抹零」是**正**余额 ≤ 2 元，负余额一律走「多收待处理」。
+
+use chrono::{NaiveDate, SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::db::schema::{BIZ_TYPES, DOC_DIRECTIONS, STOCK_SUB_TYPES};
+use crate::{CoreError, Result};
+
+use super::new_id;
+
+/// `documents` 全列（与 [`crate::db::schema::SCHEMA_SETTLE`] 的建表顺序一致）。
+const DOC_COLS: &str = "id, direction, biz_type, sub_type, doc_date, due_date, party_code, \
+                        project_code, amount_cents, adj_cents, adj_reason, invoice_no, \
+                        invoice_date, ticket_type, quantity, unit, material_name, gl_voucher_no, \
+                        archive_status, archive_date, archive_location, voucher_id, \
+                        source_doc_ref, note, created_at, updated_at";
+
+/// 抹零容差：正余额 ≤ 200 分（2 元）视为待抹零，不必再走收款。
+pub const ROUNDING_TOLERANCE_CENTS: i64 = 200;
+
+/// 结清容差：未结余额绝对值 ≤ 1 分即视为已结清（分位以下的浮点/舍入残差）。
+pub const SETTLED_TOLERANCE_CENTS: i64 = 1;
+
+/// 单据状态（`status_code` 是稳定标识，`label` 是给人看的中文）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// 已结清（|未结| ≤ 1 分）
+    Settled,
+    /// 多收待处理（未结 < 0，且绝对值 > 1 分）
+    Overpaid,
+    /// 待抹零（0 < 未结 ≤ 200 分）
+    Rounding,
+    /// 未结清（其它）
+    Open,
+}
+
+impl Status {
+    pub fn code(self) -> &'static str {
+        match self {
+            Status::Settled => "settled",
+            Status::Overpaid => "overpaid",
+            Status::Rounding => "rounding",
+            Status::Open => "open",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Settled => "已结清",
+            Status::Overpaid => "多收待处理",
+            Status::Rounding => "待抹零",
+            Status::Open => "未结清",
+        }
+    }
+
+    /// 解析 `status_code`（筛选参数用；未知值报错，避免静默返回空列表）。
+    pub fn from_code(code: &str) -> Result<Self> {
+        match code.trim() {
+            "settled" => Ok(Status::Settled),
+            "overpaid" => Ok(Status::Overpaid),
+            "rounding" => Ok(Status::Rounding),
+            "open" => Ok(Status::Open),
+            other => Err(CoreError::Invalid(format!(
+                "未知的单据状态「{other}」（可用：settled / overpaid / rounding / open）"
+            ))),
+        }
+    }
+}
+
+/// 未结余额（派生，不落列）。
+pub fn unsettled_cents(amount_cents: i64, adj_cents: i64, settled_cents: i64) -> i64 {
+    amount_cents - adj_cents - settled_cents
+}
+
+/// 状态判定（唯一口径，见模块注释）。
+pub fn classify(amount_cents: i64, adj_cents: i64, settled_cents: i64) -> Status {
+    let unsettled = unsettled_cents(amount_cents, adj_cents, settled_cents);
+    if unsettled.abs() <= SETTLED_TOLERANCE_CENTS {
+        Status::Settled
+    } else if unsettled < 0 {
+        Status::Overpaid
+    } else if unsettled <= ROUNDING_TOLERANCE_CENTS {
+        Status::Rounding
+    } else {
+        Status::Open
+    }
+}
+
+/// 一张单据（`documents` 行）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub id: String,
+    /// 方向：`receivable` / `payable` / `stock`
+    pub direction: String,
+    /// 业务类型（8 值白名单）
+    pub biz_type: String,
+    /// 库存子类型（仅 `direction='stock'`，5 值白名单）
+    pub sub_type: Option<String>,
+    pub doc_date: String,
+    pub due_date: Option<String>,
+    pub party_code: String,
+    pub project_code: String,
+    pub amount_cents: i64,
+    pub adj_cents: i64,
+    pub adj_reason: String,
+    pub invoice_no: String,
+    pub invoice_date: Option<String>,
+    pub ticket_type: String,
+    pub quantity: Option<f64>,
+    pub unit: String,
+    pub material_name: String,
+    pub gl_voucher_no: String,
+    pub archive_status: String,
+    pub archive_date: Option<String>,
+    pub archive_location: String,
+    pub voucher_id: Option<i64>,
+    pub source_doc_ref: String,
+    pub note: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// 建单 / 改单入参（改单是**整体替换**：未填的字段按空值落库，不做「空 = 不改」）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DocumentInput {
+    pub direction: String,
+    pub biz_type: String,
+    pub sub_type: Option<String>,
+    pub doc_date: String,
+    pub due_date: Option<String>,
+    pub party_code: String,
+    pub project_code: String,
+    pub amount_cents: i64,
+    pub adj_cents: i64,
+    pub adj_reason: String,
+    pub invoice_no: String,
+    pub invoice_date: Option<String>,
+    pub ticket_type: String,
+    pub quantity: Option<f64>,
+    pub unit: String,
+    pub material_name: String,
+    pub gl_voucher_no: String,
+    pub archive_status: String,
+    pub archive_date: Option<String>,
+    pub archive_location: String,
+    pub voucher_id: Option<i64>,
+    pub source_doc_ref: String,
+    pub note: String,
+}
+
+/// 单据 + 派生状态（`settled/unsettled/status` 全部现算，不读视图的 CASE）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentView {
+    pub document: Document,
+    pub settled_cents: i64,
+    pub unsettled_cents: i64,
+    /// 中文状态（已结清 / 多收待处理 / 待抹零 / 未结清）
+    pub status: String,
+    /// 稳定标识（settled / overpaid / rounding / open）
+    pub status_code: String,
+}
+
+/// 状态摘要（核销、反核销之后返回给调用方直接刷界面）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentStatus {
+    pub document_id: String,
+    pub amount_cents: i64,
+    pub adj_cents: i64,
+    pub settled_cents: i64,
+    pub unsettled_cents: i64,
+    pub status: String,
+    pub status_code: String,
+}
+
+/// 列表筛选（业务口径的 `status` 过滤在 Rust 侧做，不进 SQL）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DocumentFilter {
+    pub direction: Option<String>,
+    pub party_code: Option<String>,
+    pub project_code: Option<String>,
+    /// 稳定状态标识（settled / overpaid / rounding / open）
+    pub status_code: Option<String>,
+    /// 只看未结清（open + rounding）
+    pub only_open: bool,
+    /// 截断条数（在状态过滤之后）
+    pub limit: Option<usize>,
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn row_document(r: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
+    Ok(Document {
+        id: r.get(0)?,
+        direction: r.get(1)?,
+        biz_type: r.get(2)?,
+        sub_type: r.get(3)?,
+        doc_date: r.get(4)?,
+        due_date: r.get(5)?,
+        party_code: r.get(6)?,
+        project_code: r.get(7)?,
+        amount_cents: r.get(8)?,
+        adj_cents: r.get(9)?,
+        adj_reason: r.get(10)?,
+        invoice_no: r.get(11)?,
+        invoice_date: r.get(12)?,
+        ticket_type: r.get(13)?,
+        quantity: r.get(14)?,
+        unit: r.get(15)?,
+        material_name: r.get(16)?,
+        gl_voucher_no: r.get(17)?,
+        archive_status: r.get(18)?,
+        archive_date: r.get(19)?,
+        archive_location: r.get(20)?,
+        voucher_id: r.get(21)?,
+        source_doc_ref: r.get(22)?,
+        note: r.get(23)?,
+        created_at: r.get(24)?,
+        updated_at: r.get(25)?,
+    })
+}
+
+/// 日期校验：必须是 `YYYY-MM-DD`（可解释给用户，不用 SQLite 的宽松日期函数）。
+fn validate_date(label: &str, value: &str) -> Result<String> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Err(CoreError::RequiredMissing(vec![label.to_string()]));
+    }
+    if NaiveDate::parse_from_str(text, "%Y-%m-%d").is_err() {
+        return Err(CoreError::Invalid(format!(
+            "{label}「{text}」格式应为 YYYY-MM-DD"
+        )));
+    }
+    Ok(text.to_string())
+}
+
+/// 选填日期：空串 → `None`；非空必须是 `YYYY-MM-DD`。
+fn validate_optional_date(label: &str, value: Option<&str>) -> Result<Option<String>> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => Ok(Some(validate_date(label, text)?)),
+    }
+}
+
+fn validate_direction(direction: &str) -> Result<String> {
+    let text = direction.trim();
+    if DOC_DIRECTIONS.contains(&text) {
+        Ok(text.to_string())
+    } else {
+        Err(CoreError::Invalid(format!(
+            "未知的单据方向「{text}」（可用：receivable / payable / stock）"
+        )))
+    }
+}
+
+fn validate_biz_type(biz_type: &str) -> Result<String> {
+    let text = biz_type.trim();
+    if BIZ_TYPES.contains(&text) {
+        Ok(text.to_string())
+    } else {
+        Err(CoreError::Invalid(format!(
+            "未知的业务类型「{text}」（可用：{}）",
+            BIZ_TYPES.join(" / ")
+        )))
+    }
+}
+
+/// 库存子类型：`stock` 必填且 ∈ 5 值白名单；其余方向必须为空。
+fn validate_sub_type(direction: &str, sub_type: Option<&str>) -> Result<Option<String>> {
+    let text = sub_type.map(str::trim).filter(|s| !s.is_empty());
+    match (direction, text) {
+        ("stock", None) => Err(CoreError::RequiredMissing(vec![
+            "库存子类型（领用出库/采购入库/退货入库/盘亏/盘盈）".to_string(),
+        ])),
+        ("stock", Some(value)) => {
+            if STOCK_SUB_TYPES.contains(&value) {
+                Ok(Some(value.to_string()))
+            } else {
+                Err(CoreError::Invalid(format!(
+                    "未知的库存子类型「{value}」（可用：{}）",
+                    STOCK_SUB_TYPES.join(" / ")
+                )))
+            }
+        }
+        (_, Some(value)) => Err(CoreError::Invalid(format!(
+            "只有库存单（direction=stock）才能填子类型，收到「{value}」"
+        ))),
+        (_, None) => Ok(None),
+    }
+}
+
+/// 校验并归一化入参（建单与改单共用同一套口径）。
+fn validate(input: &DocumentInput) -> Result<Document> {
+    let direction = validate_direction(&input.direction)?;
+    let biz_type = validate_biz_type(&input.biz_type)?;
+    let sub_type = validate_sub_type(&direction, input.sub_type.as_deref())?;
+    let doc_date = validate_date("单据日期", &input.doc_date)?;
+    let due_date = validate_optional_date("到期日", input.due_date.as_deref())?;
+    let invoice_date = validate_optional_date("开票日期", input.invoice_date.as_deref())?;
+    let archive_date = validate_optional_date("归档日期", input.archive_date.as_deref())?;
+
+    if input.amount_cents <= 0 {
+        return Err(CoreError::Invalid(format!(
+            "单据金额必须为正整数分（收到 {} 分）",
+            input.amount_cents
+        )));
+    }
+    if input.quantity.is_some_and(|q| q < 0.0) {
+        return Err(CoreError::Invalid("数量不能为负".into()));
+    }
+
+    let at = now();
+    Ok(Document {
+        id: String::new(), // 建单时再取号
+        direction,
+        biz_type,
+        sub_type,
+        doc_date,
+        due_date,
+        party_code: input.party_code.trim().to_string(),
+        project_code: input.project_code.trim().to_string(),
+        amount_cents: input.amount_cents,
+        adj_cents: input.adj_cents,
+        adj_reason: input.adj_reason.trim().to_string(),
+        invoice_no: input.invoice_no.trim().to_string(),
+        invoice_date,
+        ticket_type: input.ticket_type.trim().to_string(),
+        quantity: input.quantity,
+        unit: input.unit.trim().to_string(),
+        material_name: input.material_name.trim().to_string(),
+        gl_voucher_no: input.gl_voucher_no.trim().to_string(),
+        archive_status: input.archive_status.trim().to_string(),
+        archive_date,
+        archive_location: input.archive_location.trim().to_string(),
+        voucher_id: input.voucher_id,
+        source_doc_ref: input.source_doc_ref.trim().to_string(),
+        note: input.note.trim().to_string(),
+        created_at: at.clone(),
+        updated_at: at,
+    })
+}
+
+/// 一张单据已核销的金额合计（`settlements` 之和）。
+pub fn settled_cents(conn: &Connection, document_id: &str) -> Result<i64> {
+    let sum: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount_cents), 0) FROM settlements WHERE document_id = ?1",
+        params![document_id],
+        |r| r.get(0),
+    )?;
+    Ok(sum)
+}
+
+pub fn find(conn: &Connection, id: &str) -> Result<Option<Document>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DOC_COLS} FROM documents WHERE id = ?1"),
+            params![id],
+            row_document,
+        )
+        .optional()?)
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Document> {
+    find(conn, id)?.ok_or_else(|| CoreError::NotFound(format!("单据 {id} 不存在")))
+}
+
+/// 建单。`id` 由服务层取号（`doc-<nanos>-<seq>`），不接受外部传入。
+pub fn create(conn: &Connection, input: &DocumentInput) -> Result<Document> {
+    let mut doc = validate(input)?;
+    doc.id = new_id("doc");
+    conn.execute(
+        "INSERT INTO documents
+         (id, direction, biz_type, sub_type, doc_date, due_date, party_code, project_code,
+          amount_cents, adj_cents, adj_reason, invoice_no, invoice_date, ticket_type, quantity,
+          unit, material_name, gl_voucher_no, archive_status, archive_date, archive_location,
+          voucher_id, source_doc_ref, note, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+        params![
+            doc.id,
+            doc.direction,
+            doc.biz_type,
+            doc.sub_type,
+            doc.doc_date,
+            doc.due_date,
+            doc.party_code,
+            doc.project_code,
+            doc.amount_cents,
+            doc.adj_cents,
+            doc.adj_reason,
+            doc.invoice_no,
+            doc.invoice_date,
+            doc.ticket_type,
+            doc.quantity,
+            doc.unit,
+            doc.material_name,
+            doc.gl_voucher_no,
+            doc.archive_status,
+            doc.archive_date,
+            doc.archive_location,
+            doc.voucher_id,
+            doc.source_doc_ref,
+            doc.note,
+            doc.created_at,
+            doc.updated_at,
+        ],
+    )
+    .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
+    get(conn, &doc.id)
+}
+
+/// 唯一索引兜底：一张凭证最多挂一张单据（`idx_documents_voucher`）。
+fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> CoreError {
+    if let rusqlite::Error::SqliteFailure(err, _) = &e {
+        if err.code == rusqlite::ErrorCode::ConstraintViolation {
+            if let Some(vid) = voucher_id {
+                return CoreError::Invalid(format!(
+                    "凭证 {vid} 已挂过一张单据（一张凭证最多挂一张单据），请先解绑"
+                ));
+            }
+        }
+    }
+    CoreError::Db(e)
+}
+
+/// 改单（整体替换）。两条完整性约束：
+/// - 已有核销记录时不允许改方向（核销的收/付语义会错位）；
+/// - 改后的「金额 + 调整」不得低于已核销金额（否则存量核销变成超额）。
+pub fn update(conn: &Connection, id: &str, input: &DocumentInput) -> Result<Document> {
+    let old = get(conn, id)?;
+    let mut doc = validate(input)?;
+    let settled = settled_cents(conn, id)?;
+    if settled > 0 && doc.direction != old.direction {
+        return Err(CoreError::Invalid(format!(
+            "单据 {id} 已有 {settled} 分核销记录，不能改方向（{} → {}）；请先反核销",
+            old.direction, doc.direction
+        )));
+    }
+    if settled > doc.amount_cents + doc.adj_cents {
+        return Err(CoreError::Invalid(format!(
+            "改后金额 {} 分 + 调整 {} 分低于已核销 {} 分，请先反核销",
+            doc.amount_cents, doc.adj_cents, settled
+        )));
+    }
+    doc.id = old.id;
+    doc.created_at = old.created_at;
+    conn.execute(
+        "UPDATE documents SET
+            direction = ?2, biz_type = ?3, sub_type = ?4, doc_date = ?5, due_date = ?6,
+            party_code = ?7, project_code = ?8, amount_cents = ?9, adj_cents = ?10,
+            adj_reason = ?11, invoice_no = ?12, invoice_date = ?13, ticket_type = ?14,
+            quantity = ?15, unit = ?16, material_name = ?17, gl_voucher_no = ?18,
+            archive_status = ?19, archive_date = ?20, archive_location = ?21, voucher_id = ?22,
+            source_doc_ref = ?23, note = ?24, updated_at = ?25
+          WHERE id = ?1",
+        params![
+            doc.id,
+            doc.direction,
+            doc.biz_type,
+            doc.sub_type,
+            doc.doc_date,
+            doc.due_date,
+            doc.party_code,
+            doc.project_code,
+            doc.amount_cents,
+            doc.adj_cents,
+            doc.adj_reason,
+            doc.invoice_no,
+            doc.invoice_date,
+            doc.ticket_type,
+            doc.quantity,
+            doc.unit,
+            doc.material_name,
+            doc.gl_voucher_no,
+            doc.archive_status,
+            doc.archive_date,
+            doc.archive_location,
+            doc.voucher_id,
+            doc.source_doc_ref,
+            doc.note,
+            doc.updated_at,
+        ],
+    )
+    .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
+    get(conn, id)
+}
+
+/// 列表：SQL 只做方向/对方/项目过滤，状态口径在 Rust 侧算完再筛。
+pub fn list(conn: &Connection, filter: &DocumentFilter) -> Result<Vec<DocumentView>> {
+    let direction = match filter.direction.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => Some(validate_direction(value)?),
+    };
+    let status = match filter.status_code.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => Some(Status::from_code(value)?),
+    };
+    let party = filter
+        .party_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let project = filter
+        .project_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let sql = format!(
+        "SELECT {DOC_COLS}, COALESCE(s.settled_cents, 0)
+           FROM documents d
+           LEFT JOIN (
+                SELECT document_id, SUM(amount_cents) AS settled_cents
+                  FROM settlements
+                 GROUP BY document_id
+           ) s ON s.document_id = d.id
+          WHERE (?1 IS NULL OR d.direction = ?1)
+            AND (?2 IS NULL OR d.party_code = ?2)
+            AND (?3 IS NULL OR d.project_code = ?3)
+          ORDER BY d.doc_date DESC, d.created_at DESC, d.id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![direction, party, project], |r| {
+        let doc = row_document(r)?;
+        let settled: i64 = r.get(26)?;
+        Ok((doc, settled))
+    })?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        let (doc, settled) = row?;
+        let view = view_of(doc, settled);
+        if let Some(want) = status {
+            if view.status_code != want.code() {
+                continue;
+            }
+        }
+        if filter.only_open && !matches!(view.status_code.as_str(), "open" | "rounding") {
+            continue;
+        }
+        out.push(view);
+        if filter.limit.is_some_and(|limit| out.len() >= limit) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn view_of(doc: Document, settled: i64) -> DocumentView {
+    let status = classify(doc.amount_cents, doc.adj_cents, settled);
+    DocumentView {
+        unsettled_cents: unsettled_cents(doc.amount_cents, doc.adj_cents, settled),
+        document: doc,
+        settled_cents: settled,
+        status: status.label().to_string(),
+        status_code: status.code().to_string(),
+    }
+}
+
+/// 单张单据的派生状态。
+pub fn status(conn: &Connection, id: &str) -> Result<DocumentStatus> {
+    let doc = get(conn, id)?;
+    let settled = settled_cents(conn, id)?;
+    let kind = classify(doc.amount_cents, doc.adj_cents, settled);
+    Ok(DocumentStatus {
+        document_id: doc.id,
+        amount_cents: doc.amount_cents,
+        adj_cents: doc.adj_cents,
+        settled_cents: settled,
+        unsettled_cents: unsettled_cents(doc.amount_cents, doc.adj_cents, settled),
+        status: kind.label().to_string(),
+        status_code: kind.code().to_string(),
+    })
+}
