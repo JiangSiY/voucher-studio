@@ -1,0 +1,163 @@
+//! t72 二次终验临时探针（命令层）：F1 回归走界面真实载荷 —— 只传 salesperson，
+//! hasStorage 必须保持 true；显式 false 仍能清；顺带复核 A3/A4/A10 未回归。
+//!
+//! dispatch 直连命令层，临时库；跑完删除，不入库。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!(
+                "voucher-t72-api-secrets-{}.json",
+                std::process::id()
+            )),
+        );
+    });
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t72-api");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, voucher_api::ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+fn row_of<'a>(rows: &'a Value, name: &str) -> &'a Value {
+    rows.as_array()
+        .expect("数组")
+        .iter()
+        .find(|r| r["name"] == name)
+        .expect("必须能找到该项目")
+}
+
+// ------------------------------------------------- F1 回归（界面真实载荷）
+
+#[test]
+fn f1_has_storage_survives_salesperson_only_update_via_commands() {
+    let (_dir, ctx) = ctx();
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({
+            "name": "T72含储能项目",
+            "type": "GY",
+            "signDate": "2026-02-01",
+            "componentSpec": "550W",
+            "capacityKw": 123.5,
+            "hasStorage": true
+        }),
+    )
+    .expect("建项目");
+    let id = created["code"].as_str().unwrap().to_string();
+    println!("F1 建项目 → {id}；hasStorage={}", created["hasStorage"]);
+
+    // ① 主数据页「九项资料」表单的真实载荷：只发改动字段
+    let updated = call(
+        &ctx,
+        "project_master_update",
+        json!({ "id": id, "salesperson": "王五" }),
+    )
+    .expect("只改销售员应成功");
+    let listed = call(&ctx, "project_master_list", json!({})).expect("列表");
+    let row = row_of(&listed, "T72含储能项目");
+    println!(
+        "F1 只改 salesperson 后 → hasStorage={} salesperson={} capacityKw={}",
+        row["hasStorage"], row["salesperson"], row["capacityKw"]
+    );
+    assert_eq!(updated["hasStorage"], json!(true), "返回结构 hasStorage 必须仍为 true");
+    assert_eq!(row["hasStorage"], json!(true), "列表回读 hasStorage 必须仍为 true（F1 回归）");
+    assert_eq!(row["salesperson"], json!("王五"));
+    assert!((row["capacityKw"].as_f64().unwrap() - 123.5).abs() < 1e-9);
+
+    // ② 只改名称也不许动它
+    call(&ctx, "project_master_update", json!({ "id": id, "name": "T72含储能项目-改名" }))
+        .expect("只改名");
+    let listed2 = call(&ctx, "project_master_list", json!({})).expect("列表2");
+    let row2 = row_of(&listed2, "T72含储能项目-改名");
+    println!("F1 只改名后 → hasStorage={}", row2["hasStorage"]);
+    assert_eq!(row2["hasStorage"], json!(true));
+
+    // ③ 显式 false 仍能清掉（Option 语义的另一半）
+    let cleared = call(&ctx, "project_master_update", json!({ "id": id, "hasStorage": false }))
+        .expect("显式清除");
+    let listed3 = call(&ctx, "project_master_list", json!({})).expect("列表3");
+    let row3 = row_of(&listed3, "T72含储能项目-改名");
+    println!(
+        "F1 显式 hasStorage=false → 返回 {}；回读 {}",
+        cleared["hasStorage"], row3["hasStorage"]
+    );
+    assert_eq!(row3["hasStorage"], json!(false), "显式 false 必须能清");
+}
+
+// ------------------------------------------------- 顺带复核 A3 未回归
+
+#[test]
+fn a3_invest_ratio_and_grid_date_still_rejected() {
+    let (_dir, ctx) = ctx();
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({
+            "name": "T72-A3项目",
+            "type": "GY",
+            "signDate": "2026-03-01",
+            "componentSpec": "550W"
+        }),
+    )
+    .expect("建项目");
+    let id = created["code"].as_str().unwrap().to_string();
+    for bad in [101.0, -1.0] {
+        let err = call(&ctx, "project_master_update", json!({ "id": id, "investRatio": bad }))
+            .expect_err("越界必须拒");
+        println!("A3 investRatio={bad} → {} / {}", err.code, err.message);
+        assert!(err.message.contains("投资比例必须在 0–100 之间"));
+    }
+    for bad in ["2026-3-1", "2026-02-30"] {
+        let err = call(&ctx, "project_master_update", json!({ "id": id, "gridDate": bad }))
+            .expect_err("非法日期必须拒");
+        println!("A3 gridDate={bad} → {} / {}", err.code, err.message);
+        assert!(err.message.contains("格式应为 YYYY-MM-DD"));
+    }
+    let ok = call(
+        &ctx,
+        "project_master_update",
+        json!({ "id": id, "investRatio": 60.0, "gridDate": "2026-06-30" }),
+    )
+    .expect("合法值");
+    println!("A3 合法值 investRatio={} gridDate={}", ok["investRatio"], ok["gridDate"]);
+    assert_eq!(ok["investRatio"].as_f64().unwrap(), 60.0);
+}

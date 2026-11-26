@@ -1,0 +1,309 @@
+//! t72 二次终验临时探针（verifier 自跑，跑完删除，不入库）。
+//!
+//! 覆盖：A2 九字段逐个只改自己 + F1 回归（has_storage 不再被清零）+ F3 并发建上下文。
+
+mod common;
+
+use common::*;
+use rusqlite::params;
+
+use voucher_core::services::projects::{self, ProjectInput};
+use voucher_core::CoreContext;
+
+const NINE: [&str; 9] = [
+    "contract_no",
+    "payment_terms",
+    "invest_ratio",
+    "grid_date",
+    "salesperson",
+    "build_team",
+    "archive_contract",
+    "archive_acceptance",
+    "archive_invoice",
+];
+
+fn project_columns(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut stmt = conn.prepare("PRAGMA table_info(projects)").unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+/// 逐列指纹（列序 + `quote()`，NULL 与 '' 可区分）。
+fn fingerprint(conn: &rusqlite::Connection, code: &str) -> Vec<(String, String)> {
+    let cols = project_columns(conn);
+    let exprs = cols
+        .iter()
+        .map(|c| format!("quote({c})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT {exprs} FROM projects WHERE code = ?1");
+    conn.query_row(&sql, params![code], |row| {
+        let mut out = Vec::with_capacity(cols.len());
+        for (i, c) in cols.iter().enumerate() {
+            out.push((c.clone(), row.get::<_, Option<String>>(i)?.unwrap_or_default()));
+        }
+        Ok(out)
+    })
+    .unwrap()
+}
+
+fn quiet(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .filter(|(c, _)| c != "updated_at")
+        .map(|(c, v)| format!("{c}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn pick<'a>(fp: &'a [(String, String)], name: &str) -> &'a str {
+    fp.iter()
+        .find(|(c, _)| c == name)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("<缺列>")
+}
+
+fn one_field_update(field: &str) -> ProjectInput {
+    let mut input = ProjectInput::default();
+    match field {
+        "contract_no" => input.contract_no = Some("HT-A2-改".into()),
+        "payment_terms" => input.payment_terms = Some("5/5".into()),
+        "invest_ratio" => input.invest_ratio = Some(30.0),
+        "grid_date" => input.grid_date = Some("2026-06-01".into()),
+        "salesperson" => input.salesperson = Some("王五".into()),
+        "build_team" => input.build_team = Some("赵六队".into()),
+        "archive_contract" => input.archive_contract = Some(0),
+        "archive_acceptance" => input.archive_acceptance = Some(0),
+        "archive_invoice" => input.archive_invoice = Some(0),
+        other => panic!("未知字段 {other}"),
+    }
+    input
+}
+
+// ---------------------------------------------------------------- A2 九字段
+
+#[test]
+fn a2_partial_update_changes_only_the_one_column() {
+    let (_dir, ctx) = test_ctx();
+    let input = ProjectInput {
+        name: "A2探针项目".into(),
+        type_code: "GY".into(),
+        sign_date: Some("2026-02-01".into()),
+        contract_no: Some("HT-A2".into()),
+        payment_terms: Some("3/7".into()),
+        invest_ratio: Some(55.0),
+        grid_date: Some("2026-05-01".into()),
+        salesperson: Some("张三".into()),
+        build_team: Some("李四队".into()),
+        archive_contract: Some(1),
+        archive_acceptance: Some(1),
+        archive_invoice: Some(1),
+        ..Default::default()
+    };
+    let code = ctx
+        .db
+        .with_conn(|c| Ok(projects::create_project(c, &input)?.code))
+        .unwrap();
+    let mut base = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!("A2 基线指纹：{}", quiet(&base));
+
+    for field in NINE {
+        let patch = one_field_update(field);
+        ctx.db
+            .with_conn(|c| projects::update_project(c, &code, &patch))
+            .unwrap_or_else(|e| panic!("只改 {field} 失败：{e}"));
+        let now = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+        let changed: Vec<String> = now
+            .iter()
+            .zip(base.iter())
+            .filter(|((c, v), (_, old))| c != "updated_at" && v != old)
+            .map(|((c, v), (_, old))| format!("{c}: {old} → {v}"))
+            .collect();
+        println!("A2 只改 {field} → 变动列：{:?}", changed);
+        assert_eq!(
+            changed.len(),
+            1,
+            "只改 {field} 时其余列必须不变（实际变动 {:?}）",
+            changed
+        );
+        assert!(
+            changed[0].starts_with(&format!("{field}: ")),
+            "变动的应是 {field} 本身：{:?}",
+            changed
+        );
+        base = now;
+    }
+}
+
+// ---------------------------------------------------------------- A2 + F1 回归
+
+#[test]
+fn a2_f1_has_storage_survives_partial_update() {
+    let (_dir, ctx) = test_ctx();
+    let input = ProjectInput {
+        name: "A2带储能项目".into(),
+        type_code: "GY".into(),
+        sign_date: Some("2026-02-01".into()),
+        capacity_kw: Some(123.5),
+        contract_amount_cents: Some(4_500_000),
+        has_storage: Some(true),
+        ..Default::default()
+    };
+    let code = ctx
+        .db
+        .with_conn(|c| Ok(projects::create_project(c, &input)?.code))
+        .unwrap();
+    let base = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!(
+        "F1 建库后：has_storage={} capacity_kw={} contract_amount_cents={}",
+        pick(&base, "has_storage"),
+        pick(&base, "capacity_kw"),
+        pick(&base, "contract_amount_cents")
+    );
+    assert_eq!(pick(&base, "has_storage"), "1", "新建时应落 1");
+
+    // 只传 salesperson（= 主数据页「九项资料」表单只发改动字段的真实载荷）
+    let mut patch = ProjectInput::default();
+    patch.salesperson = Some("王五".into());
+    let after = ctx
+        .db
+        .with_conn(|c| projects::update_project(c, &code, &patch))
+        .unwrap();
+    let fp_after = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!(
+        "F1 只改 salesperson 后：has_storage={} capacity_kw={} contract_amount_cents={} salesperson={}",
+        pick(&fp_after, "has_storage"),
+        pick(&fp_after, "capacity_kw"),
+        pick(&fp_after, "contract_amount_cents"),
+        pick(&fp_after, "salesperson")
+    );
+    let changed: Vec<String> = fp_after
+        .iter()
+        .zip(base.iter())
+        .filter(|((c, v), (_, old))| c != "updated_at" && v != old)
+        .map(|((c, v), (_, old))| format!("{c}: {old} → {v}"))
+        .collect();
+    println!("F1 变动列：{:?}", changed);
+    assert_eq!(
+        pick(&fp_after, "has_storage"),
+        "1",
+        "只改销售员不得清零「有储能」（F1 回归）"
+    );
+    assert!(after.has_storage, "返回结构里也应保持 true");
+    assert_eq!(changed.len(), 1, "只改 salesperson 时只应有 1 列变动：{changed:?}");
+
+    // 显式传 false 仍应能清掉（Option 语义：None=保留、Some(false)=清）
+    let mut clear = ProjectInput::default();
+    clear.has_storage = Some(false);
+    ctx.db
+        .with_conn(|c| projects::update_project(c, &code, &clear))
+        .unwrap();
+    let cleared = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!("F1 显式 hasStorage=false → has_storage={}", pick(&cleared, "has_storage"));
+    assert_eq!(pick(&cleared, "has_storage"), "0", "显式 false 必须能清");
+}
+
+// ---------------------------------------------------------------- F3 并发
+
+#[test]
+fn f3_same_dir_concurrent_init_is_rejected_not_corrupting() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path().to_path_buf();
+    let root2 = root.clone();
+    // 先把库建出来，模拟「已经有一个进程在用这个目录」
+    let first = CoreContext::init(Some(root.clone())).expect("首次 init");
+    // 故意不 drop：模拟「同一目录已有活着的上下文」
+    let before = std::fs::metadata(root.join("voucher.db")).map(|m| m.len()).unwrap_or(0);
+    println!("F3 同目录库文件 {} 字节，第一个上下文仍存活，开始并发第二个 init", before);
+
+    let t = std::thread::spawn(move || CoreContext::init(Some(root2)));
+    let joined = t.join().unwrap();
+    match &joined {
+        Ok(_) => println!("F3 同目录并发 init：第二个也成功（未报错）"),
+        Err(e) => println!("F3 同目录并发 init：第二个报错 → {e}"),
+    }
+    // 第一个上下文必须仍然可用（并发的第二个不许把库搞坏）
+    let still = first
+        .db
+        .with_conn(|c| Ok(project_columns(c).len()))
+        .expect("第一个上下文仍可查询");
+    println!("F3 第一个上下文仍可用：projects 列数={still}");
+    assert_eq!(still, 35);
+    drop(first);
+    // 无论报错与否，库都必须仍然可用、列齐全
+    let again = CoreContext::init(Some(root.clone())).expect("事后再次 init 必须成功");
+    let cols = again
+        .db
+        .with_conn(|c| {
+            let n = project_columns(c).len();
+            Ok(n)
+        })
+        .unwrap();
+    let projects = again
+        .db
+        .with_conn(|c| {
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
+            Ok(n)
+        })
+        .unwrap();
+    println!("F3 事后 init 成功：projects 列数={cols}，projects 行数={projects}");
+    assert_eq!(cols, 35, "九列补齐后 projects 应为 35 列");
+    assert!(projects >= 63, "种子仍应在：{projects}");
+}
+
+#[test]
+fn f3_normal_path_concurrent_contexts_20_rounds() {
+    // 正常路径：20 个上下文并发初始化，各自独立临时目录（模拟并行测试）
+    let mut handles = Vec::new();
+    for round in 0..20 {
+        handles.push(std::thread::spawn(move || {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().to_path_buf();
+            let ctx = CoreContext::init(Some(path.clone())).expect("并发 init");
+            let cols = ctx.db.with_conn(|c| Ok(project_columns(c).len())).unwrap();
+            (round, path.display().to_string(), cols)
+        }));
+    }
+    let mut dirs = Vec::new();
+    for h in handles {
+        let (round, path, cols) = h.join().unwrap();
+        println!("F3 第 {round} 轮：{path} projects 列数={cols}");
+        assert_eq!(cols, 35);
+        dirs.push(path);
+    }
+    let unique: std::collections::HashSet<_> = dirs.iter().collect();
+    println!("F3 20 轮目录两两不同：{} 个唯一（应 20）", unique.len());
+    assert_eq!(unique.len(), 20);
+}
+
+#[test]
+fn f3_same_dir_race_from_empty_dir_is_loud_not_silent() {
+    // 故意让两个 init 在「同一个空目录」上同时开跑（t67 就是靠这个 20/20 复现撞列）。
+    // 期望：要么一方报错、要么都成功，但绝不出现「静默把列写坏」。
+    let mut errs = 0;
+    let mut oks = 0;
+    let mut samples: Vec<String> = Vec::new();
+    for round in 0..10 {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path().to_path_buf();
+        let p2 = p.clone();
+        let h = std::thread::spawn(move || CoreContext::init(Some(p2)).map(|_| ()));
+        let a = CoreContext::init(Some(p.clone())).map(|_| ());
+        let b = h.join().unwrap();
+        match (&a, &b) {
+            (Ok(_), Ok(_)) => oks += 1,
+            _ => errs += 1,
+        }
+        if round == 0 {
+            samples.push(format!("A={:?}", a.as_ref().err().map(|e| e.to_string())));
+            samples.push(format!("B={:?}", b.as_ref().err().map(|e| e.to_string())));
+        }
+        // 事后必须能正常 init，且列齐全 —— 这才是「不许静默写坏」的判据
+        let after = CoreContext::init(Some(p.clone())).expect("事后 init 必须成功");
+        let cols = after.db.with_conn(|c| Ok(project_columns(c).len())).unwrap();
+        assert_eq!(cols, 35, "第 {round} 轮事后列数不对：{cols}");
+    }
+    println!("F3 空目录并发 init 10 轮：双成功 {oks} 轮 / 有报错 {errs} 轮；首轮样本 {samples:?}");
+}

@@ -248,3 +248,172 @@ cargo test -p voucher-core --test ocr_check -- --list → 18 tests, 0 benchmarks
 - A9 的浏览器走查用调试构建的 `center-server`（由 worktree `50888a7` 编出）+ 仓库 `dist`（本次门禁 `fe-build` 产物），临时端口 8851，跑完已停。
 - 未改 `README.md` / 清单1 / 开发日志的任何数字（三处 567 / 607 / 61 文件 392 与实测一致，见 A12）。
 - A12 的两次全量重跑会写入各自 target 目录（`/tmp/t67-target`、主树 `target/`）；主树 `target/` 属构建产物、不入库。
+
+---
+
+# 二次终验（2026-11-27，t72）
+
+- **执行人**：verifier（仍由我独立复核，不采信实现方自述）
+- **基线**：`git rev-parse HEAD` = **`20fff78`**（fix(core): P2 本机桩服不再假超时…收 #99/F4），开工前 `git status --porcelain` **0 行**
+- **被复验的四项修复**：F1 `fe4e7e7`（`ProjectInput.has_storage → Option<bool>`）、F2 `4d3b29d`（「期间已锁」并进封账 callout，撤销 t65 的过滤）、F3 `f289bd1`（测试临时目录改 TempDir/原子序号）、F4 `20fff78`（桩服 accept 不再假超时）
+- **工位**：干净 worktree `/tmp/t72/wt` + 独立 target `/tmp/t72-target`；真浏览器用临时数据目录 `/tmp/t72/ui-data` 与临时端口 **8851**（`dist` 取主树本次 `fe-build` 产物）；生产库与 8787 全程未触碰
+- **本节不改上一节**：上一轮的 A1–A14 结论、F1–F4 与「需修改后重申」原样保留（那是当时的时点结论）；本节是复验后的新时点
+
+## 0b. 结论（三档）
+
+**可提交签署（附两条已知项，见 §2b-附注）。**
+
+A2 / A9 / A12 三条本轮重点复核全部转绿；F1–F4 四项修复都能被独立证据钉住：
+
+| 项 | 上一轮（50888a7） | 本轮（20fff78） |
+|----|------------------|-----------------|
+| A2 九字段 + `has_storage` 回归 | 九字段通过，**F1 高危**（只改销售员把储能清零） | 九字段通过；**只改销售员后 `has_storage` 仍为 1**；显式 `false` 仍能清 |
+| A9 右栏警示可见性 | **不通过**（`[data-warnings]` 真实页面永不出现） | **通过**：封账 callout 内出现「期间已锁，请确认（该日期由 OCR 识读填入…）」，可见警示区**只有一块**；未封账时独立成块 |
+| A12 14 项门禁 | **不通过**（`cargo test` 2 次全量各红 1 例） | **通过**：14 项全 exit 0；`cargo test --workspace --no-fail-fast` **连跑 3 次全 0 failed**；CI 口径 773/0/0 |
+| F3 测试隔离 | 同款 `pid+nanos` 命名 36 处撞目录 | 20 轮并发上下文两两目录不同、全绿；**蓄意同目录并发**（空目录 10 轮）9 轮报错、1 轮双成功，事后库均完好（会响，不静默写坏） |
+| F4 桩服假超时 | — | workspace 连跑 3 次 0 failed（本轮即判据） |
+
+两条已知项（不影响签署判据，但要记账）：①三处文档计数仍写 `607 / 61 文件 392`，本批新增用例后实测 **`608`（344 单元 + 264 集成）/ `61 文件 393`** ⇒ audit 从 WARN 6 升到 WARN 10，其中 4 条是计数漂移；②「识别结果」面板（P4 前既有，走 `ocr_preview_fields`）会把同一句后端 message 再列一次，属不同上下文，非 F2 回归。
+
+## 1b. A2 复跑：九字段逐个只改自己 + `has_storage` 回归（本轮必须绿）
+
+探针 `源码/t72_core.rs.txt`（`cargo test -p voucher-core --test t72_core -- --nocapture`，`日志/probe-core.log`）：
+
+```
+A2 基线指纹：id='GY-2026-038' … has_storage=0 … contract_no='HT-A2' payment_terms='3/7'
+            invest_ratio=55.0 grid_date='2026-05-01' salesperson='张三' build_team='李四队'
+            archive_contract=1 archive_acceptance=1 archive_invoice=1
+A2 只改 contract_no      → 变动列：["contract_no: 'HT-A2' → 'HT-A2-改'"]
+A2 只改 payment_terms    → 变动列：["payment_terms: '3/7' → '5/5'"]
+A2 只改 invest_ratio     → 变动列：["invest_ratio: 55.0 → 30.0"]
+A2 只改 grid_date        → 变动列：["grid_date: '2026-05-01' → '2026-06-01'"]
+A2 只改 salesperson      → 变动列：["salesperson: '张三' → '王五'"]
+A2 只改 build_team       → 变动列：["build_team: '李四队' → '赵六队'"]
+A2 只改 archive_contract → 变动列：["archive_contract: 1 → 0"]
+A2 只改 archive_acceptance → 变动列：["archive_acceptance: 1 → 0"]
+A2 只改 archive_invoice  → 变动列：["archive_invoice: 1 → 0"]
+test result: ok. 4 passed; 0 failed   （含 A2 / F1 / F3×2）
+```
+
+**F1 回归（服务层，自造数据）**：
+
+```
+F1 建库后：has_storage=1 capacity_kw=123.5 contract_amount_cents=4500000
+F1 只改 salesperson 后：has_storage=1 capacity_kw=123.5 contract_amount_cents=4500000 salesperson='王五'
+F1 变动列：["salesperson: '' → '王五'"]          ← 只有 1 列，储能/容量/合同额都没被带走
+F1 显式 hasStorage=false → has_storage=0          ← Option 语义的另一半仍成立
+```
+
+**F1 回归（命令层，走界面真实载荷）** `源码/t72_api.rs.txt`（`日志/probe-api.log`）：
+
+```
+F1 建项目 → GY-2026-038；hasStorage=true
+F1 只改 salesperson 后 → hasStorage=true salesperson="王五" capacityKw=123.5
+F1 只改名后 → hasStorage=true
+F1 显式 hasStorage=false → 返回 false；回读 false
+test result: ok. 2 passed; 0 failed
+```
+
+顺带复核 A3 未回归：`investRatio=101 / -1`、`gridDate=2026-3-1 / 2026-02-30` 四条驳回文案与上一轮逐字一致，合法值 `60.0 / 2026-06-30` 正常落库。
+
+## 1c. A9 复跑：真浏览器，可见警示区只有一块且有 OCR 说明
+
+`源码/t72-walk.mjs.txt`（Playwright 走真实登录：密码框 → `#/workbench` → `#/data` → 点击行展开；`日志/walk.log`、`截图/`）：
+
+| 场景 | 可见 `.callout.warning` | 其中内容 | `[data-warnings]`（可见） | 页面上「期间已锁，请确认」出现次数 |
+|------|------------------------|----------|---------------------------|--------------------------------------|
+| ① T72-OCR-LOCKED（2026-03-15，已封账） | **1 块** | 「2026-03 已封账…」+ **「期间已锁，请确认（该日期由 OCR 识读填入，请核对是否应落在已封账期间）」** | **无** | 2（封账 callout 1 次 + 识别结果面板 1 次，见附注②） |
+| ② 同一张凭证把日期改到 2026-04-10（未封账、不保存） | **1 块** | 「1 条提示 / 不影响保存，请自行确认。期间已锁，请确认」 | **有（独立成块）** | 2（独立警示区 1 次 + 识别结果面板 1 次） |
+| ③ T72-MANUAL-LOCKED（手录，2026-03-20，已封账） | 1 块 | 只有封账说明，**无** OCR 说明 | 无 | 0 |
+
+- 页面可见文本里**不出现** `period_locked` 代码字样（三例均 `bodyHasCodeLiteral=false`）。
+- console errors：三例全程 **0 条**。
+- 截图：`截图/t72-a9-1-locked-ocr.png`（①）、`t72-a9-2-unlocked-independent.png`（②）、`t72-a9-3-manual-locked.png`（③）。
+
+**关于「不能出现两块」的判定口径**：DOM 里 `.callout.warning` 共 2 个，但同一时刻**可见的只有 1 个** —— 数据页对表格版与卡片版各渲染一份编辑器（`.data-expand` / `.data-card-expand`，媒体查询隐藏其一）。本轮统计一律按 `getBoundingClientRect()` 非零过滤，避免把响应式副本误判成「两块提示」。
+
+## 1d. A12 复跑：14 项门禁 + workspace 连跑 3 次
+
+`bash /tmp/t72/gates.sh`（主树 `20fff78`，工作区 0 行；`日志/门禁/门禁汇总.txt` 与 16 份分门日志）
+
+| # | 门 | exit | 耗时 | 结果 |
+|---|----|------|------|------|
+| 1 | `npm run typecheck` | 0 | 3s | — |
+| 2 | `npm run lint` | 0 | 2s | — |
+| 3 | `npm run format:check` | 0 | 12s | — |
+| 4 | `npm run test` | 0 | 5s | **61 文件 / 393 例通过** |
+| 5 | `npm run build` | 0 | 2s | — |
+| 6 | `cargo fmt --all --check` | 0 | 1s | — |
+| 7 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 45s | 仅 `proc-macro-error2` future-incompat |
+| 8 | `cargo test --workspace --no-fail-fast` #1 | 0 | 79s | **771 passed / 0 failed / 2 ignored**（50 段） |
+| 8′ | 同上 #2 | 0 | 79s | **771 / 0 / 2** |
+| 8″ | 同上 #3 | 0 | 83s | **771 / 0 / 2** |
+| 9 | `cargo test … -- --include-ignored`（CI 口径） | 0 | 78s | **773 passed / 0 failed / 0 ignored**（50 段） |
+| 10–13 | `guards.sh --selftest / layering / platform / web` | 0/0/0/0 | 1s/0s/16s/0s | — |
+| 14 | `bash scripts/audit.sh --fast` | 0 | 24s | **FAIL 0 ｜ WARN 10** |
+
+audit 的 10 条 WARN 原文（`日志/门禁/audit-fast.txt`）：
+
+```
+[WARN] 跳过门禁（--fast）
+[WARN] README 写 voucher-core 607，实测 608
+[WARN] 清单1 写 607，实测 voucher-core 608
+[WARN] 开发日志写 607，实测 voucher-core 608
+[WARN] 清单1 前端写 61 文件 392 用例，实测 61 文件 393 用例
+[WARN] panic! 共 2 处
+[WARN] unwrap_or_default 共 40 处
+[WARN] SQL format! 拼接 27 处
+[WARN] catch 块：完全空 0 处；静默 43 处
+[WARN] 有 11 处「待补/未实装」措辞      → FAIL 0 ｜ WARN 10
+```
+
+其中 4 条是**本批新增用例后文档未同步**（F1 加 1 个 core 用例、F2 加 1 个 web 用例）：静态 `#[test]` 实测 `crates/voucher-core/src` **344** + `tests` **264** = **608**，前端 `find src -name "*.test.ts"` = **61 文件**、vitest 实测 **393 例**。另 6 条与上一轮逐条相同。**未替文档主人改这三个文件**（README / 清单1 / 开发日志不在本轮 in-scope）。
+
+## 1e. F3 复核：会响，不静默写坏
+
+`源码/t72_core.rs.txt` 的两个用例（`日志/probe-core.log`）：
+
+```
+F3 同目录库文件 712704 字节，第一个上下文仍存活，开始并发第二个 init
+F3 同目录并发 init：第二个也成功（未报错）      ← 已有完整 schema 时不再 ALTER，属「无事可做」
+F3 第一个上下文仍可用：projects 列数=35
+F3 事后 init 成功：projects 列数=35，projects 行数=63
+
+F3 空目录并发 init 10 轮：双成功 1 轮 / 有报错 9 轮；首轮样本 ["A=None", "B=None"]
+F3 第 0…19 轮：…/projects 列数=35            ← 20 轮各自独立 TempDir
+F3 20 轮目录两两不同：20 个唯一（应 20）
+```
+
+判读：**蓄意**把两个 init 压到同一个空目录时，10 轮里 9 轮当场报错（另 1 轮双成功），而且每轮事后都能正常 init、列数仍是 35 —— 即「撞了会响、不静默写坏」；正常路径（每测各自 TempDir）20 轮并发零冲突，与 `f289bd1` 的修法一致。
+
+## 1f. 复现命令（本轮原样）
+
+```bash
+# 门禁（16 行，含 workspace 连跑 3 次）
+bash /tmp/t72/gates.sh          # 汇总落在 /tmp/t72/logs-gates/门禁汇总.txt
+
+# 探针（在干净 worktree 里跑，跑完删）
+cd /tmp/t72/wt
+CARGO_TARGET_DIR=/tmp/t72-target cargo test -p voucher-core --test t72_core -- --nocapture
+CARGO_TARGET_DIR=/tmp/t72-target cargo test -p voucher-api  --test t72_api  -- --nocapture
+
+# A9 真浏览器
+VOUCHER_T72_UI_DIR=/tmp/t72/ui-data CARGO_TARGET_DIR=/tmp/t72-target \
+  cargo test -p voucher-core --test t72_ui_seed -- --nocapture
+CARGO_TARGET_DIR=/tmp/t72-target cargo build -p center-server
+CENTER_DATA_DIR=/tmp/t72/ui-data CENTER_ADDR=127.0.0.1:8851 CENTER_WEB_DIR="$PWD/dist" \
+  CENTER_PASSWORD=t72-verify-2026 CENTER_SECRETS_FILE=/tmp/t72/ui-data/secrets.json \
+  ./target/debug/center-server &
+node node_modules/.t72-walk.mjs   # 脚本见 源码/t72-walk.mjs.txt
+```
+
+## 2b. 附注（两条已知项）
+
+① **文档计数漂移**：三处仍写 `607` 与 `61 文件 392`，实测 `608` / `393`（详情见 §1d 的 4 条 WARN）。属文档同步，不影响功能判据；建议签署前同步，以免 audit 长期停在 WARN 10。
+② **同一句提示在「识别结果」面板再出现一次**：`div.ext-warn > span.ext-warn-item`（`ocr_preview_fields` 路径，P4 之前就有）会把 `期间已锁，请确认` 作为 OCR 字段提示列出。它不是 `[data-warnings]` 块，与封账 callout 的合并口径不冲突；但用户在同一页会读到两遍同一句。是否收敛属产品取舍，本轮如实记录、不改代码。
+
+## 3b. 边界
+
+- 只写了 `docs/验收基线/证据/2026-11-27-P4/`；`crates/`、`src/`、`scripts/`、`README.md`、清单1、开发日志均未改。
+- 探针与造数脚本都跑在 `/tmp/t72/wt`（worktree）里，主树始终干净；临时服务 8851 与 Playwright 脚本用完即删。
+- 生产库与生产实例（8787）全程只读/未触碰；未调用真实 WPS/DeepSeek。

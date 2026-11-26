@@ -1,0 +1,83 @@
+import { chromium } from 'playwright';
+
+const BASE = process.env.T72_BASE || 'http://127.0.0.1:8851';
+const PW = process.env.T72_PASSWORD || 't72-verify-2026';
+const SHOTS = '/tmp/t72/shots';
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+const page = await ctx.newPage();
+const consoleErrors = [];
+page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+
+await page.goto(BASE + '/#/login', { waitUntil: 'domcontentloaded' });
+await page.waitForSelector('input[type="password"]', { timeout: 15000 });
+await page.fill('input[type="password"]', PW);
+await page.keyboard.press('Enter');
+await page.waitForURL(/#\/workbench/, { timeout: 20000 });
+console.log('LOGIN ok → ' + page.url());
+
+async function openVoucher(no) {
+  await page.goto(BASE + '/#/data', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('table tbody tr', { timeout: 20000 });
+  const row = page.locator('tr', { hasText: no }).first();
+  await row.click();
+  await page.waitForTimeout(700);
+}
+
+async function probe(label) {
+  const out = await page.evaluate(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      return !!(r.width && r.height);
+    };
+    const all = (sel) => [...document.querySelectorAll(sel)];
+    const callouts = all('.callout.warning').filter(visible);
+    const lockOcr = all('[data-lock-ocr]').filter(visible);
+    const warn = all('[data-warnings]').filter(visible);
+    const dateInputs = all('[data-field="date"] input').filter(visible);
+    const bodyText = document.body.innerText; // 只算渲染出来的文本（隐藏节点不在 innerText）
+    const count = (s) => bodyText.split(s).length - 1;
+    return {
+      calloutCountVisible: callouts.length,
+      calloutTexts: callouts.map((c) => c.innerText.replace(/\s+/g, ' ').trim()),
+      lockOcrPresent: lockOcr.length > 0,
+      lockOcrText: lockOcr[0] ? lockOcr[0].innerText.replace(/\s+/g, ' ').trim() : null,
+      warnBlockPresent: warn.length > 0,
+      warnBlockText: warn[0] ? warn[0].innerText.replace(/\s+/g, ' ').trim() : null,
+      countPeriodLockedMsgVisibleText: count('期间已锁，请确认'),
+      countOcrNoteVisibleText: count('该日期由 OCR 识读填入'),
+      bodyHasCodeLiteral: bodyText.includes('period_locked'),
+      dateValue: dateInputs[0]?.value ?? null,
+      hiddenDuplicateEditors: all('.callout.warning').length - callouts.length,
+    };
+  });
+  console.log(label + ' ' + JSON.stringify(out, null, 1));
+  return out;
+}
+
+// ① 锁期 + OCR 改日期
+await openVoucher('T72-OCR-LOCKED');
+const s1 = await probe('[A9-1 锁期+OCR改日期]');
+await page.screenshot({ path: SHOTS + '/t72-a9-1-locked-ocr.png', fullPage: false });
+
+// ② 同一张凭证：把日期改成未封账期间（不保存）→ 警示区独立显示
+await page.evaluate(() => {
+  const input = document.querySelector('[data-field="date"] input');
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  setter.call(input, '2026-04-10');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+await page.waitForTimeout(600);
+const s2 = await probe('[A9-2 改到未封账期间]');
+await page.screenshot({ path: SHOTS + '/t72-a9-2-unlocked-independent.png', fullPage: false });
+
+// ③ 手录锁期凭证：有封账提示但无 OCR 说明、无警示区
+await openVoucher('T72-MANUAL-LOCKED');
+const s3 = await probe('[A9-3 手录锁期]');
+await page.screenshot({ path: SHOTS + '/t72-a9-3-manual-locked.png', fullPage: false });
+
+await browser.close();
+console.log('CONSOLE_ERRORS ' + JSON.stringify(consoleErrors));
+console.log('RESULT ' + JSON.stringify({ s1, s2, s3, consoleErrors }, null, 1));

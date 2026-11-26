@@ -1,0 +1,89 @@
+//! t72 二次终验 A9 造数：给真浏览器走查准备三张凭证（临时，跑完删除）。
+//!
+//! · T72-OCR-LOCKED：OCR 真改过日期（2026-03-15），期间 2026-03 已锁 → 详情带 1 条 period_locked
+//! · T72-MANUAL-LOCKED：手录，日期同期间 → 详情 0 条（t63 收窄口径）
+//! · T72-OPEN：手录，2026-04 未锁 → 详情 0 条
+//!
+//! 目标目录由 `VOUCHER_T72_UI_DIR` 指定（不设则跳过，保证 `cargo test` 全量不受影响）。
+
+mod common;
+
+use common::make_png_variant;
+use voucher_core::db::repos::attachment_repo;
+use voucher_core::models::voucher::{NewVoucher, VoucherUpdate};
+use voucher_core::models::OcrStatus;
+use voucher_core::services::{ingestion, ocr_fields, period, voucher_mgr};
+use voucher_core::CoreContext;
+
+fn new_voucher(ctx: &CoreContext, date: &str, no: &str, desc: &str) -> i64 {
+    voucher_mgr::create_voucher(
+        ctx,
+        NewVoucher {
+            voucher_no: no.to_string(),
+            voucher_date: date.to_string(),
+            description: desc.to_string(),
+            amount_cents: Some(120_000),
+            ledger_ref: Some(format!("T72-{no}")),
+            ..Default::default()
+        },
+    )
+    .expect("建凭证")
+    .id
+}
+
+#[test]
+fn t72_seed_ui() {
+    let Ok(dir) = std::env::var("VOUCHER_T72_UI_DIR") else {
+        eprintln!("未设置 VOUCHER_T72_UI_DIR，跳过造数");
+        return;
+    };
+    let root = std::path::PathBuf::from(&dir);
+    std::fs::create_dir_all(&root).unwrap();
+    std::env::set_var("CENTER_SECRETS_FILE", root.join("secrets.json"));
+    let ctx = CoreContext::init(Some(root.clone())).expect("初始化数据目录");
+
+    // ① OCR 改过日期的凭证
+    let img = root.join("t72-ocr.png");
+    make_png_variant(&img, 7);
+    let imported =
+        ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false).expect("导入图片");
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    let text = "增值税普通发票\n开票日期 2026-03-15\n价税合计 1200.00";
+    ctx.db
+        .with_conn(|conn| attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some(text)))
+        .expect("写 OCR 文本");
+    ocr_fields::apply_for_attachment(&ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)
+        .expect("Import 回填");
+    // 给个固定凭证号，便于在界面里认出
+    voucher_mgr::update_voucher(
+        &ctx,
+        v.voucher_id,
+        VoucherUpdate {
+            voucher_no: Some("T72-OCR-LOCKED".to_string()),
+            description: Some("OCR改日期-锁期".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("改号");
+
+    // ② 手录 + 同期
+    let manual = new_voucher(&ctx, "2026-03-20", "T72-MANUAL-LOCKED", "手录-锁期");
+    // ③ 手录 + 开放期
+    let open = new_voucher(&ctx, "2026-04-10", "T72-OPEN", "手录-开放期");
+
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+
+    for (id, tag) in [
+        (v.voucher_id, "OCR-LOCKED"),
+        (manual, "MANUAL-LOCKED"),
+        (open, "OPEN"),
+    ] {
+        let d = voucher_mgr::get_detail(&ctx, id).expect("详情");
+        println!(
+            "SEED {tag} id={id} date={} warnings={:?}",
+            d.voucher.voucher_date, d.warnings
+        );
+    }
+    println!("SEED 完成，数据目录 {dir}");
+}
