@@ -1332,11 +1332,24 @@ export interface DocumentStatusView {
   statusCode: string;
 }
 
+/**
+ * `document_status_bulk` 的返回（#110）：按凭证 id 批量问单据状态。
+ *
+ * `statuses` 的键是**凭证 id 的字符串形式**（JSON 对象键）；键缺席 = 该凭证没挂单据
+ * （列表显示「—」），`missing` 再把它们显式列一遍，前端分得清「无单据」与「没查到」。
+ */
+export interface DocumentStatusBulk {
+  statuses: Record<string, DocumentStatusView>;
+  missing: number[];
+}
+
 /** `document_list` 的筛选（业务口径的 status 过滤在 Rust 侧做） */
 export interface DocumentFilter {
   direction?: string;
   partyCode?: string;
   projectCode?: string;
+  /** 按凭证过滤（t33 起支持；按页取状态仍走 `document_status_bulk`，一次问完一页） */
+  voucherId?: number;
   /** settled / overpaid / rounding / open */
   statusCode?: string;
   /** 只看未结清（open + rounding） */
@@ -1823,6 +1836,12 @@ export const api = {
     invoke<DocumentDetail>("document_update", { id, ...input }),
   /** 只要状态（比整单详情轻） */
   documentStatus: (id: string) => invoke<DocumentStatusView>("document_status", { id }),
+  /**
+   * 批量取单据状态（#110）：数据页只问当前页那几十张凭证，不再拉全表 500 条自建索引。
+   * 上限 1000 张/次（服务端硬校验，超了报错而不是静默截断）。
+   */
+  documentStatusBulk: (voucherIds: number[]) =>
+    invoke<DocumentStatusBulk>("document_status_bulk", { voucherIds }),
   paymentList: (filter?: PaymentFilter) => invoke<PaymentView[]>("payment_list", { ...filter }),
   /** 录一笔收付款；`allocations` 非空时在同一事务里逐笔核销 */
   paymentCreate: (input: PaymentInput, allocations: AllocationInput[] = []) =>

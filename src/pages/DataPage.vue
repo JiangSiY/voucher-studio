@@ -13,7 +13,7 @@ import { assetUrl } from "../api/asset";
 import {
   api,
   type BizDetail,
-  type DocumentView,
+  type DocumentStatusView,
   type DocKindList,
   type ImportBatch,
   type Voucher,
@@ -129,10 +129,20 @@ const activeDocKind = ref<string>("");
 /** 行级台账字段缓存（批三起一页一次 `biz_fields_batch` 取回；仅内存态） */
 const bizMap = reactive<Record<number, BizDetail>>({});
 /**
- * 单据核销状态（P1）：`voucherId → DocumentView`。凭证没有单据（P1 之前的历史数据）时
- * **没有这个键**，列表按「—」渲染——不要用「未结清」占位，那会被误读成有欠款。
+ * 单据核销状态（P1）：`voucherId → DocumentStatusView`，只收**本页问回来的**那些凭证。
+ * 凭证没有单据（P1 之前的历史数据）时**没有这个键**，列表按「—」渲染——不要用「未结清」
+ * 占位，那会被误读成有欠款。
+ *
+ * 取数走 `document_status_bulk`（#110）：一次只问当前页那几十张凭证的 id，不再拉全表
+ * 500 条自建索引（旧做法在 >500 张凭证时会把后面的凭证静默错标成「无单据」）。
  */
-const docStatusMap = ref<Record<number, DocumentView>>({});
+const docStatusMap = ref<Record<number, DocumentStatusView>>({});
+/** 每发起一次取状态就自增：晚到的旧响应（上一页/上一个筛选）凭序号丢弃，不串页错标 */
+let docStatusSeq = 0;
+/** 正在飞的 id：同一页重复触发（排序/筛选连点）时不再发第二条请求 */
+const docStatusInFlight = new Set<number>();
+/** 已经问过状态的凭证 id：同一页被重复触发（`watch(query)` 与 `goto` 各发一次 load）时不再问 */
+const docStatusFetched = new Set<number>();
 
 /** 列名 → 后端排序键（白名单真源在 Rust `SORT_VALUES`；没有键的列不可排序） */
 const SORT_COL: Record<string, string> = {
@@ -358,7 +368,7 @@ async function load() {
     }
     await ensureFocus();
     void loadBizRows(res.items);
-    void loadDocStatuses();
+    void loadDocStatuses(items.value);
   } catch (e) {
     error.value = String(e);
     toastError(e);
@@ -519,21 +529,34 @@ async function loadBizRows(list: Voucher[]) {
 }
 
 /**
- * 取单据核销状态（P1）：`document_list` 没有按凭证过滤的入参，只能整表取回后自建索引。
- * 一次取 500 条（一页 50 行足够覆盖），失败/命令不存在时静默留空——列表全部显示「—」，
- * 列表本身照常可用（旧库还没建单据表时不能把整页带崩）。
+ * 取单据核销状态（P1 / #110）：只问**当前页**的凭证 id，一次 `document_status_bulk` 全取回。
+ *
+ * 三条约束，都在这里兜住：
+ * - 同一页只发一条请求：已问过的 id 记在 `docStatusFetched`、正在飞的记在
+ *   `docStatusInFlight`，重复触发（`goto` 与 `watch(query)` 各发一次 load）直接跳过；
+ * - 旧响应不串页：每次取数先自增 `docStatusSeq`，回来时序号不是最新的就整包丢弃；
+ * - 没挂单据的凭证（存量 368 张，P1 之前的历史数据）保持**没有键**，列表显示「—」；
+ *   请求失败同样只让这一列显示「—」，列表照常可用（旧库还没建单据表时不能带崩整页）。
  */
-async function loadDocStatuses() {
+async function loadDocStatuses(list: Voucher[]) {
+  const ids = [...new Set(list.map((r) => r.id))].filter(
+    (id) => !docStatusFetched.has(id) && !docStatusInFlight.has(id),
+  );
+  if (!ids.length) return;
+  const seq = ++docStatusSeq;
+  for (const id of ids) docStatusInFlight.add(id);
   try {
-    const rows = await api.documentList({ limit: 500 });
-    const map: Record<number, DocumentView> = {};
-    for (const row of rows) {
-      const id = row.document.voucherId;
-      if (id !== null && id !== undefined) map[id] = row;
-    }
-    docStatusMap.value = map;
+    const res = await api.documentStatusBulk(ids);
+    if (seq !== docStatusSeq) return;
+    const next: Record<number, DocumentStatusView> = { ...docStatusMap.value };
+    for (const [key, status] of Object.entries(res.statuses ?? {})) next[Number(key)] = status;
+    docStatusMap.value = next;
+    // 问过就算数（含 `missing` 里那些「没挂单据」的凭证），下次同页不再重复问
+    for (const id of ids) docStatusFetched.add(id);
   } catch {
-    docStatusMap.value = {};
+    // 批量读失败只让「单据状态」列显示「—」，不弹错、不拖垮列表
+  } finally {
+    for (const id of ids) docStatusInFlight.delete(id);
   }
 }
 
@@ -880,6 +903,9 @@ function onSaved(v: Voucher) {
   const i = items.value.findIndex((x) => x.id === v.id);
   if (i >= 0) items.value[i] = v;
   details[v.id] = { ...details[v.id], voucher: v };
+  // 核销/改单据会让这一行的「单据状态」变（新建单据、撤销核销都在核销台里），
+  // 清掉它的缓存让下一次 load 重新问；别的行不受影响，不整页重取。
+  docStatusFetched.delete(v.id);
   void load();
 }
 
