@@ -20,6 +20,8 @@ import {
   type CounterpartyInput,
   type Project,
   type ProjectInput,
+  type ProjectMaster,
+  type ProjectUpdateInput,
 } from "../api/client";
 import { toast, toastError } from "../stores/toast";
 
@@ -43,6 +45,33 @@ const partyForm = ref<(CounterpartyInput & { id: string | null }) | null>(null);
 const projectForm = ref<
   (ProjectInput & { id: string | null; capacityKwText: string; signDate: string }) | null
 >(null);
+
+/**
+ * P3 九项资料（合同编号 / 付款条件 / 投资比例 / 并网日期 / 业务员 / 施工队 / 归档三件套）。
+ *
+ * 为什么单独一块表单：这九列属于 `project_master_update` 那套接口（`ProjectMaster`），
+ * 而本页原有的「项目」表单走的是批一的老接口（`Project`：customerKey / bizType / moduleSpec，
+ * 同一张 `projects` 表、另一套字段形状）。九列**只能**从 `project_master_update` 写，
+ * 老接口不带这九列；两套接口合并属另一单，本页先各走各的，避免只改一项却把整行覆盖。
+ */
+type P3Form = {
+  id: string;
+  code: string;
+  name: string;
+  contractNo: string;
+  paymentTerms: string;
+  investRatioText: string;
+  gridDate: string;
+  salesperson: string;
+  buildTeam: string;
+  archiveContract: boolean;
+  archiveAcceptance: boolean;
+  archiveInvoice: boolean;
+  /** 打开表单时的服务端值：提交时用它算 diff，未改动的键不进载荷 */
+  original: ProjectMaster;
+};
+const p3Form = ref<P3Form | null>(null);
+const p3Error = ref("");
 
 async function loadAll() {
   loading.value = true;
@@ -215,6 +244,135 @@ async function toggleProject(p: Project) {
     }
     await loadAll();
   } catch (e) {
+    toastError(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/**
+ * 打开九项表单：按 id 从 `project_master_list` 取那一行（懒加载——九列不在老接口的列表里）。
+ *
+ * 用懒加载而不是挂载时就拉全表：`project_master_list` 对 `code` 为 NULL 的历史行会整表报错，
+ * 那样会把整页拖垮；只在用户点「九项」时拉一次，失败就原样提示、页面其余部分照常可用。
+ */
+async function openP3(p: Project) {
+  try {
+    const rows = await api.projectMasterList({ includeInactive: true });
+    const m = rows.find((r) => r.id === p.id) ?? rows.find((r) => r.code === p.id);
+    if (!m) {
+      toast.danger(`没找到项目「${p.name}」的 P3 资料行（id=${p.id}）；请刷新后重试`);
+      return;
+    }
+    p3Error.value = "";
+    p3Form.value = {
+      id: m.id,
+      code: m.code,
+      name: m.name,
+      contractNo: m.contractNo ?? "",
+      paymentTerms: m.paymentTerms ?? "",
+      investRatioText: String(m.investRatio ?? 100),
+      gridDate: m.gridDate ?? "",
+      salesperson: m.salesperson ?? "",
+      buildTeam: m.buildTeam ?? "",
+      archiveContract: m.archiveContract === 1,
+      archiveAcceptance: m.archiveAcceptance === 1,
+      archiveInvoice: m.archiveInvoice === 1,
+      original: m,
+    };
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+/** `YYYY-MM-DD` 的 4-2-2 零填充形状（与后端 `check_grid_date` 第一步一致） */
+const GRID_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 形状过了还要过真日历（后端第二步用 `NaiveDate`；这里用 UTC 回读比对，`2026-02-30` 会被拒） */
+function isRealDate(text: string): boolean {
+  if (!GRID_DATE_SHAPE.test(text)) return false;
+  const d = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.toISOString().slice(0, 10) === text;
+}
+
+/**
+ * 保存九项。载荷规则（与后端 `update_project` 的 `Option<String>` 语义对齐）：
+ * - **未触碰的键一律不发**：后端 `None` = 保留原值；显式不发才能把「没动」与「改成空」分开，
+ *   也便于验收时逐键核对载荷（避免前端把没动的字段清空）；
+ * - 文本项被用户清空 → 发 `""`：这是唯一的清空入口（`Some("")` 写空，`None` 不动）；
+ * - 投资比例无「清空」语义（默认 100），输入框留空 = 不改；越界在前端先拦，文案照后端；
+ * - 归档三件套是「是否已完成」标记，只发变过的那个（0/1），文件本体走附件体系。
+ */
+async function saveP3() {
+  const f = p3Form.value;
+  if (!f || busy.value) return;
+  p3Error.value = "";
+  const payload: ProjectUpdateInput = { id: f.id };
+  const setText = (
+    key: "contractNo" | "paymentTerms" | "salesperson" | "buildTeam",
+    next: string,
+    prev: string | null,
+  ) => {
+    const n = next.trim();
+    const o = (prev ?? "").trim();
+    if (n !== o) payload[key] = n;
+  };
+  try {
+    setText("contractNo", f.contractNo, f.original.contractNo);
+    setText("paymentTerms", f.paymentTerms, f.original.paymentTerms);
+    setText("salesperson", f.salesperson, f.original.salesperson);
+    setText("buildTeam", f.buildTeam, f.original.buildTeam);
+
+    const ratioText = f.investRatioText.trim();
+    if (ratioText !== "") {
+      const ratio = Number(ratioText);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) {
+        throw new Error(`投资比例必须在 0–100 之间（百分比），收到 ${ratioText}`);
+      }
+      if (ratio !== f.original.investRatio) payload.investRatio = ratio;
+    }
+
+    const grid = f.gridDate.trim();
+    const gridPrev = (f.original.gridDate ?? "").trim();
+    if (grid !== gridPrev) {
+      if (grid !== "" && !isRealDate(grid)) {
+        throw new Error(`并网日期「${grid}」格式应为 YYYY-MM-DD`);
+      }
+      payload.gridDate = grid;
+    }
+
+    const flag = (
+      key: "archiveContract" | "archiveAcceptance" | "archiveInvoice",
+      next: boolean,
+      prev: number,
+    ) => {
+      const v = next ? 1 : 0;
+      if (v !== prev) payload[key] = v as 0 | 1;
+    };
+    flag("archiveContract", f.archiveContract, f.original.archiveContract);
+    flag("archiveAcceptance", f.archiveAcceptance, f.original.archiveAcceptance);
+    flag("archiveInvoice", f.archiveInvoice, f.original.archiveInvoice);
+
+    if (Object.keys(payload).length === 1) {
+      p3Form.value = null;
+      toast.success("九项资料没有改动，未提交");
+      return;
+    }
+  } catch (e) {
+    // 前端拦下的与后端同一句话，写在表单里（不必发一次必被拒的请求）
+    p3Error.value = e instanceof Error ? e.message : String(e);
+    return;
+  }
+
+  busy.value = true;
+  try {
+    const saved = await api.projectMasterUpdate(payload);
+    toast.success(`已保存「${saved.name}」的九项资料`);
+    p3Form.value = null;
+    await loadAll();
+  } catch (e) {
+    // 后端原文照登（toastError 取 error.message，不美化、不吞）
     toastError(e);
   } finally {
     busy.value = false;
@@ -415,6 +573,86 @@ onMounted(() => {
         </div>
       </form>
 
+      <!-- 九项资料：只写 project_master_update 那套列，保存时只发改动过的键 -->
+      <form v-if="p3Form" class="md-form" aria-label="项目九项资料" @submit.prevent="saveP3()">
+        <p class="md-note md-field-wide" data-p3-head>
+          项目九项资料 · {{ p3Form.name }}（{{
+            p3Form.code || p3Form.id
+          }}）：只提交改过的项；把某项清空会明确发送空串，未触碰的字段保持原值。
+        </p>
+        <label class="md-field">
+          <span>合同编号</span>
+          <input v-model="p3Form.contractNo" class="input" data-p3="contract-no" />
+        </label>
+        <label class="md-field">
+          <span>付款条件</span>
+          <input
+            v-model="p3Form.paymentTerms"
+            class="input"
+            data-p3="payment-terms"
+            placeholder="自由文本，不解析（如：预付 30%、货到 60%）"
+          />
+        </label>
+        <label class="md-field">
+          <span>投资比例（%）</span>
+          <input
+            v-model="p3Form.investRatioText"
+            class="input"
+            data-p3="invest-ratio"
+            inputmode="decimal"
+            placeholder="0–100；独资填 100"
+          />
+        </label>
+        <label class="md-field">
+          <span>并网日期</span>
+          <!--
+            用 text 而不是原生 date：原生 date 控件吐出的值一律零填充，拦不到「粘贴 / 旧值 / 手输
+            2026-3-1」这类，而口径要求前端也自检 4-2-2；形状与真日历两道校验见 isRealDate()。
+          -->
+          <input
+            v-model="p3Form.gridDate"
+            class="input"
+            data-p3="grid-date"
+            maxlength="10"
+            placeholder="YYYY-MM-DD（如 2026-03-01）"
+          />
+        </label>
+        <label class="md-field">
+          <span>业务员</span>
+          <input v-model="p3Form.salesperson" class="input" data-p3="salesperson" />
+        </label>
+        <label class="md-field">
+          <span>施工队</span>
+          <input v-model="p3Form.buildTeam" class="input" data-p3="build-team" />
+        </label>
+        <fieldset class="md-field md-field-wide md-archive-fieldset">
+          <legend>归档情况（只记「是否已完成」，文件走附件体系）</legend>
+          <label>
+            <input v-model="p3Form.archiveContract" type="checkbox" data-p3="archive-contract" />
+            <span>合同已归档</span>
+          </label>
+          <label>
+            <input
+              v-model="p3Form.archiveAcceptance"
+              type="checkbox"
+              data-p3="archive-acceptance"
+            />
+            <span>验收单已归档</span>
+          </label>
+          <label>
+            <input v-model="p3Form.archiveInvoice" type="checkbox" data-p3="archive-invoice" />
+            <span>发票已归档</span>
+          </label>
+        </fieldset>
+        <p v-if="p3Error" class="md-error" data-p3-error>{{ p3Error }}</p>
+        <div class="md-form-actions">
+          <button class="btn btn-primary btn-sm" type="submit" :disabled="busy">
+            {{ busy ? "保存中…" : "保存九项" }}
+          </button>
+          <button class="btn btn-sm" type="button" @click="p3Form = null">取消</button>
+        </div>
+      </form>
+
       <table v-if="projects.length" class="md-table">
         <thead>
           <tr>
@@ -443,6 +681,7 @@ onMounted(() => {
             </td>
             <td class="md-row-actions">
               <button class="btn btn-sm" type="button" @click="startEditProject(p)">编辑</button>
+              <button class="btn btn-sm" type="button" data-open-p3 @click="openP3(p)">九项</button>
               <button class="btn btn-sm" type="button" :disabled="busy" @click="toggleProject(p)">
                 {{ p.status === "active" ? "停用" : "启用" }}
               </button>
