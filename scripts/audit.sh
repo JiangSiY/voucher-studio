@@ -89,7 +89,7 @@ else
   fail "平台门禁：Windows 条件编译、平台配置或 .ps1 回归"
 fi
 if bash scripts/guards.sh web >/dev/null 2>&1; then
-  ok "Web 四门 + 文档防回潮（越权回归 / 密钥后端 / 备份调度 / 脚本自证 / 裁剪版优先 / WPS 131）"
+  ok "Web 四门 + 文档防回潮（越权回归 / 密钥后端 / 备份调度 / 脚本自证 / 裁剪版优先 / WPS 用例数取自清单1）"
 else
   fail "Web 四门失败：跑 bash scripts/guards.sh web 看是哪一条"
 fi
@@ -107,25 +107,33 @@ RUST_UNIT=$(grep -rhoE '#\[test\]' crates/voucher-core/src | wc -l | tr -d ' ')
 RUST_INTEG=$(grep -rhoE '#\[test\]' crates/voucher-core/tests | wc -l | tr -d ' ')
 RUST_TOTAL=$((RUST_UNIT + RUST_INTEG))
 # 前端：vitest **实测**（`--reporter=json`）。
-# 为什么不用 grep `it(`：有动态生成用例（`for … { it(…) }`），静态计数会长期少 1，
-# 文档又要求写实测值（AGENTS.md 文档纪律第 3 条），两边对不上就是一条永久 WARN。
+# 为什么不用 grep `it(`：有动态生成用例（`for … { it(…) }`），静态计数会与实测脱节，
+# 文档又要求写实测值（AGENTS.md 文档纪律第 3 条）。
+#
+# **CI 注意**：本脚本也进 `.github/workflows/ci.yml` 的 rust job（不装 node_modules）。
+# 那里既不该让 npx 去网上临时装 vitest，也不能把「静态参考值」当成实测去硬拦——
+# 所以 FE_MEASURED=0 时前端这一段只 WARN，Rust 三处计数照旧硬拦（那是过去漂四次的地方）。
 FE_JSON="$(mktemp -t audit-fe)"
 FE_FILES=""
 FE_TESTS=""
-if npx vitest run --reporter=json --outputFile="${FE_JSON}" >/dev/null 2>&1 && [ -s "${FE_JSON}" ]; then
+FE_MEASURED=0
+if command -v npx >/dev/null 2>&1 && [ -d node_modules ] \
+   && npx vitest run --reporter=json --outputFile="${FE_JSON}" >/dev/null 2>&1 && [ -s "${FE_JSON}" ]; then
   FE_NUMS="$(node -e 'const fs = require("fs"); const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); console.log(`${r.testResults.length} ${r.numTotalTests}`)' "${FE_JSON}" 2>/dev/null)"
   FE_FILES="${FE_NUMS%% *}"
   FE_TESTS="${FE_NUMS##* }"
+  [ -n "${FE_TESTS}" ] && [ -n "${FE_FILES}" ] && FE_MEASURED=1
 fi
 rm -f "${FE_JSON}"
-if [ -z "${FE_TESTS}" ]; then
+if [ "${FE_MEASURED}" -eq 0 ]; then
   FE_FILES=$(find src -name '*.test.ts' | wc -l | tr -d ' ')
   FE_TESTS=$(grep -rhoE '^\s*(it|test)\(' src --include='*.test.ts' | wc -l | tr -d ' ')
-  warn "vitest 实测不可用，前端用例数退回静态计数（可能少算动态用例）"
+  warn "vitest 实测不可用（未装 node_modules 或无 npx），前端用例数退回静态参考；本轮不据此拦门禁"
 fi
 
-printf '  实测：Rust %s（单元 %s + 集成 %s）；前端 %s 文件 %s 用例（vitest 实测）\n' \
-  "${RUST_TOTAL}" "${RUST_UNIT}" "${RUST_INTEG}" "${FE_FILES}" "${FE_TESTS}"
+if [ "${FE_MEASURED}" -eq 1 ]; then FE_LABEL="vitest 实测"; else FE_LABEL="静态参考，未实测"; fi
+printf '  实测：Rust %s（单元 %s + 集成 %s）；前端 %s 文件 %s 用例（%s）\n' \
+  "${RUST_TOTAL}" "${RUST_UNIT}" "${RUST_INTEG}" "${FE_FILES}" "${FE_TESTS}" "${FE_LABEL}"
 
 # ---- 判定口径（t74 定死，别再改回 WARN）----
 # 单一数据源 = **本脚本能确定性算出来的实测值**：
@@ -174,7 +182,7 @@ check_rust_count "开发日志" "${LOG_N}" "docs/开发日志.md 最后一个「
 
 FE_DOC=$(grep -oE '前端[^*]*\*\*[0-9]+ 文件 [0-9]+ 用例\*\*' docs/验收基线/清单1-非GUI测试映射.md | head -1 || echo "")
 if [ -z "${FE_DOC}" ]; then
-  if [ -n "${FE_TESTS}" ] && [ -n "${FE_FILES}" ]; then
+  if [ "${FE_MEASURED}" -eq 1 ]; then
     count_fail "清单1 找不到前端用例锚点「前端 **N 文件 M 用例**」，无法核对实测 ${FE_FILES} 文件 ${FE_TESTS} 用例"
     printf '         怎么改：在 docs/验收基线/清单1-非GUI测试映射.md 顶部注记写「前端 **%s 文件 %s 用例**」\n' "${FE_FILES}" "${FE_TESTS}"
   else
@@ -183,9 +191,9 @@ if [ -z "${FE_DOC}" ]; then
 else
   DOC_F=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 文件' | grep -oE '[0-9]+')
   DOC_T=$(echo "${FE_DOC}" | grep -oE '[0-9]+ 用例' | grep -oE '[0-9]+')
-  if [ -z "${FE_TESTS}" ] || [ -z "${FE_FILES}" ]; then
+  if [ "${FE_MEASURED}" -eq 0 ]; then
     # 拿不到实测就不拦（离线/未装 node_modules 时不该把门禁卡死），但要让人知道「这次没核对」。
-    warn "清单1 写前端 ${DOC_F} 文件 ${DOC_T} 用例；vitest 实测不可用，无法核对（未拦）"
+    warn "清单1 写前端 ${DOC_F} 文件 ${DOC_T} 用例；vitest 实测不可用（静态参考 ${FE_FILES} 文件 ${FE_TESTS} 用例），无法核对（未拦）"
   elif [ "${DOC_F}" = "${FE_FILES}" ] && [ "${DOC_T}" = "${FE_TESTS}" ]; then
     ok "清单1 前端用例数与实测一致（${FE_FILES} 文件 ${FE_TESTS} 用例）"
   else

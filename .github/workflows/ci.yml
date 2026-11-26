@@ -145,7 +145,7 @@ jobs:
         run: bash scripts/guards.sh --selftest
 
       # Web 四门（方案 §7.4）：越权回归 / 密钥后端 / 备份调度 / 门禁脚本自证
-      # + 批二三个文档面防回潮（裁剪版优先、旧桌面命令、WPS 131）。
+      # + 批二三个文档面防回潮（裁剪版优先、旧桌面命令、WPS 用例数取自清单1）。
       - name: Web gates (authz / secrets / backup / selfcheck / docs)
         run: bash scripts/guards.sh web
 
@@ -156,6 +156,16 @@ jobs:
       # （只查属性/配置形态，不查注释里的历史叙述——那些是有意保留的）
       - name: Platform scope guard (no Windows cfg / platform config)
         run: bash scripts/guards.sh platform
+
+      # 用例数三处口径（README / 清单1 / 开发日志）必须等于实测。t74 已把它从 WARN 升为硬失败
+      # （scripts/audit.sh 的 count_fail 不走 --strict 也 exit 1），但只有「有人记得手动跑」才生效；
+      # t50 / t56 / t66 / t73 四批都是改了 crates/ 忘了改文档数字才漂的，所以在这里钉死。
+      # 位置：guards 之后、Test 之前——本步是纯 static grep（秒级、不联网、不碰 WPS/DeepSeek、
+      # 不编译、不建库），数字不对时不必再等几分钟测试；--fast 跳过门禁（上面已单独跑过）。
+      # 前端计数：本 job 不装 node_modules，audit 会退回「静态参考」并只 WARN（不硬拦），
+      # 避免把「没实测」当成「数字漂了」；Rust 三处照旧硬拦（那正是反复漂的地方）。
+      - name: Audit (counts must match docs)
+        run: bash scripts/audit.sh --fast
 
       # --include-ignored：CI 环境模型/字体齐备，全量真跑（#[ignore] 仅为本地精简环境显式计数）
       # --no-fail-fast：单个测试目标失败不中止其余目标。cargo test 默认遇错即停，
