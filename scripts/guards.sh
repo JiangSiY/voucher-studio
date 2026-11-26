@@ -247,7 +247,7 @@ selfcheck_guard() {
   printf 'OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）\n'
 }
 
-# ⑤ 批二三个文档面的防回潮（README/AGENTS/方案正文 + 清单1 的 WPS 131）。
+# ⑤ 批二三个文档面的防回潮（README/AGENTS/方案正文 + 清单1 的 WPS 口径，后者是唯一真源，#108）。
 #    只禁止「现行指令」；历史叙述/「已删除」「不再」等否定句放行。
 docs_guard() {
   local root="${DOCS_ROOT:-.}" bad=0 hit file rest ln text f n total=0
@@ -281,19 +281,39 @@ docs_guard() {
     "${root}/crates/voucher-core/src/services/wps_doc_guard.rs"
     "${root}/crates/voucher-core/src/services/wps_index.rs"
   )
+  # #108：WPS 用例口径只认 清单1 的「N 文件 M 例（a/b/…）」这一行，脚本不再写死数字。
+  # 改用例时只改清单1 一处；这里逐文件对账，文件数/单文件数/合计任一不符即报错。
+  local manifest="${root}/docs/验收基线/清单1-非GUI测试映射.md"
+  local mline decl_files decl_cases breakdown i=0
+  mline=$(grep -oE '[0-9]+ 文件 [0-9]+ 例\*{0,2}（[0-9]+(/[0-9]+)+' "${manifest}" 2>/dev/null | head -1 || true)
+  [ -n "${mline}" ] \
+    || { gate_err "文档防回潮：清单1 缺 WPS 口径行「N 文件 M 例（a/b/…）」"; return 1; }
+  decl_files=${mline%% 文件*}
+  decl_cases=${mline#* 文件 }; decl_cases=${decl_cases%% 例*}
+  breakdown=${mline#*（}; breakdown=${breakdown%）}
+  local -a per_file=()
+  IFS='/' read -r -a per_file <<< "${breakdown}"
+  [ "${#per_file[@]}" -eq "${#wps_files[@]}" ] \
+    || { gate_err "文档防回潮：清单1 WPS 口径列 ${#per_file[@]} 个单文件数，脚本检查 ${#wps_files[@]} 个文件"; return 1; }
+  total=0
   for f in "${wps_files[@]}"; do
     [ -f "${f}" ] || { gate_err "文档防回潮：缺 ${f}"; return 1; }
     n=$(grep -cE '^[[:space:]]*#\[test\]' "${f}" || true)
+    if [ "${n}" -ne "${per_file[$i]}" ]; then
+      gate_err "文档防回潮：$(basename "${f}") 实测 ${n} 例，清单1 口径 ${per_file[$i]} 例"
+      bad=1
+    fi
     total=$((total + n))
+    i=$((i + 1))
   done
-  [ "${total}" -eq 134 ] \
-    || { gate_err "文档防回潮：WPS 用例实测 ${total}，口径应为 134（9 文件）"; bad=1; }
-  grep -q '9 文件 134 例' "${root}/docs/验收基线/清单1-非GUI测试映射.md" \
-    || { gate_err "文档防回潮：清单1 未写「9 文件 134 例」"; bad=1; }
+  [ "${total}" -eq "${decl_cases}" ] \
+    || { gate_err "文档防回潮：WPS 用例合计实测 ${total} 例，清单1 口径 ${decl_files} 文件 ${decl_cases} 例"; bad=1; }
+  [ "${#wps_files[@]}" -eq "${decl_files}" ] \
+    || { gate_err "文档防回潮：脚本检查 ${#wps_files[@]} 个 WPS 文件，清单1 口径 ${decl_files} 个"; bad=1; }
   grep -q '裁剪版优先' "${root}/docs/开发方案-Web版.md" \
     || { gate_err "文档防回潮：方案正文未写「裁剪版优先」"; bad=1; }
   [ "${bad}" -eq 0 ] || return 1
-  printf 'OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 134 例）\n'
+  printf 'OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS %s 文件 %s 例，口径取自清单1）\n' "${decl_files}" "${decl_cases}"
 }
 
 # ---------- 自测：守卫自身可证 ----------
