@@ -100,6 +100,8 @@ curl -s -b /tmp/t47/cookies.txt -X POST http://127.0.0.1:8841/api/cmd/meter_list
 - 界面也没有备注编辑入口（电表页读数行只有「删除」）：`截图/02-保存后生成电费应收单.png`。
 - **结论：A6 判为不通过**，修复方向二选一（属命令层，一处改动）：`ReadingUpsert.prev_reading/curr_reading` 改为 `Option<f64>` 且仅在显式传入时下传；或新增 `meter_reading_note` 命令。
 
+> 补注（2026-11-26，只加这一句、上文原始记录不动）：**已由 `72a2260` 修复**（`ReadingUpsert` 的 `prev_reading`/`curr_reading` 改为 `Option<f64>`），界面侧「改备注」入口见 t51 代码提交；复验见 `复核/` 目录（verifier 复跑后生成，若暂空表示尚未跑）。
+
 ## A7 UNIQUE(meter_id, period)
 
 判据：同表同期重复录 → 拒绝。
