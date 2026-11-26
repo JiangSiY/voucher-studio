@@ -1,0 +1,8 @@
+=== A5-a 未核销删除：删前计数 ===
+3|3
+$ meter_reading_delete {"id":"rdg-18eb96e74aba74e0-6"}   # DB-A4 2026-10，未核销
+{"deleted":true,"id":"rdg-18eb96e74aba74e0-6"}
+=== 删后计数（读数 3→2、单据 3→2）===
+2|2
+$ document_get {"id":"doc-18eb96e74abce1f8-7"}   # 该读数开的单应已不存在
+{"error":{"code":"not_found","message":"数据未找到: 单据 doc-18eb96e74abce1f8-7 不存在"}}

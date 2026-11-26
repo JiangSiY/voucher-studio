@@ -1,0 +1,8 @@
+=== 项目分成比例 0 → 0.5（临时库直改，服务端另连接）===
+GY-2026-001|0.5
+=== 改分成后 2026-11：shareCents/shareRatio 应仍是 0 / 0.0（快照）===
+[{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0}]
+=== 再录 2026-12（此时电价 1.00、倍率 3.0、分成 0.5）→ 新期间应吃新值 ===
+{"amountCents":60000,"quantity":600.0,"reading":{"createdAt":"2026-11-26T12:06:23.304Z","currReading":1400.0,"documentId":"doc-18eb96e433e4fb08-4","id":"rdg-18eb96e433e2a560-3","meterId":"meter-18eb96dd2d07b408-0","note":"t47 A3 新期间","period":"2026-12","prevReading":1200.0,"priceSnapshot":1.0,"ratioSnapshot":3.0,"shareRatio":0.5,"updatedAt":"2026-11-26T12:06:23.304Z","voucherId":null},"shareCents":30000}
+=== 两个期间并列：11 月仍是旧快照，12 月是新快照 ===
+[{"amountCents":60000,"currReading":1400.0,"meterNo":"DB-A1","period":"2026-12","prevReading":1200.0,"price":1.0,"projectCode":"GY-2026-001","quantity":600.0,"ratio":3.0,"shareCents":30000,"shareRatio":0.5},{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0}]

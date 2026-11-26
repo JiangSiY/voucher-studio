@@ -1,0 +1,2 @@
+$ ./cmd.sh meter_reading_upsert {"meterId":"<DB-A1 id>","period":"2026-11","prevReading":1000,"currReading":1200,"partyCode":"01-001","note":"t47 A1"}
+{"amountCents":26000,"quantity":400.0,"reading":{"createdAt":"2026-11-26T12:05:58.977Z","currReading":1200.0,"documentId":"doc-18eb96de89e939c0-2","id":"rdg-18eb96de89e6cca8-1","meterId":"meter-18eb96dd2d07b408-0","note":"t47 A1","period":"2026-11","prevReading":1000.0,"priceSnapshot":0.65,"ratioSnapshot":2.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:05:58.977Z","voucherId":null},"shareCents":0}

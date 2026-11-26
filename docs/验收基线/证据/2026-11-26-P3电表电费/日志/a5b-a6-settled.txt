@@ -1,0 +1,11 @@
+$ settlement_create {"documentId":"doc-18eb96e433e4fb08-4","paymentId":"pay-18eb96ecfd3323b0-8","amountCents":60000,"note":"t47 核销"}
+{"amountCents":60000,"documentId":"doc-18eb96e433e4fb08-4","id":"stl-18eb96ee4ed03f40-9","note":"t47 核销","paymentId":"pay-18eb96ecfd3323b0-8","settledAt":"2026-11-26T12:07:06.705Z"}
+=== A5-b 已核销后删除读数：应拒绝并原文照录 ===
+$ meter_reading_delete {"id":"rdg-18eb96e433e2a560-3"}
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-12 读数已开的电费单已核销 60000 分（600.00 元），不能删读数；请先反核销，再删读数"}}
+=== A6 已核销后改金额：应拒绝 ===
+$ meter_reading_upsert 同表同期但 currReading 改为 1500
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-12 读数已开的电费单已核销 60000 分（600.00 元），不能改上月/本月读数；只能改备注，金额要变请先反核销"}}
+=== A6 已核销后只改 note：应成功且金额不变 ===
+$ meter_reading_upsert 只带 prev/curr 原值 + note 变化（金额不变才允许）
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-12 读数已开的电费单已核销 60000 分（600.00 元），不能改上月/本月读数；只能改备注，金额要变请先反核销"}}

@@ -1,0 +1,7 @@
+=== A8 补充反向证据：同构 SQL 的 EXPLAIN QUERY PLAN（走 meter_id 索引 + 区间 + LIMIT）===
+QUERY PLAN
+`--SEARCH meter_readings USING INDEX sqlite_autoindex_meter_readings_2 (meter_id=? AND period>? AND period<?)
+=== A8 补充：v_meter_period 的窗口查询计划 ===
+QUERY PLAN
+|--SEARCH m USING INDEX sqlite_autoindex_meters_2 (meter_no=?)
+`--SEARCH r USING INDEX sqlite_autoindex_meter_readings_2 (meter_id=? AND period>? AND period<?)

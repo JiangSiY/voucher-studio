@@ -1,0 +1,15 @@
+=== A8-1 不带条件查 2001 条：应被 2000 上限拒绝并带可收窄提示（不是静默截断）===
+{"error":{"code":"invalid_args","message":"无效操作: 读数行数 2001 超过单次上限 2000；请用 from/to（账期区间）             或电表表号缩小范围再查（静默截断会让区间少算几期，看起来像没录）"}}
+
+=== A8-2 反向断言：同一块表 2001 行，加窗口 1900-02..1900-03 后必须成功只回 2 行 ===
+（若过滤发生在内存/取全量后再筛，这里会先撞 2000 上限报错；成功即证明窗口被下推进 SQL）
+{"readings":[{"createdAt":"2026-11-26T00:00:00Z","currReading":202.0,"documentId":null,"id":"bulk-2","meterId":"meter-18eb96f8e92f9c70-a","note":"","period":"1900-03","prevReading":102.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null},{"createdAt":"2026-11-26T00:00:00Z","currReading":201.0,"documentId":null,"id":"bulk-1","meterId":"meter-18eb96f8e92f9c70-a","note":"","period":"1900-02","prevReading":101.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null}]}
+
+=== A8-3 limit 下推：窗口 1900-02..1900-06（5 行）取 limit=2 ===
+{"readings":[{"createdAt":"2026-11-26T00:00:00Z","currReading":205.0,"documentId":null,"id":"bulk-5","meterId":"meter-18eb96f8e92f9c70-a","note":"","period":"1900-06","prevReading":105.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null},{"createdAt":"2026-11-26T00:00:00Z","currReading":204.0,"documentId":null,"id":"bulk-4","meterId":"meter-18eb96f8e92f9c70-a","note":"","period":"1900-05","prevReading":104.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null}]}
+
+=== A8-4 跨电站不串：按电站 GY-2026-002 只回 DB-A8b 的 3 行 ===
+{"readings":[{"createdAt":"2026-11-26T00:00:00Z","currReading":130.0,"documentId":null,"id":"a8b-3","meterId":"meter-18eb96f8ea1e3678-b","note":"","period":"2026-12","prevReading":120.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null},{"createdAt":"2026-11-26T00:00:00Z","currReading":120.0,"documentId":null,"id":"a8b-2","meterId":"meter-18eb96f8ea1e3678-b","note":"","period":"2026-11","prevReading":110.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null},{"createdAt":"2026-11-26T00:00:00Z","currReading":110.0,"documentId":null,"id":"a8b-1","meterId":"meter-18eb96f8ea1e3678-b","note":"","period":"2026-10","prevReading":100.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null}]}
+
+=== A8-5 单表窗口：DB-A8b 2026-11..2026-11 → 恰 1 行 ===
+{"readings":[{"createdAt":"2026-11-26T00:00:00Z","currReading":120.0,"documentId":null,"id":"a8b-2","meterId":"meter-18eb96f8ea1e3678-b","note":"","period":"2026-11","prevReading":110.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T00:00:00Z","voucherId":null}]}

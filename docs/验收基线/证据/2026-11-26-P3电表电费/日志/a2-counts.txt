@@ -1,0 +1,6 @@
+--- A2 前计数 ---
+1|1
+$ ./cmd.sh meter_reading_upsert {"meterId":"...","period":"2026-12","prevReading":1200,"currReading":1300}   # 故意不带 partyCode
+{"error":{"code":"invalid_args","message":"往来对象（partyCode）必填：电费单要挂在具体客户/单位上，不能留空"}}
+--- A2 后计数 ---
+1|1

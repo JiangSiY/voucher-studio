@@ -1,0 +1,13 @@
+=== 清理 A8 合成灌数（2001 条）以免污染界面取证；清理前后计数 ===
+2006
+5
+=== 后端项目损益（GY-2026-001，含工程款 100000 与电费 26000/60000）===
+=== 后端电费期间段（清理后，全部行）===
+{"rows":5,"detail":[{"meterNo":"DB-A1","period":"2026-12","amountCents":60000,"shareCents":30000},{"meterNo":"DB-A8b","period":"2026-12","amountCents":650,"shareCents":0},{"meterNo":"DB-A1","period":"2026-11","amountCents":26000,"shareCents":0},{"meterNo":"DB-A8b","period":"2026-11","amountCents":650,"shareCents":0},{"meterNo":"DB-A8b","period":"2026-10","amountCents":650,"shareCents":0}]}
+=== 电费单据在两处口径的对照：documents 里是电费，project_pl 收入里没有 ===
+biz_type  direction   n  cents
+--------  ----------  -  ------
+工程款    receivable  1  100000
+电费      receivable  2   86000
+{"contractAmountCents":null,"costAdjCents":0,"costCents":0,"costDocs":0,"grossProfitCents":100000,"marginBp":10000,"projectCode":"GY-2026-001","projectName":"安国市津桓商贸有限公司","revenueAdjCents":0,"revenueCents":100000,"revenueDocs":1,"type":"GY","typeLabel":"工商业安装","year":2026}
+{"contractAmountCents":null,"costAdjCents":0,"costCents":0,"costDocs":0,"grossProfitCents":100000,"marginBp":10000,"projectCode":"GY-2026-001","projectName":"安国市津桓商贸有限公司","revenueAdjCents":0,"revenueCents":100000,"revenueDocs":1,"type":"GY","typeLabel":"工商业安装","year":2026}

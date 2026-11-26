@@ -1,0 +1,11 @@
+=== A6 缺陷取证（未核销读数上也一样）：只带 note 的 upsert ===
+$ meter_reading_upsert {"meterId":"...DB-A1","period":"2026-11","partyCode":"01-001","note":"只改备注"}
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-11 读数改后电费为 0 分，不能开非正金额单据；请删掉这条读数重录"}}
+
+--- 结论：crates/voucher-api/src/meters.rs 的 ReadingUpsert 把 prev/curr 声明为必填 f64 + serde(default)，缺省即 0.0：
+    → 已核销单上恒被服务层判为「改读数」而拒绝（A6 前半不成立）；
+    → 未核销单上被服务层判为「0 元单据」拒绝；
+    → 命令层没有任何命令能只改备注。服务层 meters::update_reading(ReadingUpdate{note:Some(..)}) 本身支持（meter_flow.rs:310 用例）。
+--- 校验命令层确实没有别的入口：
+525:        "meter_reading_upsert" => meters::reading_upsert(ctx, input(&args)?)?,
+526:        "meter_reading_delete" => meters::reading_delete(ctx, get(&args, "id")?)?,

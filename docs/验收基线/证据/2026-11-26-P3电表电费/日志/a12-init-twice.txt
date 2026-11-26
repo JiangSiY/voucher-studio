@@ -1,0 +1,21 @@
+=== A12-2 第 1 次 init 后断言（连接置 query_only=1，禁写）===
+4
+368
+0|0
+63|0.0
+=== A12-3 第 2 次 init 后断言 ===
+没有待归档凭证。
+4
+368
+0|0
+63|0.0
+=== A12-4 init 新建对象 ===
+index idx_meter_readings_document
+index idx_meter_readings_period
+index idx_meters_project
+table meter_readings
+table meters
+view v_meter_period
+=== A12-5 projects.share_ratio 列是否存在 + 默认值 ===
+code|TEXT|
+share_ratio|REAL|0

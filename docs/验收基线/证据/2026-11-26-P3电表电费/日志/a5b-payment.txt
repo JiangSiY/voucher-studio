@@ -1,0 +1,2 @@
+$ payment_create {"direction":"in","payDate":"2026-12-01","account":"银行","amountCents":60000,"partyCode":"01-001","projectCode":"GY-2026-001","note":"t47 核销用"}
+{"payment":{"account":"银行","amountCents":60000,"createdAt":"2026-11-26T12:07:01.041Z","direction":"in","id":"pay-18eb96ecfd3323b0-8","note":"t47 核销用","partyCode":"01-001","payDate":"2026-12-01","projectCode":"GY-2026-001","updatedAt":"2026-11-26T12:07:01.041Z","voucherId":null},"settlements":[]}

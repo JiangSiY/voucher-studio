@@ -1,0 +1,11 @@
+DB-A1	2	2026-12
+DB-A4	0	null
+DB-A8	2001	2066-09
+DB-A8b	3	2026-12
+--- SQL 反向核对（meter_no / COUNT(*) / MAX(period)）---
+meter_no  readings  last_period
+--------  --------  -----------
+DB-A1            2  2026-12
+DB-A4            0  <null>
+DB-A8         2001  2066-09
+DB-A8b           3  2026-12

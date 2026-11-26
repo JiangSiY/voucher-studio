@@ -1,0 +1,10 @@
+=== A4 组二（非零分成）与视图对照：直接查 v_meter_period ===
+meter_no  period   prev_reading  curr_reading  ratio  price  quantity  amount_cents  share_ratio  share_cents
+--------  -------  ------------  ------------  -----  -----  --------  ------------  -----------  -----------
+DB-A4     2026-10        1000.0        1000.5    1.0   0.65       0.5            33          0.0            0
+DB-A1     2026-11        1000.0        1200.0    2.0   0.65     400.0         26000          0.0            0
+DB-A1     2026-12        1200.0        1400.0    3.0    1.0     600.0         60000          0.5        30000
+=== 同样两行经命令层（meter_period_list，无过滤）===
+[{"amountCents":60000,"currReading":1400.0,"meterNo":"DB-A1","period":"2026-12","prevReading":1200.0,"price":1.0,"projectCode":"GY-2026-001","quantity":600.0,"ratio":3.0,"shareCents":30000,"shareRatio":0.5},{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0},{"amountCents":33,"currReading":1000.5,"meterNo":"DB-A4","period":"2026-10","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-002","quantity":0.5,"ratio":1.0,"shareCents":0,"shareRatio":0.0}]
+--- 手算组二：DB-A1 2026-12 (1400-1200)*3=600 度 ×1.00=60000 分 ×0.5=30000 分 ---
+quantity 600 amount 60000 share 30000

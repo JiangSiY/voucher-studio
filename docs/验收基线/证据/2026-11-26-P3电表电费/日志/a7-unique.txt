@@ -1,0 +1,25 @@
+=== A7-a 命令层重复录同一 (meter,period)：语义是 upsert，不新增第二行 ===
+{"amountCents":26000,"quantity":400.0,"reading":{"createdAt":"2026-11-26T12:05:58.977Z","currReading":1200.0,"documentId":"doc-18eb96de89e939c0-2","id":"rdg-18eb96de89e6cca8-1","meterId":"meter-18eb96dd2d07b408-0","note":"t47 A7 同表同期再录","period":"2026-11","prevReading":1000.0,"priceSnapshot":0.65,"ratioSnapshot":2.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:07:37.987Z","voucherId":null},"shareCents":0}
+（上面无输出即无重复行）
+=== A7-b 数据库层 UNIQUE(meter_id,period) 拒直接重复插入 ===
+Error in 2nd command line argument: NOT NULL constraint failed: meter_readings.created_at
+=== A7-b 数据库层 UNIQUE(meter_id,period) 拒直接重复插入（补齐 NOT NULL 列后重试）===
+Error in 2nd command line argument: UNIQUE constraint failed: meter_readings.meter_id, meter_readings.period
+=== 服务层同名用例（core 集成测试）===
+fn duplicate_meter_period_is_rejected_readably() {
+    let (_dir, ctx) = test_ctx();
+    let err = ctx
+        .db
+        .with_conn(|conn| {
+            let meter = new_meter(conn, "DB-0012", Some(0.65), 1.0);
+            meters::create_reading(conn, &reading_input(&meter.id, "2026-11", 100.0, 200.0))?;
+            meters::create_reading(conn, &reading_input(&meter.id, "2026-11", 200.0, 300.0))
+        })
+        .expect_err("同表同月必须拒");
+    assert!(error_text(&err).contains("已录过"), "{err}");
+    assert!(error_text(&err).contains("2026-11"), "{err}");
+    assert_eq!(counts(&ctx), (1, 1), "第二条零写入");
+}
+
+// 9. meter_period 查视图：电量/电费/分成与视图、与手算三值对齐
+#[test]

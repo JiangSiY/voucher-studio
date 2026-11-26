@@ -1,0 +1,6 @@
+=== 基线：改表前 2026-11 ===
+[{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0}]
+=== 改电表：price 0.65→1.00、ratio 2.0→3.0 ===
+{"createdAt":"2026-11-26T12:05:53.124Z","id":"meter-18eb96dd2d07b408-0","meterNo":"DB-A1","price":1.0,"projectCode":"GY-2026-001","ratio":3.0,"readCycle":"month","remark":"t47 验收 A1","status":"active","updatedAt":"2026-11-26T12:06:17.435Z"}
+=== 改表后 2026-11（金额/电量/分成应一字不变）===
+[{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0}]

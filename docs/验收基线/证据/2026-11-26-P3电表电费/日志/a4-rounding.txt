@@ -1,0 +1,12 @@
+=== A4 组一：四舍五入边界（share_ratio=0 的电站 GY-2026-002）===
+$ meter_create DB-A4 projectCode=GY-2026-002 price=0.65 ratio=1.0
+{"createdAt":"2026-11-26T12:06:36.522Z","id":"meter-18eb96e747bbbf88-5","meterNo":"DB-A4","price":0.65,"projectCode":"GY-2026-002","ratio":1.0,"readCycle":"month","remark":"t47 A4 舍入边界","status":"active","updatedAt":"2026-11-26T12:06:36.522Z"}
+meterId=meter-18eb96e747bbbf88-5
+$ meter_reading_upsert period=2026-10 prev=1000 curr=1000.5  # 0.5 度
+{"amountCents":33,"quantity":0.5,"reading":{"createdAt":"2026-11-26T12:06:36.572Z","currReading":1000.5,"documentId":"doc-18eb96e74abce1f8-7","id":"rdg-18eb96e74aba74e0-6","meterId":"meter-18eb96e747bbbf88-5","note":"t47 A4 舍入","period":"2026-10","prevReading":1000.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:06:36.572Z","voucherId":null},"shareCents":0}
+$ meter_period_list {"meterNo":"DB-A4"}
+[{"amountCents":33,"currReading":1000.5,"meterNo":"DB-A4","period":"2026-10","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-002","quantity":0.5,"ratio":1.0,"shareCents":0,"shareRatio":0.0}]
+--- 手算（python Decimal，ROUND_HALF_UP）---
+quantity      = 0.50
+qty*price*100 = 32.5000 → ROUND = 33
+share_cents   = 0

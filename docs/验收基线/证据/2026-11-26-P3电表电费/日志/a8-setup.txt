@@ -1,0 +1,6 @@
+=== A8 准备：两个电站各一块表 ===
+{"createdAt":"2026-11-26T12:07:52.245Z","id":"meter-18eb96f8e92f9c70-a","meterNo":"DB-A8","price":0.65,"projectCode":"GY-2026-003","ratio":1.0,"readCycle":"month","remark":"t47 A8 大批量","status":"active","updatedAt":"2026-11-26T12:07:52.245Z"}
+{"createdAt":"2026-11-26T12:07:52.261Z","id":"meter-18eb96f8ea1e3678-b","meterNo":"DB-A8b","price":0.65,"projectCode":"GY-2026-002","ratio":1.0,"readCycle":"month","remark":"t47 A8 跨电站","status":"active","updatedAt":"2026-11-26T12:07:52.261Z"}
+DB-A8=meter-18eb96f8e92f9c70-a  DB-A8b=meter-18eb96f8ea1e3678-b
+=== 灌 2001 条读数（DB-A8，1900-01 起逐月；直接 SQL 造数据，仅取证用）===
+2006

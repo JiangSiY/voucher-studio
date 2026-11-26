@@ -1,0 +1,11 @@
+=== A12-0 生产库现状（只读连接，零写入）===
+4
+368
+--- 生产库 journal_mode（只读）---
+wal
+=== A12-1 只读 .backup 到 /tmp（不碰生产库）===
+-rw-r--r--@ 1 apple  wheel  2764800 Nov 26 20:09 /tmp/t47/prodcopy/voucher.db
+--- 副本 journal_mode（WAL 副本无 -wal 文件时只读打开会失败，仅把副本日志模式改为 delete，不动数据）---
+wal
+0|0|0
+delete
