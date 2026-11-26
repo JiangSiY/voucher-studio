@@ -11,6 +11,20 @@ use voucher_core::services::wps_p2::{
     MemoryConsumption, P2Credential, P2Endpoint, P2Error, P2ScanRun, P2ScanSpec, P2Transport,
 };
 
+/// 本文件专用临时目录：`pid + 进程内原子序号`（t69 / 终验 F3）。
+///
+/// 旧写法用 `SystemTime::now().as_nanos()` 参与命名，但 macOS 上该时钟粒度粗，
+/// 并行用例可能取到同一纳秒 → 撞同一目录。这里改用原子计数器：同一进程内必不重复，
+/// 跨进程由 pid 区分；计数从 0 递增，重跑也会拿到新目录，无需先删旧目录。
+fn unique_dir(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::AtomicU64;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    dir
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Stable,
@@ -269,15 +283,7 @@ fn scan_rejects_subject_mismatch_before_any_request() {
 
 #[test]
 fn scan_keeps_redacted_raw_response_on_malformed_shape() {
-    let dir = std::env::temp_dir().join(format!(
-        "p2-raw-scan-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = unique_dir("p2-raw-scan-test");
     let transport = Scripted::new(Mode::Malformed);
     let calls = transport.handle();
     let run = P2ScanRun::new(transport, Some(Arc::new(Tok)))
@@ -357,13 +363,7 @@ fn long_term_grant_value() -> Value {
 }
 
 fn temp_path(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "p2-longterm-test-{}-{}-{tag}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    std::fs::create_dir_all(&dir).expect("建临时目录");
-    dir
+    unique_dir(&format!("p2-longterm-test-{tag}"))
 }
 
 #[test]

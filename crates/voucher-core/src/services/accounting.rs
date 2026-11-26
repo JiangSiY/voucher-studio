@@ -1220,23 +1220,25 @@ mod tests {
     use crate::models::Voucher;
     use crate::models::{NewVoucher, VoucherStatus};
 
-    fn ctx() -> crate::CoreContext {
-        let dir = std::env::temp_dir().join(format!(
-            "vs-accounting-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let c = crate::CoreContext::init(Some(dir)).unwrap();
+    /// 每个用例一个**独立**临时库目录（t69 / 终验 F3）。
+    ///
+    /// 旧写法是 `temp_dir()/vs-accounting-{pid}-{纳秒}`：macOS 上 `SystemTime::now()`
+    /// 粒度粗到连续两次取值相同（实测 delta 可到 0 ns），同模块 6 个用例并行时会撞进
+    /// 同一目录，两个 `Database` 同时跑 `schema::init` → `ALTER` 撞列
+    /// （`duplicate column name: …`）。改用 `tempfile::TempDir`：名由库随机生成、
+    /// 天然唯一，且 Drop 即删（不再往 /tmp 里留垃圾）。
+    ///
+    /// 返回 `TempDir` 是为了让目录活到用例结束——只持有 `CoreContext` 的话，
+    /// 目录会在 helper 返回时被删掉。
+    fn ctx() -> (tempfile::TempDir, crate::CoreContext) {
+        let dir = tempfile::TempDir::new().expect("建临时目录");
+        let c = crate::CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
         c.db.with_conn(|conn| {
             schema::init(conn)?;
             Ok(())
         })
         .unwrap();
-        c
+        (dir, c)
     }
 
     fn add(
@@ -1271,7 +1273,7 @@ mod tests {
 
     #[test]
     fn seed_writes_default_account_and_category_maps() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         let cats = list_category_maps(&c).unwrap();
         let accs = list_account_maps(&c).unwrap();
         assert!(cats
@@ -1287,7 +1289,7 @@ mod tests {
 
     #[test]
     fn receipt_groups_by_date_and_account_then_customer() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         add(
             &c,
             1,
@@ -1333,7 +1335,7 @@ mod tests {
 
     #[test]
     fn missing_category_mapping_is_reported_not_guessed() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         add(
             &c,
             1,
@@ -1358,7 +1360,7 @@ mod tests {
 
     #[test]
     fn accrual_groups_by_month_and_category() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         for (i, (d, a)) in [("2026-11-01", 20_000), ("2026-11-20", 10_000)]
             .into_iter()
             .enumerate()
@@ -1389,7 +1391,7 @@ mod tests {
 
     #[test]
     fn post_then_export_kis_csv_and_copy_sheet() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         add(
             &c,
             1,
@@ -1442,7 +1444,7 @@ mod tests {
 
     #[test]
     fn posted_voucher_numbers_are_ji_prefixed_and_unique_per_voucher() {
-        let c = ctx();
+        let (_dir, c) = ctx();
         // 三笔收款 → 三张凭证，共用同一递增序列。
         for (i, date) in ["2026-11-03", "2026-11-04", "2026-11-05"]
             .iter()
