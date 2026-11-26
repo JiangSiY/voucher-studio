@@ -468,6 +468,7 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         "document_create" => documents::create(ctx, input(&args)?)?,
         "document_update" => documents::update(ctx, get(&args, "id")?, input(&args)?)?,
         "document_status" => documents::status(ctx, get(&args, "id")?)?,
+        "document_status_bulk" => documents::status_bulk(ctx, get(&args, "voucherIds")?)?,
         "payment_list" => payments::list(ctx, input(&args)?)?,
         "payment_create" => payments::create(
             ctx,

@@ -351,3 +351,147 @@ fn bad_input_maps_to_invalid_not_db_error() {
     let err = call(&ctx, "document_teleport", json!({})).unwrap_err();
     assert_eq!(err.code, "unknown_command");
 }
+
+/// 直插一张凭证（`documents.voucher_id` 有外键，测试里必须真有这几行）。
+fn insert_voucher(ctx: &CoreContext, voucher_no: &str) -> i64 {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO vouchers (voucher_no, voucher_date, description, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                [
+                    voucher_no,
+                    "2026-11-01",
+                    "P1 批量状态测试",
+                    "2026-11-01T00:00:00Z",
+                    "2026-11-01T00:00:00Z",
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .expect("插入凭证失败")
+}
+
+/// 给凭证挂一张 1000 元应收单，返回单据 id。
+fn doc_on_voucher(ctx: &CoreContext, voucher_id: i64) -> String {
+    let mut doc = receivable_doc(100_000);
+    doc["voucherId"] = json!(voucher_id);
+    let out = call(ctx, "document_create", doc).expect("建单");
+    s(&out["document"]["id"]).to_string()
+}
+
+/// 批量状态：空数组、有单据、无单据、重复 id 四种情形一次说清。
+#[test]
+fn document_status_bulk_returns_statuses_and_missing() {
+    let (_d, ctx) = ctx();
+
+    // 空数组：空 map + 空 missing（不查库，不报错）。
+    let empty = call(&ctx, "document_status_bulk", json!({ "voucherIds": [] })).unwrap();
+    assert_eq!(empty["statuses"], json!({}), "空入参应为空 map：{empty}");
+    assert_eq!(empty["missing"], json!([]));
+
+    let with_doc = insert_voucher(&ctx, "PZ-BULK-1");
+    let doc_id = doc_on_voucher(&ctx, with_doc);
+    let bare = insert_voucher(&ctx, "PZ-BULK-2");
+
+    let out = call(
+        &ctx,
+        "document_status_bulk",
+        json!({ "voucherIds": [with_doc, bare, with_doc] }),
+    )
+    .unwrap();
+    let statuses = out["statuses"].as_object().expect("statuses 应为对象");
+    assert_eq!(statuses.len(), 1, "重复 id 只留一条：{out}");
+    let row = &statuses[&with_doc.to_string()];
+    assert_eq!(s(&row["documentId"]), doc_id);
+    assert_eq!(s(&row["statusCode"]), "open");
+    assert_eq!(row["unsettledCents"], json!(100_000));
+    assert_eq!(
+        out["missing"],
+        json!([bare]),
+        "无单据的凭证必须出现在 missing，不能与「未查到」混为一谈：{out}"
+    );
+
+    // 单张出口与批量出口同口径。
+    let single = call(&ctx, "document_status", json!({ "id": doc_id })).unwrap();
+    assert_eq!(single["statusCode"], row["statusCode"]);
+    assert_eq!(single["unsettledCents"], row["unsettledCents"]);
+}
+
+/// #110 回归：520 张凭证各挂单据，批量接口必须把第 511 张之后也查对；
+/// 同时证明旧的「全表 limit=500」会丢掉尾页（这正是被修掉的静默错标）。
+#[test]
+fn document_status_bulk_beyond_500_keeps_late_rows_correct() {
+    let (_d, ctx) = ctx();
+    let mut vouchers = Vec::new();
+    let mut docs = Vec::new();
+    for i in 1..=520 {
+        let vid = insert_voucher(&ctx, &format!("PZ-500-{i:04}"));
+        vouchers.push(vid);
+        docs.push(doc_on_voucher(&ctx, vid));
+    }
+    // 最后两张结清（顶到第 11 页）：批量接口应给出 settled。
+    let pay = call(
+        &ctx,
+        "payment_create",
+        json!({
+            "direction":"in","payDate":"2026-11-26","account":"农行","amountCents":200_000,
+            "partyCode":"01-001","projectCode":"GY-2026-001","note":"尾页核销",
+        }),
+    )
+    .unwrap();
+    let pay_id = s(&pay["payment"]["id"]).to_string();
+    for doc_id in &docs[518..] {
+        call(
+            &ctx,
+            "settlement_create",
+            json!({"documentId":doc_id,"paymentId":pay_id,"amountCents":100_000}),
+        )
+        .unwrap();
+    }
+
+    let out = call(
+        &ctx,
+        "document_status_bulk",
+        json!({ "voucherIds": vouchers }),
+    )
+    .unwrap();
+    let statuses = out["statuses"].as_object().expect("statuses 应为对象");
+    assert_eq!(statuses.len(), 520, "520 张都要有状态：{}", statuses.len());
+    assert_eq!(out["missing"], json!([]));
+    for vid in &vouchers[518..] {
+        let row = &statuses[&vid.to_string()];
+        assert_eq!(
+            s(&row["statusCode"]),
+            "settled",
+            "第 511 张之后也必须正确（#110）：{row}"
+        );
+        assert_eq!(row["unsettledCents"], json!(0));
+    }
+
+    // 旧路径的缺陷取证：document_list 默认 limit=500，520 张里必有 20 张查不到，
+    // 那 20 行在数据页上就会被显示成「—」（无单据），哪怕库里早已结清——这就是 #110。
+    let listed = call(&ctx, "document_list", json!({ "limit": 500 })).unwrap();
+    let rows = arr(&listed);
+    assert_eq!(rows.len(), 500, "旧路径只回 500 行");
+    let seen: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r["document"]["voucherId"].as_i64())
+        .collect();
+    assert_eq!(seen.len(), 500, "500 行都挂着凭证：{seen:?}");
+    let covered = vouchers.iter().filter(|v| seen.contains(v)).count();
+    assert_eq!(covered, 500, "520 张里只有 500 张能被旧路径看到");
+    let dropped: Vec<i64> = vouchers
+        .iter()
+        .copied()
+        .filter(|v| !seen.contains(v))
+        .collect();
+    assert_eq!(dropped.len(), 20, "有 20 张凭证被旧路径丢掉：{dropped:?}");
+    // 批量接口对这 20 张照样有答案（它们的单据状态不是「—」）。
+    for vid in &dropped {
+        assert!(
+            statuses.contains_key(&vid.to_string()),
+            "被旧路径丢掉的凭证 {vid} 在批量接口里必须有状态"
+        );
+    }
+}

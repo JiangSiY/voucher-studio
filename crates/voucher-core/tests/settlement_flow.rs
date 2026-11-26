@@ -828,3 +828,128 @@ fn payment_side_payable_is_symmetric_and_document_side_reports_first() {
     assert!(!text.contains("该笔收款"), "不应先报款项侧：{text}");
     assert_eq!(count(&ctx, "settlements"), 1);
 }
+
+/// 直插一张凭证（`documents.voucher_id` 有外键，测试里必须真有这几行）。
+fn insert_voucher(ctx: &CoreContext, voucher_no: &str) -> i64 {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO vouchers (voucher_no, voucher_date, description, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    voucher_no,
+                    "2026-11-01",
+                    "批量状态测试",
+                    "2026-11-01T00:00:00Z",
+                    "2026-11-01T00:00:00Z"
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .expect("插入凭证失败")
+}
+
+/// 给一张凭证挂一张应收单（1000 元），返回单据 id。
+fn doc_on_voucher(ctx: &CoreContext, voucher_id: i64) -> String {
+    let mut input = receivable(100_000);
+    input.voucher_id = Some(voucher_id);
+    ctx.db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("建单")
+        .id
+}
+
+/// #110 回归：一次批量取 520 张凭证的状态，第 511 张之后不得被截断。
+#[test]
+fn bulk_status_reads_beyond_500_vouchers_without_truncation() {
+    let (_dir, ctx) = test_ctx();
+    let mut vouchers = Vec::new();
+    let mut docs = Vec::new();
+    for i in 1..=520 {
+        let vid = insert_voucher(&ctx, &format!("PZ-BULK-{i:04}"));
+        vouchers.push(vid);
+        docs.push(doc_on_voucher(&ctx, vid));
+    }
+    // 把最后两张结清：如果批量接口有 500 行截断，它们会显示成「无单据」。
+    let pay = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 200_000)))
+        .expect("pay");
+    for doc_id in &docs[518..] {
+        ctx.db
+            .with_conn(|c| settlements::settle(c, doc_id, &pay.id, 100_000, "批量最后一页"))
+            .expect("settle");
+    }
+
+    let map = ctx
+        .db
+        .with_conn(|c| documents::status_by_vouchers(c, &vouchers))
+        .expect("bulk status");
+
+    assert_eq!(map.len(), 520, "520 张凭证都应查回状态，不得截断");
+    for vid in &vouchers[..518] {
+        let st = map.get(vid).expect("前 518 张都应有单据");
+        assert_eq!(st.status_code, "open", "凭证 {vid} 应为未结清");
+        assert_eq!(st.unsettled_cents, 100_000);
+    }
+    for vid in &vouchers[518..] {
+        let st = map
+            .get(vid)
+            .expect("第 519/520 张也必须有状态（#110 回归点）");
+        assert_eq!(st.status_code, "settled", "凭证 {vid} 应为已结清：{st:?}");
+        assert_eq!(st.unsettled_cents, 0);
+        assert_eq!(st.settled_cents, 100_000);
+        assert_eq!(st.status, "已结清");
+    }
+    // 与单张出口同口径（服务层只有一个算式）。
+    let single = status_of(&ctx, &docs[519]);
+    let bulk = map.get(&vouchers[519]).expect("最后一页");
+    assert_eq!(single.status_code, bulk.status_code);
+    assert_eq!(single.unsettled_cents, bulk.unsettled_cents);
+}
+
+/// 空入参**不发 SQL**：在一个空库上调用也必须直接返回空 map。
+#[test]
+fn bulk_status_empty_input_skips_sql() {
+    let empty = rusqlite::Connection::open_in_memory().expect("memory db");
+    let map = documents::status_by_vouchers(&empty, &[]).expect("空入参必须不发 SQL");
+    assert!(map.is_empty());
+    // 反证：同一空库上给一个 id 就会因为没有 documents 表而报错，说明上面那次真没查库。
+    assert!(
+        documents::status_by_vouchers(&empty, &[1]).is_err(),
+        "非空入参应真的查库（空库没有 documents 表，必然报错）"
+    );
+}
+
+/// 超过上限明确报错（不静默截断）；重复 id 只查一次。
+#[test]
+fn bulk_status_rejects_over_limit_and_dedupes() {
+    let (_dir, ctx) = test_ctx();
+    let too_many: Vec<i64> = (1..=1001).collect();
+    let err = ctx
+        .db
+        .with_conn(|c| documents::status_by_vouchers(c, &too_many))
+        .expect_err("超过 1000 张必须报错");
+    let text = error_text(&err);
+    assert!(
+        text.contains("一次最多查询 1000 张凭证"),
+        "文案应说明上限：{text}"
+    );
+    assert!(text.contains("请分批调用"), "文案应给出办法：{text}");
+
+    let a = insert_voucher(&ctx, "PZ-DUP-A");
+    let b = insert_voucher(&ctx, "PZ-DUP-B");
+    doc_on_voucher(&ctx, a);
+    doc_on_voucher(&ctx, b);
+    let map = ctx
+        .db
+        .with_conn(|c| documents::status_by_vouchers(c, &[a, a, b, 99_999]))
+        .expect("bulk");
+    assert_eq!(
+        map.len(),
+        2,
+        "重复 id 只留一条，未挂单据的凭证不出现在 map 里"
+    );
+    assert!(map.contains_key(&a) && map.contains_key(&b));
+    assert!(!map.contains_key(&99_999));
+}

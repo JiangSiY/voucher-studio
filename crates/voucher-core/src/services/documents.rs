@@ -15,8 +15,9 @@
 //! 且每次实际改动调整额都往 `logbook.jsonl` 记一条审计（谁/哪张单/旧→新/原因/旧上限→新上限）。
 
 use chrono::{NaiveDate, SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::db::schema::{BIZ_TYPES, DOC_DIRECTIONS, STOCK_SUB_TYPES};
 use crate::utils::paths::AppPaths;
@@ -37,6 +38,12 @@ pub const ROUNDING_TOLERANCE_CENTS: i64 = 200;
 
 /// 结清容差：未结余额绝对值 ≤ 1 分即视为已结清（分位以下的浮点/舍入残差）。
 pub const SETTLED_TOLERANCE_CENTS: i64 = 1;
+
+/// 批量取单据状态时一次最多接受的凭证数（#110）。
+///
+/// 超过就**明确报错**、让调用方分批——绝不静默截断：静默截断正是 #110 的成因
+/// （数据页第 11 页起的凭证全被当成「无单据」，已结清被标成「—」）。
+pub const STATUS_BULK_MAX_VOUCHERS: usize = 1000;
 
 /// 单据状态（`status_code` 是稳定标识，`label` 是给人看的中文）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,4 +652,75 @@ pub fn status(conn: &Connection, id: &str) -> Result<DocumentStatus> {
         status: kind.label().to_string(),
         status_code: kind.code().to_string(),
     })
+}
+
+/// 按凭证 id **批量**取单据状态：一次查询，按 `voucher_id` 建映射（#110）。
+///
+/// 数据页只显示当前页的凭证，逐张调 [`status`] 是 N+1；而「拉全表前 500 行再在内存里筛」
+/// 会在提示单超过 500 张后静默错标（#110）。这条入口一次 `IN (…)` 查完，缺的凭证由调用方
+/// 从返回 map 里查不到得知（= 该凭证没有挂单据），**不是**「未查到」。
+///
+/// - 空入参返回空 map，**不发 SQL**；
+/// - 入参超过 [`STATUS_BULK_MAX_VOUCHERS`] 直接报错（不静默截断），请分批；
+/// - 重复的凭证 id 只查一次，映射里仍是唯一键。
+pub fn status_by_vouchers(
+    conn: &Connection,
+    voucher_ids: &[i64],
+) -> Result<HashMap<i64, DocumentStatus>> {
+    let mut unique: Vec<i64> = Vec::with_capacity(voucher_ids.len());
+    for &id in voucher_ids {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if unique.len() > STATUS_BULK_MAX_VOUCHERS {
+        return Err(CoreError::Invalid(format!(
+            "一次最多查询 {STATUS_BULK_MAX_VOUCHERS} 张凭证的单据状态，本次传入 {} 张；\
+             请分批调用（静默截断会把后面的凭证误标成「无单据」）",
+            unique.len()
+        )));
+    }
+
+    let placeholders = (1..=unique.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT d.voucher_id, d.id, d.amount_cents, d.adj_cents, \
+                COALESCE((SELECT SUM(s.amount_cents) FROM settlements s \
+                          WHERE s.document_id = d.id), 0) \
+         FROM documents d WHERE d.voucher_id IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(unique.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+
+    let mut out: HashMap<i64, DocumentStatus> = HashMap::with_capacity(unique.len());
+    for row in rows {
+        let (voucher_id, document_id, amount_cents, adj_cents, settled) = row?;
+        let kind = classify(amount_cents, adj_cents, settled);
+        out.insert(
+            voucher_id,
+            DocumentStatus {
+                document_id,
+                amount_cents,
+                adj_cents,
+                settled_cents: settled,
+                unsettled_cents: unsettled_cents(amount_cents, adj_cents, settled),
+                status: kind.label().to_string(),
+                status_code: kind.code().to_string(),
+            },
+        );
+    }
+    Ok(out)
 }

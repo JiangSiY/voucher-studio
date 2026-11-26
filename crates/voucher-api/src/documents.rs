@@ -62,3 +62,21 @@ pub fn status(ctx: &CoreContext, id: String) -> ApiResult<Value> {
     let status = ctx.db.with_conn(|conn| svc::status(conn, &id))?;
     to_value(status)
 }
+
+/// 批量取单据状态（#110）：数据页按当前页凭证一次问完，不拉全表、不逐张查。
+///
+/// 返回 `{ "statuses": { "<voucherId>": {...} }, "missing": [<voucherId>…] }`：
+/// - `statuses` 里没有的凭证 = **没有挂单据**（页面显示「—」），由 `missing` 明示；
+/// - 服务层一次 `IN (…)` 查完整批，超过上限直接报错（不静默截断）。
+pub fn status_bulk(ctx: &CoreContext, voucher_ids: Vec<i64>) -> ApiResult<Value> {
+    let statuses = ctx
+        .db
+        .with_conn(|conn| svc::status_by_vouchers(conn, &voucher_ids))?;
+    let mut missing: Vec<i64> = Vec::new();
+    for &id in &voucher_ids {
+        if !statuses.contains_key(&id) && !missing.contains(&id) {
+            missing.push(id);
+        }
+    }
+    Ok(json!({ "statuses": statuses, "missing": missing }))
+}
