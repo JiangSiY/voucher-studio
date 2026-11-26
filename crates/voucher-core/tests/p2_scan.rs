@@ -335,3 +335,128 @@ impl voucher_core::services::wps_p2::P2Clock for FixedClock {
         self.0
     }
 }
+
+// ---------- 长期只读单（v0.1，表 3/4）手动跑一轮：离线边界 ----------
+
+fn long_term_grant_value() -> Value {
+    json!({
+        "file_id": voucher_core::services::wps_p2::P2_LONG_TERM_FILE_ID,
+        "signed_by": "owner",
+        "signed_at": "2026-11-25T22:27:00Z",
+        "daily_rounds": 1,
+        "daily_time": "22:00",
+        "endpoint": "https://mcp-center.wps.cn/skill_hub/mcp",
+        "page_size": 50,
+        "max_total_requests": 8,
+        "approved_subject": "owner",
+        "sheets": [
+            {"sheet_id": 3, "fields": ["单据号", "单据金额"]},
+            {"sheet_id": 4, "fields": ["流水序号", "金额"]}
+        ]
+    })
+}
+
+fn temp_path(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "p2-longterm-test-{}-{}-{tag}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    dir
+}
+
+#[test]
+fn long_term_loader_rejects_sheet_outside_signed_scope() {
+    let dir = temp_path("scope");
+    let mut value = long_term_grant_value();
+    value["sheets"] = json!([{"sheet_id": 5, "fields": ["电表编号"]}]);
+    let path = dir.join("grant.json");
+    std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).expect("写授权单");
+    let err = voucher_core::services::wps_p2::load_long_term_grant(&path)
+        .expect_err("表 5 不在签署范围（仅 3 单据 / 4 资金流水），必须拒绝");
+    assert!(
+        err.contains("不在签署授权范围"),
+        "拒绝原因要写清范围：{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn long_term_loader_derives_only_the_daily_2200_window() {
+    let dir = temp_path("window");
+    let path = dir.join("grant.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&long_term_grant_value()).unwrap(),
+    )
+    .expect("写授权单");
+    let grant = voucher_core::services::wps_p2::load_long_term_grant(&path).expect("授权单可解析");
+    assert_eq!(grant.daily_hour, 22);
+    assert_eq!(grant.daily_minute, 0);
+    assert_eq!(
+        grant.grant.window_end - grant.grant.window_start,
+        chrono::Duration::minutes(15),
+        "长期单窗口固定 15 分钟"
+    );
+    assert!(grant.grant.long_term, "长期单必须标 long_term");
+    assert_eq!(
+        grant.grant.sheets.keys().copied().collect::<Vec<_>>(),
+        vec![3, 4],
+        "只许签名过的两张表"
+    );
+    assert_eq!(grant.grant.max_total_requests, 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn long_term_round_fails_on_missing_token_file_without_creating_state() {
+    let dir = temp_path("notoken");
+    let missing_token = dir.join("no-such-token");
+    let state = dir.join("state.db");
+    let grant_path = dir.join("grant.json");
+    std::fs::write(
+        &grant_path,
+        serde_json::to_string_pretty(&long_term_grant_value()).unwrap(),
+    )
+    .expect("写授权单");
+    let grant =
+        voucher_core::services::wps_p2::load_long_term_grant(&grant_path).expect("授权单可解析");
+    let err =
+        voucher_core::services::wps_p2::run_long_term_round(&grant, &missing_token, &state, 8)
+            .expect_err("缺凭据必须在发网前就报错");
+    assert_eq!(err.code(), "P2_E_CREDENTIALS");
+    assert!(
+        err.to_string().contains("token 文件不可读"),
+        "要说清是哪一步缺东西：{err}"
+    );
+    assert!(!state.exists(), "凭据缺失时不该建状态库（先读凭据再开库）");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn long_term_round_refuses_outside_window_before_any_request() {
+    let dir = temp_path("window-out");
+    let token = dir.join("token");
+    std::fs::write(&token, "synthetic-longterm-token\n").expect("写 token");
+    let state = dir.join("state.db");
+    let grant_path = dir.join("grant.json");
+    std::fs::write(
+        &grant_path,
+        serde_json::to_string_pretty(&long_term_grant_value()).unwrap(),
+    )
+    .expect("写授权单");
+    let mut grant =
+        voucher_core::services::wps_p2::load_long_term_grant(&grant_path).expect("解析");
+    // 把窗口挪到过去：preflight 必须在建立会话之前拒绝，因此这一发零请求。
+    grant.grant.window_start = Utc::now() - chrono::Duration::hours(2);
+    grant.grant.window_end = Utc::now() - chrono::Duration::minutes(105);
+    let err = voucher_core::services::wps_p2::run_long_term_round(&grant, &token, &state, 8)
+        .expect_err("窗口外必须拒绝");
+    assert_eq!(err.code(), "P2_E_WINDOW");
+    assert!(
+        err.to_string().contains("不在签批执行窗口内"),
+        "拒绝理由要可核对：{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

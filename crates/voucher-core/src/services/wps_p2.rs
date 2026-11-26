@@ -2617,6 +2617,18 @@ pub fn run_long_term_round(
     state_path: &std::path::Path,
     max_reads: u32,
 ) -> Result<LongTermScanReport, P2Error> {
+    run_long_term_round_with_evidence(config, token_file, state_path, max_reads, None)
+}
+
+/// 同 [`run_long_term_round`]，但可指定取证目录：形状不符或非 2xx 时把打码后的
+/// 原始响应落盘，错误文案带出文件名（失败也留现场）。
+pub fn run_long_term_round_with_evidence(
+    config: &LongTermGrant,
+    token_file: &std::path::Path,
+    state_path: &std::path::Path,
+    max_reads: u32,
+    evidence_dir: Option<&std::path::Path>,
+) -> Result<LongTermScanReport, P2Error> {
     let token = std::fs::read_to_string(token_file)
         .map_err(|e| P2Error::Credentials(format!("token 文件不可读：{e}")))?
         .trim()
@@ -2624,11 +2636,35 @@ pub fn run_long_term_round(
     if token.is_empty() {
         return Err(P2Error::Credentials("token 文件为空".into()));
     }
-    let state = Arc::new(SqliteP2State::open(state_path)?);
+    let state: Arc<dyn P2Consumption> = Arc::new(SqliteP2State::open(state_path)?);
     let credential: Arc<dyn P2Credential> = Arc::new(StaticP2Credential {
         token,
         subject: config.grant.approved_subject.clone(),
     });
+    long_term_round_with(
+        config,
+        state,
+        credential,
+        max_reads,
+        evidence_dir,
+        |grant| HttpsP2Transport::builder(grant.endpoint.clone()).build(),
+    )
+}
+
+/// 长期轮次的执行主体：传输由闭包按单表授权现造，便于离线桩用例复跑同一逻辑
+/// （生产路径只给 `HttpsP2Transport`；桩路径不进生产）。
+fn long_term_round_with<T, F>(
+    config: &LongTermGrant,
+    state: Arc<dyn P2Consumption>,
+    credential: Arc<dyn P2Credential>,
+    max_reads: u32,
+    evidence_dir: Option<&std::path::Path>,
+    mut build: F,
+) -> Result<LongTermScanReport, P2Error>
+where
+    T: P2Transport,
+    F: FnMut(&P2Grant) -> Result<T, P2Error>,
+{
     let limit = max_reads.clamp(1, P2_LONG_TERM_MAX_READS_PER_ROUND);
 
     let mut queries = 0u32;
@@ -2645,9 +2681,12 @@ pub fn run_long_term_round(
         grant.sheets = BTreeMap::from([(*sheet_id, fields.clone())]);
         grant.max_total_requests = 4;
         grant.terminate_allowed = false;
-        let transport = HttpsP2Transport::builder(grant.endpoint.clone()).build()?;
-        let entry =
+        let transport = build(&grant)?;
+        let mut entry =
             P2ReadOnlyEntry::new(transport, Some(credential.clone())).with_state(state.clone());
+        if let Some(dir) = evidence_dir {
+            entry = entry.with_evidence_dir(dir.to_path_buf());
+        }
         let outcome = entry.read(
             &P2Gate::open(grant),
             &P2ReadRequest {
@@ -2904,6 +2943,103 @@ mod tests {
         assert!(
             !content.contains("synthetic-p2-token"),
             "落盘不得含 token 明文：{content}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn long_term_fixture() -> LongTermGrant {
+        let endpoint = endpoint("https://wps.example.test/mcp");
+        let sheets = BTreeMap::from([(
+            3_i64,
+            ["单据号", "单据金额"]
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect::<BTreeSet<_>>(),
+        )]);
+        LongTermGrant {
+            grant: P2Grant {
+                grant_id: "A2-LT-20261126-01".into(),
+                approved_by: Some("owner".into()),
+                approved_endpoint: endpoint.clone(),
+                endpoint,
+                approved_file_id: P2_LONG_TERM_FILE_ID.into(),
+                file_id: P2_LONG_TERM_FILE_ID.into(),
+                sheets,
+                // 长期单的窗口是「当日 22:00 起 15 分钟」；用例必须在窗口内跑，
+                // 否则 preflight 会先报 P2_E_WINDOW、连桩都碰不到。
+                window_start: Utc::now() - chrono::Duration::minutes(5),
+                window_end: Utc::now() + chrono::Duration::minutes(5),
+                approved_subject: Some("tenant-a/reader".into()),
+                page_size: 50,
+                max_total_requests: 8,
+                terminate_allowed: true,
+                long_term: true,
+            },
+            signed_by: "owner".into(),
+            signed_at: DateTime::parse_from_rfc3339("2026-11-25T22:27:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            daily_hour: 22,
+            daily_minute: 0,
+            source: "test".into(),
+        }
+    }
+
+    #[test]
+    fn long_term_round_keeps_redacted_raw_response_and_names_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "p2-longterm-raw-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let config = long_term_fixture();
+        let state: Arc<dyn P2Consumption> =
+            Arc::new(SqliteP2State::open(&dir.join("state.db")).expect("状态库"));
+        let credential: Arc<dyn P2Credential> = Arc::new(SyntheticCredential {
+            subject: Some("tenant-a/reader".into()),
+        });
+        let evidence = dir.join("p2-raw");
+        // 服务端 200 但形状不符，且响应体回显 token/cookie：落盘必须打码，错误必须带路径。
+        let err = long_term_round_with(&config, state, credential, 8, Some(&evidence), |_grant| {
+            Ok(CountingTransport::with_script(vec![Ok(json!({
+                "code": 0,
+                "message": "ok",
+                "access_token": "synthetic-p2-token",
+                "cookie": "session=abc",
+                "data": { "detail": { "total": 0 } }
+            }))]))
+        })
+        .expect_err("形状不符必须报错");
+        assert_eq!(err.code(), "P2_E_MALFORMED");
+        let text = err.to_string();
+        assert!(
+            text.contains("原始响应已存到"),
+            "错误里要带出落盘路径：{text}"
+        );
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&evidence)
+            .expect("证据目录应存在")
+            .map(|entry| entry.expect("dir entry").path())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 1, "一轮只该留一份现场：{files:?}");
+        assert!(
+            text.contains(&files[0].display().to_string()),
+            "错误文案要点名具体文件：{text}"
+        );
+        let content = std::fs::read_to_string(&files[0]).expect("读证据文件");
+        assert!(content.contains("<redacted>"), "凭据要打码：{content}");
+        assert!(
+            !content.contains("synthetic-p2-token"),
+            "落盘不得含 token 明文：{content}"
+        );
+        assert!(
+            !content.contains("session=abc"),
+            "cookie 也要打码：{content}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

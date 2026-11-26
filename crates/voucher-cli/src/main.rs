@@ -21,9 +21,10 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use voucher_core::services::wps_p2::{
-    HttpsP2Transport, P2Action, P2Credential, P2Endpoint, P2Error, P2Gate, P2Grant,
-    P2ReadOnlyEntry, P2ReadOutcome, P2ReadRequest, P2ScanOutcome, P2ScanRun, P2ScanSpec,
-    P2SheetScan, P2Transport, SqliteP2State, UnavailableP2Transport,
+    load_long_term_grant, run_long_term_round_with_evidence, HttpsP2Transport, P2Action,
+    P2Credential, P2Endpoint, P2Error, P2Gate, P2Grant, P2ReadOnlyEntry, P2ReadOutcome,
+    P2ReadRequest, P2ScanOutcome, P2ScanRun, P2ScanSpec, P2SheetScan, P2Transport, SqliteP2State,
+    UnavailableP2Transport,
 };
 use voucher_core::services::{ingestion, query};
 use voucher_core::CoreContext;
@@ -42,6 +43,8 @@ fn usage() -> &'static str {
   voucher-cli wps-p2-read --grant <授权.json> [--state <状态.db>] [--check] [--eval-dir <目录>]
                           [--transport offline|loopback-tls --trust-root <ca.der>]
                           [--transport https --allow-real-endpoint --token-file <t>]
+  voucher-cli wps-p2-longterm --grant <长期单.json> [--check] [--eval-dir <目录>]
+                              --token-file <p2_token> --state <状态.db> [--limit N]
   voucher-cli w2-create-dry-run --db <sqlite 路径> --input <输入.json> [--allow-existing-db]
 
 说明：
@@ -51,6 +54,11 @@ fn usage() -> &'static str {
                 目标已有非空 voucher.db 时默认 exit 2，确认不是生产库后加 --allow-overwrite，
                 覆盖前会先在同目录留一份 voucher-pre-restore-<UTC>.db；目录里已有该副本时同样要求该标志
   wps-p2-scan    扫描运行（两遍全表只读；无 --cursor/--page；必须 --state）
+  wps-p2-longterm
+                长期只读单（2026-11-25 已签）手动跑一轮：每表只读首页、单轮最多 3 次
+                 list_records，--limit 不超过 3；无 --cursor/--page；--check 只解析并
+                 打印结构（零发网、不建状态库）；形状不符时把打码后的原始响应落盘到
+                 --eval-dir（缺省 <系统临时目录>/voucher-p2-longterm-raw），错误带出路径
   wps-p2-read    P2 只读入口：--check 只校验授权单；执行时默认 offline（零发网），
                  loopback-tls 仅允许 p2-local.test/localhost/127.0.0.1 且须显式提供测试 CA；
                 https 真实端点模式另需 --allow-real-endpoint 与 --token-file（默认关闭，
@@ -1080,6 +1088,125 @@ fn wps_p2_scan(args: &[String]) -> ExitCode {
     }
 }
 
+/// `wps-p2-longterm`：手动跑一轮**已签长期只读单**（2026-11-25 v0.1，仅表 3/4）。
+///
+/// 设计约束：
+/// - 零写入：只走 `run_long_term_round_with_evidence`，内部唯一动作是 `dbsheet.list_records`；
+/// - 每表只读首页，游标由运行内部决定，故 `--cursor`/`--page` 一律拒绝；
+/// - `--state` 必填（单轮只登记一次）；本命令不给生产数据目录任何默认值；
+/// - `--check` 只解析授权单并打印结构：不建状态库、不读 token、不发网；
+/// - 失败也留现场：形状不符/非 2xx 时把打码后的原始响应落盘，错误文案带出文件路径。
+fn wps_p2_longterm(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--cursor" || a == "--page") {
+        return fail(
+            2,
+            "长期轮次不接受 --cursor/--page：每表只读首页，游标只在运行内使用",
+        );
+    }
+    let Some(grant_path) = arg_value(args, "--grant") else {
+        return fail(2, "wps-p2-longterm 需要 --grant <长期授权.json>");
+    };
+    let check_only = args.iter().any(|a| a == "--check");
+    let grant = match load_long_term_grant(std::path::Path::new(&grant_path)) {
+        Ok(grant) => grant,
+        Err(message) => {
+            println!("{}", p2_json_error("P2_E_GRANT", &message));
+            return ExitCode::from(2);
+        }
+    };
+    if check_only {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "check": "longterm-preflight",
+                "network": "none",
+                "state_db": "not-created",
+                "grant_id": grant.grant.grant_id,
+                "signed_by": grant.signed_by,
+                "signed_at": grant.signed_at.to_rfc3339(),
+                "file_id_masked": voucher_core::services::wps_p2::mask_id(&grant.grant.file_id),
+                "target_binding": grant.grant.file_id == grant.grant.approved_file_id,
+                "endpoint_host": grant.grant.endpoint.host(),
+                "sheets": grant.grant.sheets.keys().collect::<Vec<_>>(),
+                "fields_per_sheet": grant.grant.sheets.iter().map(|(id, fields)| (*id, fields.len())).collect::<BTreeMap<_, _>>(),
+                "approved_subject": grant.grant.approved_subject,
+                "daily_rounds": 1,
+                "daily_time": format!("{:02}:{:02}", grant.daily_hour, grant.daily_minute),
+                "window_start": grant.grant.window_start.to_rfc3339(),
+                "window_end": grant.grant.window_end.to_rfc3339(),
+                "window_note": "窗口=当日 22:00（本机时区）起 15 分钟；窗口外执行会在 preflight 阶段被拒绝，不发任何请求",
+                "page_size": grant.grant.page_size,
+                "max_total_requests": grant.grant.max_total_requests,
+                "max_reads_per_round": voucher_core::services::wps_p2::P2_LONG_TERM_MAX_READS_PER_ROUND,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let Some(token_path) = arg_value(args, "--token-file") else {
+        return fail(
+            2,
+            "执行模式需要 --token-file <p2_token>（长期单要用真实凭据；只看结构请加 --check）",
+        );
+    };
+    let Some(state_path) = arg_value(args, "--state") else {
+        return fail(2, "执行模式需要 --state <状态.db>（单轮只登记一次）");
+    };
+    let limit = match arg_value(args, "--limit") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(value) if value >= 1 => value,
+            _ => return fail(2, format!("--limit 必须是正整数：{raw}")),
+        },
+        None => voucher_core::services::wps_p2::P2_LONG_TERM_MAX_READS_PER_ROUND,
+    };
+    // 取证目录：显式 --eval-dir 优先；缺省落系统临时目录，绝不默认写生产数据目录。
+    let evidence_dir = arg_value(args, "--eval-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("voucher-p2-longterm-raw"));
+
+    let outcome = run_long_term_round_with_evidence(
+        &grant,
+        std::path::Path::new(&token_path),
+        std::path::Path::new(&state_path),
+        limit,
+        Some(&evidence_dir),
+    );
+    match outcome {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "check": "longterm-round",
+                    "grant_id": grant.grant.grant_id,
+                    "limit": limit,
+                    "queries": report.queries,
+                    "records": report.records,
+                    "budget_exhausted": report.budget_exhausted,
+                    "sheets": report.sheets.iter().map(|sheet| serde_json::json!({
+                        "sheet_id": sheet.sheet_id,
+                        "records": sheet.records,
+                        "has_more": sheet.has_more,
+                    })).collect::<Vec<_>>(),
+                    "evidence_dir": evidence_dir,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            println!(
+                "{}",
+                p2_json_error(
+                    err.code(),
+                    &format!("{}；取证目录 {}", err, evidence_dir.display())
+                )
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// 字段级脱敏统计：只回「非空计数 + JSON 类型分布 + 类日期计数」，不回任何具体值。
 ///
 /// 目的：回答「金额是数值还是字符串」「日期是什么形状」「自增列是否可读」这类
@@ -1579,6 +1706,7 @@ fn main() -> ExitCode {
         }
         "wps-p2-read" => wps_p2_read(&args),
         "wps-p2-scan" => wps_p2_scan(&args),
+        "wps-p2-longterm" => wps_p2_longterm(&args),
         "w2-create-dry-run" => w2_create_dry_run(&args),
         other => fail(2, format!("未知命令：{other}\n\n{}", usage())),
     }
