@@ -29,6 +29,7 @@ vi.mock("../../../api/client", () => ({
     documentGet: vi.fn(),
     documentCreate: vi.fn(),
     documentUpdate: vi.fn(),
+    documentUpdateAdj: vi.fn(),
     paymentList: vi.fn(),
     paymentCreate: vi.fn(),
     settlementCreate: vi.fn(),
@@ -163,6 +164,7 @@ beforeEach(() => {
   mockDocs([]);
   mockApi.documentGet.mockResolvedValue(null as never);
   mockApi.documentUpdate.mockResolvedValue(null as never);
+  mockApi.documentUpdateAdj.mockResolvedValue(null as never);
   mockApi.paymentList.mockResolvedValue([] as never);
   mockApi.paymentCreate.mockResolvedValue({
     payment: { id: "P1" },
@@ -546,56 +548,43 @@ describe("调整额（adj）", () => {
     expect(wrapper.find(".sd-adj-err").text()).toBe("调整额非 0 时必须写明原因");
     const save = button(wrapper, "保存调整额");
     expect(save.attributes("disabled")).toBeDefined();
-    expect(mockApi.documentUpdate).not.toHaveBeenCalled();
+    expect(mockApi.documentUpdateAdj).not.toHaveBeenCalled();
   });
 
-  it("保存走 document_update：整份字段回传，只换调整额与原因，并刷新未结", async () => {
+  it("保存只发 {id, adjCents, adjReason} 三个键（负向：上限变大），并刷新未结", async () => {
     const own = ownAdj();
     mockDocs([own]);
-    mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
-    const updated = {
-      ...ownAdj(),
-      document: { ...ownAdj().document, adjCents: -30_000, adjReason: "改：实收 1300" },
-      unsettledCents: 130_000,
+    let detail = detailOf(own);
+    mockApi.documentGet.mockImplementation(() => Promise.resolve(detail as never));
+    const updatedDoc = {
+      ...ownAdj().document,
+      adjCents: -30_000,
+      adjReason: "改：实收 1300",
     };
-    mockApi.documentUpdate.mockResolvedValue(detailOf(updated) as never);
+    // 保存成功时服务端把未结算成 1300（1000 −(−300) − 0）
+    const saved = detailOf({ ...ownAdj(), document: updatedDoc, unsettledCents: 130_000 });
+    mockApi.documentUpdateAdj.mockResolvedValue(saved as never);
 
     const wrapper = await mountDesk();
+    detail = saved;
     await button(wrapper, "修改").trigger("click");
     await wrapper.find(".sd-adj-input").setValue("-300");
     await wrapper.find(".sd-adj-reason-input").setValue("改：实收 1300");
     await button(wrapper, "保存调整额").trigger("click");
     await flushPromises();
 
-    expect(mockApi.documentUpdate).toHaveBeenCalledTimes(1);
-    const [id, input] = mockApi.documentUpdate.mock.calls[0];
-    expect(id).toBe("OWN-ADJ");
-    // 整份回传：除调整额/原因外一律原样（服务层是整体替换，漏字段会被清空）
-    expect(input).toEqual({
-      direction: "receivable",
-      bizType: "工程款",
-      subType: null,
-      docDate: "2026-11-20",
-      dueDate: null,
-      partyCode: "",
-      projectCode: "",
-      amountCents: 100_000,
+    // 窄入口：精确比对（多一个字段就红——抄 23 字段回传正是 #105 的成因）
+    expect(mockApi.documentUpdateAdj).toHaveBeenCalledTimes(1);
+    expect(mockApi.documentUpdateAdj).toHaveBeenCalledWith({
+      id: "OWN-ADJ",
       adjCents: -30_000,
       adjReason: "改：实收 1300",
-      invoiceNo: "",
-      invoiceDate: null,
-      ticketType: "",
-      quantity: null,
-      unit: "",
-      materialName: "",
-      glVoucherNo: "",
-      archiveStatus: "",
-      archiveDate: null,
-      archiveLocation: "",
-      voucherId: 1,
-      sourceDocRef: "",
-      note: "凭证 记-2026-11-001",
     });
+    const payload = mockApi.documentUpdateAdj.mock.calls[0][0];
+    expect(Object.keys(payload).sort()).toEqual(["adjCents", "adjReason", "id"]);
+    // 整份替换的旧接口一次都不能再被这条路径调到
+    expect(mockApi.documentUpdate).not.toHaveBeenCalled();
+
     expect(wrapper.find(".sd-msg-ok").text()).toContain("调整额已改为 -300.00 元");
     expect(wrapper.find(".sd-msg-ok").text()).toContain("¥1,300.00");
     expect(wrapper.find(".sd-adj-form").exists()).toBe(false);
@@ -604,11 +593,38 @@ describe("调整额（adj）", () => {
     expect(mockApi.documentGet.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it("正向调整额（+100）保存后未结变小，同样只发三个键", async () => {
+    const own = ownAdj();
+    mockDocs([own]);
+    let detail = detailOf(own);
+    mockApi.documentGet.mockImplementation(() => Promise.resolve(detail as never));
+    const updatedDoc = { ...ownAdj().document, adjCents: 10_000, adjReason: "多收 100 冲回" };
+    // 保存后：1000 − 100 − 0 = 900
+    const saved = detailOf({ ...ownAdj(), document: updatedDoc, unsettledCents: 90_000 });
+    mockApi.documentUpdateAdj.mockResolvedValue(saved as never);
+
+    const wrapper = await mountDesk();
+    detail = saved;
+    await button(wrapper, "修改").trigger("click");
+    await wrapper.find(".sd-adj-input").setValue("100");
+    await wrapper.find(".sd-adj-reason-input").setValue("多收 100 冲回");
+    await button(wrapper, "保存调整额").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.documentUpdateAdj).toHaveBeenCalledWith({
+      id: "OWN-ADJ",
+      adjCents: 10_000,
+      adjReason: "多收 100 冲回",
+    });
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("调整额已改为 100.00 元");
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("¥900.00");
+  });
+
   it("服务层拒绝时原文透出（不吞错）", async () => {
     const own = ownAdj();
     mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
-    mockApi.documentUpdate.mockRejectedValue({
+    mockApi.documentUpdateAdj.mockRejectedValue({
       code: "invalid",
       message: "改后上限（金额 100000 分 − 调整 30000 分）低于已核销 90000 分，请先反核销",
     } as never);

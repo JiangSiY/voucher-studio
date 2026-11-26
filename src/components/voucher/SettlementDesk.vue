@@ -23,7 +23,6 @@ import { api } from "../../api/client";
 import type {
   AllocationInput,
   DocumentDetail,
-  DocumentInput,
   DocumentRecord,
   DocumentView,
   PaymentInput,
@@ -147,7 +146,7 @@ const availableCents = computed(() => budgetCents.value - allocatedCents.value);
 const overAllocated = computed(() => allocatedCents.value > budgetCents.value);
 
 const ownSettlements = computed<Settlement[]>(() => ownDetail.value?.settlements ?? []);
-/** 本凭证单据的整行（改单要把整份 DocumentInput 回传，服务层是整体替换） */
+/** 本凭证单据的整行（改调整额走 `document_update_adj`，只用它的 id 与当前调整额） */
 const adjDoc = computed<DocumentRecord | null>(() => ownDetail.value?.document ?? null);
 /** 当前的未结（＝金额 − 调整额 − 已核销，服务层现算下发；反核销后自动回落） */
 const ownUnsettled = computed(() => ownDetail.value?.unsettledCents ?? 0);
@@ -422,38 +421,13 @@ function resetAdj(): void {
   adjReasonText.value = d?.adjReason ?? "";
 }
 
-/** 把单据整份转成 DocumentInput（改单是整体替换，只替换调整额与原因） */
-function docInputFromRecord(d: DocumentRecord, adjCents: number, adjReason: string): DocumentInput {
-  return {
-    direction: d.direction,
-    bizType: d.bizType,
-    subType: d.subType,
-    docDate: d.docDate,
-    dueDate: d.dueDate,
-    partyCode: d.partyCode,
-    projectCode: d.projectCode,
-    amountCents: d.amountCents,
-    adjCents,
-    adjReason,
-    invoiceNo: d.invoiceNo,
-    invoiceDate: d.invoiceDate,
-    ticketType: d.ticketType,
-    quantity: d.quantity,
-    unit: d.unit,
-    materialName: d.materialName,
-    glVoucherNo: d.glVoucherNo,
-    archiveStatus: d.archiveStatus,
-    archiveDate: d.archiveDate,
-    archiveLocation: d.archiveLocation,
-    voucherId: d.voucherId,
-    sourceDocRef: d.sourceDocRef,
-    note: d.note,
-  };
-}
-
 /**
- * 保存调整额：整份回传 + 重取详情与列表。
- * 上限（未结）与状态徽标都由服务端现算，这里不重算；服务层拒绝时原文透出。
+ * 保存调整额：走窄入口 `document_update_adj`（只发 id / adjCents / adjReason）。
+ *
+ * 以前是把整份单据 23 个字段抄一份回传给 `document_update`（整体替换）——后端一加列、
+ * 前端忘了同步，就会把新列静默写空（#105 的成因）。窄入口只写调整额两列，没有这个风险。
+ * 上限（未结）与状态徽标仍由服务端现算：保存后重取详情，界面只跟着刷新。
+ * 服务层拒绝（例如压到已核销以下）时原文透出。
  */
 async function saveAdj(): Promise<void> {
   clearMessages();
@@ -473,13 +447,15 @@ async function saveAdj(): Promise<void> {
   adjBusy.value = true;
   try {
     const next = adjValue.value;
-    const detail = await api.documentUpdate(
-      d.id,
-      docInputFromRecord(d, next, adjReasonText.value.trim()),
-    );
+    const detail = await api.documentUpdateAdj({
+      id: d.id,
+      adjCents: next,
+      adjReason: adjReasonText.value.trim(),
+    });
+    // 上限与状态都由服务端现算下发：直接吃返回值，不在前端拼
     ownDetail.value = detail;
     adjOpen.value = false;
-    notice.value = `调整额已改为 ${adjDisplay(next)}，可核销未结变为 ${yuan(detail.unsettledCents)}`;
+    notice.value = `调整额已改为 ${adjDisplay(detail.document.adjCents)}，可核销未结变为 ${yuan(detail.unsettledCents)}`;
     await load();
     emit("changed");
   } catch (e) {

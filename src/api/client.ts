@@ -1295,6 +1295,20 @@ export interface DocumentInput {
   note?: string;
 }
 
+/**
+ * 只改调整额（`document_update_adj`，P4 窄入口）。
+ *
+ * 三个键就是全部：服务层只写 `adj_cents` / `adj_reason` / `updated_at`，
+ * 别的列一律不碰——所以**不需要**（也不许）把整份单据字段抄过来回传。
+ * 以前那种「把整份单据字段抄一遍再回传」的写法正是 #105 的成因：后端加列而前端
+ * 忘同步，就会把新列静默写空。
+ */
+export interface DocumentAdjInput {
+  id: string;
+  adjCents: number;
+  adjReason: string;
+}
+
 /** 单据 + 派生状态（`document_list` 的返回项） */
 export interface DocumentView {
   document: DocumentRecord;
@@ -1472,6 +1486,19 @@ export interface ProjectMaster {
   contactPhone: string;
   bizOwner: string;
   customerCode: string;
+  /** 合同编号（P4-1 新增九列之一） */
+  contractNo: string;
+  paymentTerms: string;
+  /** 投资比例：**百分比** 0–100（独资默认 100）；不要和 `shareRatio`（0–1 分成）混 */
+  investRatio: number;
+  /** 并网日期 `YYYY-MM-DD`；null = 未填 */
+  gridDate: string | null;
+  salesperson: string;
+  buildTeam: string;
+  /** 归档三件套：1 = 已归档，0 = 未归档 */
+  archiveContract: 0 | 1;
+  archiveAcceptance: 0 | 1;
+  archiveInvoice: 0 | 1;
   remark: string;
   status: string;
   createdAt: string;
@@ -1495,8 +1522,25 @@ export interface ProjectMasterInput {
   contactPhone?: string;
   bizOwner?: string;
   customerCode?: string;
+  contractNo?: string;
+  paymentTerms?: string;
+  /** 百分比 0–100（不是 0–1） */
+  investRatio?: number;
+  /** `YYYY-MM-DD`；更新时传 `""` 会清成 null */
+  gridDate?: string | null;
+  salesperson?: string;
+  buildTeam?: string;
+  archiveContract?: 0 | 1;
+  archiveAcceptance?: 0 | 1;
+  archiveInvoice?: 0 | 1;
   remark?: string;
 }
+
+/**
+ * 改项目主数据的入参：`id` 必传，其余字段**不传 = 保留原值**（要清空就传空串）。
+ * 封装层不替调用方补空串——否则「只想改一项」会顺手把别的列清掉。
+ */
+export type ProjectUpdateInput = { id: string } & Partial<ProjectMasterInput>;
 
 /** `party_seed_apply` 的实际新增条数（二跑即 0 / 0，用来验幂等） */
 export interface SeedApplyResult {
@@ -1971,6 +2015,13 @@ export const api = {
   documentCreate: (input: DocumentInput) => invoke<DocumentDetail>("document_create", { ...input }),
   documentUpdate: (id: string, input: DocumentInput) =>
     invoke<DocumentDetail>("document_update", { id, ...input }),
+  /**
+   * 只改调整额（窄入口）：只发 `{id, adjCents, adjReason}`，不抄整份字段。
+   * 返回与 `document_update` 同样的「详情」形状（单据 + 现算未结 + 状态 + 核销明细）；
+   * 同一次操作里不要顺手改别的列（服务层只写 `adj_cents` / `adj_reason` / `updated_at`）。
+   */
+  documentUpdateAdj: (input: DocumentAdjInput) =>
+    invoke<DocumentDetail>("document_update_adj", { ...input }),
   /** 只要状态（比整单详情轻） */
   documentStatus: (id: string) => invoke<DocumentStatusView>("document_status", { id }),
   /**
@@ -2008,6 +2059,9 @@ export const api = {
     }),
   projectMasterCreate: (input: ProjectMasterInput) =>
     invoke<ProjectMaster>("project_master_create", { ...input }),
+  /** 改项目主数据（P4-1）：未传的字段保留原值；`""` 表示清空 */
+  projectMasterUpdate: (input: ProjectUpdateInput) =>
+    invoke<ProjectMaster>("project_master_update", { ...input }),
   /** 幂等导入 137 条种子（parties 74 + projects 63）；二跑返回 0 / 0 */
   partySeedApply: () => invoke<SeedApplyResult>("party_seed_apply"),
 
