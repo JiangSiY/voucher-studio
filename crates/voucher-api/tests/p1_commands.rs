@@ -196,6 +196,96 @@ fn party_and_project_create_take_next_codes() {
 }
 
 #[test]
+fn project_master_list_carries_share_ratio_for_meter_entry() {
+    // t44 遗留①：录读数前要能看到「本次按多少分成比例快照」，故列表必须下发 shareRatio。
+    let (_d, ctx) = ctx();
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE projects SET share_ratio = 0.5 WHERE code = 'GY-2026-001'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let projects = call(&ctx, "project_master_list", json!({})).unwrap();
+    let row = projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "GY-2026-001")
+        .expect("GY-2026-001 应在种子里");
+    assert_eq!(
+        row["shareRatio"].as_f64(),
+        Some(0.5),
+        "share_ratio=0.5 必须原样下发：{}",
+        row["shareRatio"]
+    );
+
+    // 详情命令（按 id 建单后回读）也要一致，避免两个入口两种口径。
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({"type":"GY","name":"验收-分成比例","year":2026}),
+    )
+    .unwrap();
+    let id = s(&created["id"]).to_string();
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE projects SET share_ratio = 0.35 WHERE id = ?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let listed = call(&ctx, "project_master_list", json!({"type":"GY"})).unwrap();
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == created["code"])
+        .expect("新建项目应在列表里");
+    assert_eq!(row["shareRatio"].as_f64(), Some(0.35));
+}
+
+#[test]
+fn project_master_list_defaults_share_ratio_to_zero_not_null() {
+    // 未配置（DEFAULT 0）与历史行 NULL 两种情形都要给出 0，而不是缺键或 null。
+    let (_d, ctx) = ctx();
+    let projects = call(&ctx, "project_master_list", json!({})).unwrap();
+    let seed = projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "ZC-2026-001")
+        .expect("ZC-2026-001 应在种子里");
+    assert!(
+        seed["shareRatio"].is_number(),
+        "默认必须是数字 0 而非 null/缺键：{}",
+        seed["shareRatio"]
+    );
+    assert_eq!(seed["shareRatio"].as_f64(), Some(0.0));
+
+    // 列本身是 `REAL NOT NULL DEFAULT 0`：NULL 根本写不进去，服务层仍用 COALESCE 兜底
+    // （历史库若被外部工具 ALTER 出可空列，也不会把 null 漏给前端）。
+    let (notnull, default_value): (i64, String) = ctx
+        .db
+        .with_conn(|conn| -> Result<(i64, String), voucher_core::CoreError> {
+            Ok(conn.query_row(
+                "SELECT \"notnull\", COALESCE(dflt_value, '') FROM pragma_table_info('projects')
+                  WHERE name = 'share_ratio'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(notnull, 1, "share_ratio 必须 NOT NULL");
+    assert_eq!(default_value, "0", "share_ratio 默认值必须是 0");
+}
+
+#[test]
 fn document_payment_settlement_roundtrip() {
     let (_d, ctx) = ctx();
 

@@ -300,6 +300,11 @@ pub struct Project {
     pub parent_code: Option<String>,
     pub legacy_kis_code: Option<String>,
     pub capacity_kw: Option<f64>,
+    /// 电费分成比例（0–1，P3 表层加列，`REAL NOT NULL DEFAULT 0`）。
+    ///
+    /// 只读带出：录读数时前端要**保存前**就能显示「本次按此比例快照」，
+    /// 故 `project_master_list` 必须下发；服务层不在此校验或改写默认值。
+    pub share_ratio: f64,
     pub component_spec: String,
     pub has_storage: bool,
     pub sign_date: Option<String>,
@@ -398,7 +403,8 @@ fn parse_optional(value: &Option<String>) -> Option<&str> {
 
 const SELECT_COLUMNS: &str = "id, code, name, type, year, parent_code, legacy_kis_code, \
      capacity_kw, component_spec, has_storage, sign_date, complete_date, contract_amount_cents, \
-     address, contact, contact_phone, biz_owner, customer_code, remark, status, created_at, updated_at";
+     address, contact, contact_phone, biz_owner, customer_code, remark, status, created_at, updated_at, \
+     COALESCE(share_ratio, 0)";
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let type_code: String = row.get(3)?;
@@ -426,6 +432,7 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         status: row.get(19)?,
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
+        share_ratio: row.get(22)?,
     })
 }
 
