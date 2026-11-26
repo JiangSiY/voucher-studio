@@ -63,6 +63,23 @@ pub fn status(ctx: &CoreContext, id: String) -> ApiResult<Value> {
     to_value(status)
 }
 
+/// 只改调整额与其原因（挂账 #105 的窄入口）。
+///
+/// 入参只有 `id` / `adjCents` / `adjReason`：核销台不需要回传整份单据，
+/// 后端 `documents` 加列也不会因为前端漏同步而被这条路径写空。
+/// 校验与审计全在服务层 [`svc::update_adj`]，本层只解包与回详情。
+pub fn update_adj(
+    ctx: &CoreContext,
+    id: String,
+    adj_cents: i64,
+    adj_reason: String,
+) -> ApiResult<Value> {
+    let doc = ctx
+        .db
+        .with_conn(|conn| svc::update_adj(conn, &ctx.paths, &id, adj_cents, &adj_reason))?;
+    detail(ctx, doc)
+}
+
 /// 批量取单据状态（#110）：数据页按当前页凭证一次问完，不拉全表、不逐张查。
 ///
 /// 返回 `{ "statuses": { "<voucherId>": {...} }, "missing": [<voucherId>…] }`：

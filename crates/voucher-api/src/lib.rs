@@ -468,6 +468,12 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         "document_get" => documents::get(ctx, get(&args, "id")?)?,
         "document_create" => documents::create(ctx, input(&args)?)?,
         "document_update" => documents::update(ctx, get(&args, "id")?, input(&args)?)?,
+        "document_update_adj" => documents::update_adj(
+            ctx,
+            get(&args, "id")?,
+            get(&args, "adjCents")?,
+            get::<Option<String>>(&args, "adjReason")?.unwrap_or_default(),
+        )?,
         "document_status" => documents::status(ctx, get(&args, "id")?)?,
         "document_status_bulk" => documents::status_bulk(ctx, get(&args, "voucherIds")?)?,
         "payment_list" => payments::list(ctx, input(&args)?)?,

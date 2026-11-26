@@ -585,3 +585,61 @@ fn document_status_bulk_beyond_500_keeps_late_rows_correct() {
         );
     }
 }
+
+/// 挂账 #105：`document_update_adj` 只需 id + 两个字段就能改调整额。
+///
+/// 这条用例存在的理由不是「命令能跑」，而是**它不再依赖整份 `DocumentInput`**：
+/// 前端核销台过去靠回传 23 个输入字段的 `document_update` 保存调整额，
+/// 后端加列而前端漏同步就会把新列写空。这里只发三个参数，其余字段一律不传。
+#[test]
+fn document_update_adj_changes_only_adj_with_three_args() {
+    let (_d, ctx) = ctx();
+
+    let created = call(&ctx, "document_create", receivable_doc(100_000)).unwrap();
+    let id = s(&created["document"]["id"]).to_string();
+    assert_eq!(created["document"]["note"], "一期工程款");
+
+    // 只发 id / adjCents / adjReason：不传 note、不传方向、不传任何其余字段
+    let updated = call(
+        &ctx,
+        "document_update_adj",
+        json!({"id": id, "adjCents": -20_000, "adjReason": "实收 1200 多于应收 1000"}),
+    )
+    .unwrap();
+    assert_eq!(updated["document"]["adjCents"], -20_000);
+    assert_eq!(updated["document"]["adjReason"], "实收 1200 多于应收 1000");
+    // 其余字段原样保留（命令层没有把它们清空）
+    assert_eq!(updated["document"]["note"], "一期工程款");
+    assert_eq!(updated["document"]["amountCents"], 100_000);
+    assert_eq!(updated["document"]["partyCode"], "01-001");
+    // 上限被放开：1000 − (−200) = 1200 元，未结仍是 1200 元
+    assert_eq!(updated["unsettledCents"], 120_000);
+    assert_eq!(updated["statusCode"], "open");
+
+    // 原因为空白且调整额非 0：命令层透出 invalid（人话），不是 500
+    let err = call(
+        &ctx,
+        "document_update_adj",
+        json!({"id": id, "adjCents": -5_000, "adjReason": "  "}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid");
+    assert!(
+        err.message.contains("调整额非 0 时必须写明原因"),
+        "{}",
+        err.message
+    );
+
+    // 整体替换语义未被删：`document_update` 仍能改 adj
+    let mut edit = receivable_doc(100_000);
+    edit["id"] = json!(id);
+    edit["adjCents"] = json!(-30_000);
+    edit["adjReason"] = json!("整单改调整额");
+    let whole = call(&ctx, "document_update", edit).unwrap();
+    assert_eq!(whole["document"]["adjCents"], -30_000);
+    assert_eq!(whole["document"]["adjReason"], "整单改调整额");
+
+    // 未知命令名仍走兜底（确认 `document_update_adj` 是注册名而不是前缀匹配）
+    let err = call(&ctx, "document_update_adj_x", json!({"id": id})).unwrap_err();
+    assert_eq!(err.code, "unknown_command", "{}", err.message);
+}

@@ -501,8 +501,8 @@ pub fn update(
             doc.amount_cents, doc.adj_cents, settled
         )));
     }
-    doc.id = old.id;
-    doc.created_at = old.created_at;
+    doc.id = old.id.clone();
+    doc.created_at = old.created_at.clone();
     conn.execute(
         "UPDATE documents SET
             direction = ?2, biz_type = ?3, sub_type = ?4, doc_date = ?5, due_date = ?6,
@@ -542,26 +542,80 @@ pub fn update(
     )
     .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
     let updated = get(conn, id)?;
-    if updated.adj_cents != old.adj_cents || updated.adj_reason != old.adj_reason {
-        let message = format!(
-            "调整额变更 {id}（{}）：调整 {} 分（{} 元，原因「{}」）→ {} 分（{} 元，原因「{}」）；\
-             核销上限 {} 分（{} 元）→ {} 分（{} 元）",
-            updated.direction,
-            old.adj_cents,
-            yuan(old.adj_cents),
-            old.adj_reason,
-            updated.adj_cents,
-            yuan(updated.adj_cents),
-            updated.adj_reason,
-            old.amount_cents - old.adj_cents,
-            yuan(old.amount_cents - old.adj_cents),
-            updated.amount_cents - updated.adj_cents,
-            yuan(updated.amount_cents - updated.adj_cents)
-        );
-        if let Err(e) = logbook::record(paths, "document", "info", &message) {
-            log::error!("调整额审计写入失败：{message}；{e}");
-        }
+    audit_adj_change(paths, &old, &updated);
+    Ok(updated)
+}
+
+/// 调整额与其原因变化时写一条 `logbook` 审计（`kind="document"`）。
+///
+/// 只在真的变了才写：其他字段的改动不留痕，审计只回答「核销上限为什么被放开/收回」。
+/// 写失败**不回滚**（两处存储无法原子合并），只把实情写进运行日志。
+fn audit_adj_change(paths: &AppPaths, old: &Document, updated: &Document) {
+    if updated.adj_cents == old.adj_cents && updated.adj_reason == old.adj_reason {
+        return;
     }
+    let message = format!(
+        "调整额变更 {}（{}）：调整 {} 分（{} 元，原因「{}」）→ {} 分（{} 元，原因「{}」）；\
+         核销上限 {} 分（{} 元）→ {} 分（{} 元）",
+        updated.id,
+        updated.direction,
+        old.adj_cents,
+        yuan(old.adj_cents),
+        old.adj_reason,
+        updated.adj_cents,
+        yuan(updated.adj_cents),
+        updated.adj_reason,
+        old.amount_cents - old.adj_cents,
+        yuan(old.amount_cents - old.adj_cents),
+        updated.amount_cents - updated.adj_cents,
+        yuan(updated.amount_cents - updated.adj_cents)
+    );
+    if let Err(e) = logbook::record(paths, "document", "info", &message) {
+        log::error!("调整额审计写入失败：{message}；{e}");
+    }
+}
+
+/// 只改调整额与其原因（挂账 #105 的窄入口）。
+///
+/// 存在的理由：前端核销台原来靠「整份 `DocumentInput` 回传 `document_update`」保存调整额，
+/// 一旦 `documents` 加列而前端忘同步，保存调整额就会把新列写空。这里**只认两个字段**，
+/// 其余列一个都不读、不写——加列不再影响这条路径。
+///
+/// 校验与 [`update`] 同源：`adj_cents != 0` 必须写原因；调整后的核销上限
+/// （`amount_cents - adj_cents`）不得低于已核销金额，否则存量核销会变成「超额」。
+pub fn update_adj(
+    conn: &Connection,
+    paths: &AppPaths,
+    id: &str,
+    adj_cents: i64,
+    adj_reason: &str,
+) -> Result<Document> {
+    let old = get(conn, id)?;
+    let reason = adj_reason.trim();
+    if adj_cents != 0 && reason.is_empty() {
+        return Err(CoreError::Invalid(format!(
+            "调整额非 0 时必须写明原因（如：实收 1200 多于应收 1000，差额 {} 元）；当前调整额 {} 分（{} 元）",
+            yuan(-adj_cents),
+            adj_cents,
+            yuan(adj_cents)
+        )));
+    }
+    let settled = settled_cents(conn, id)?;
+    if settled > old.amount_cents - adj_cents {
+        return Err(CoreError::Invalid(format!(
+            "调整后上限（金额 {} 分 − 调整 {} 分 = {} 分）低于已核销 {} 分，请先反核销",
+            old.amount_cents,
+            adj_cents,
+            old.amount_cents - adj_cents,
+            settled
+        )));
+    }
+    conn.execute(
+        "UPDATE documents SET adj_cents = ?2, adj_reason = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, adj_cents, reason, now()],
+    )?;
+    let updated = get(conn, id)?;
+    audit_adj_change(paths, &old, &updated);
     Ok(updated)
 }
 
