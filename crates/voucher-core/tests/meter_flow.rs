@@ -475,3 +475,192 @@ fn meter_period_window_is_half_open_by_month() {
         .expect("窗口过滤");
     assert_eq!(periods, vec!["2026-11".to_string()], "12 月起不在窗口内");
 }
+
+// ---------------------------------------------------------------------------
+// t42：读数列举下推（电站 / 账期区间）与电表列表读数统计（还 #111）
+// ---------------------------------------------------------------------------
+
+/// 第 `index` 个自然月（从 2000-01 起），用于造跨多期的读数。
+fn period_at(index: usize) -> String {
+    let year = 2000 + index / 12;
+    let month = index % 12 + 1;
+    format!("{year:04}-{month:02}")
+}
+
+/// 直插读数（不走服务层：这里只在测「查询路径」的过滤与上限，不需要开单）。
+fn bulk_insert_readings(conn: &rusqlite::Connection, meter_id: &str, count: usize) {
+    let tx = conn.unchecked_transaction().expect("开事务");
+    for index in 0..count {
+        tx.execute(
+            "INSERT INTO meter_readings
+             (id, meter_id, period, prev_reading, curr_reading, price_snapshot, ratio_snapshot,
+              share_ratio, note, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, 1, 0.65, 1, 0, '', '2026-11-26T00:00:00.000Z',
+                     '2026-11-26T00:00:00.000Z')",
+            params![
+                format!("rdg-{meter_id}-{index}"),
+                meter_id,
+                period_at(index)
+            ],
+        )
+        .expect("插读数");
+    }
+    tx.commit().expect("提交");
+}
+
+fn list_filter(
+    ctx: &CoreContext,
+    filter: meters::ReadingFilter,
+) -> Vec<voucher_core::services::meters::Reading> {
+    ctx.db
+        .with_conn(|conn| meters::list_readings(conn, &filter))
+        .expect("列读数")
+}
+
+// 10. 520 条跨两表读数：早区间仍能查到（旧实现先截 500 行再内存过滤，会一行都查不到）
+#[test]
+fn reading_list_pushes_period_window_into_sql() {
+    let (_dir, ctx) = test_ctx();
+    let (a, b) = ctx
+        .db
+        .with_conn(|conn| {
+            let a = new_meter(conn, "DB-0101", Some(0.65), 1.0);
+            let b = new_meter(conn, "DB-0102", Some(0.65), 1.0);
+            bulk_insert_readings(conn, &a.id, 260);
+            bulk_insert_readings(conn, &b.id, 260);
+            Ok((a.id, b.id))
+        })
+        .expect("造 520 条读数");
+
+    assert_eq!(
+        list_filter(&ctx, meters::ReadingFilter::default()).len(),
+        520,
+        "全量 520 条在 2000 上限内应全部返回"
+    );
+
+    // 最早 3 期（2000-01..2000-03 × 2 只表 = 6 行，`to` 含该月）。旧实现按 period DESC 截 500 行后
+    // 再内存过滤，这 6 行必然被截掉 → 0 行；能查到 6 行即证明窗口下推到 SQL。
+    let early = list_filter(
+        &ctx,
+        meters::ReadingFilter {
+            period_from: Some("2000-01".to_string()),
+            period_to: Some("2000-03".to_string()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(early.len(), 6, "末 3 期区间应命中 6 行：{early:?}");
+    let periods: Vec<&str> = early.iter().map(|r| r.period.as_str()).collect();
+    for p in &periods {
+        assert!(("2000-01".."2000-04").contains(p), "区间外不许出现：{p}");
+    }
+    let mut meter_ids: Vec<&str> = early.iter().map(|r| r.meter_id.as_str()).collect();
+    meter_ids.sort_unstable();
+    meter_ids.dedup();
+    assert_eq!(meter_ids.len(), 2, "两只表都要有：{meter_ids:?}");
+    assert!(
+        a.starts_with("meter-") && b.starts_with("meter-"),
+        "两只表 id 都应存在"
+    );
+}
+
+// 11. 电站过滤只出该电站的表，两只电站各 260 条互不串
+#[test]
+fn reading_list_filters_by_project_code_in_sql() {
+    let (_dir, ctx) = test_ctx();
+    let (gy, zc) = ctx
+        .db
+        .with_conn(|conn| {
+            let gy = new_meter(conn, "DB-0111", Some(0.65), 1.0);
+            let zc = meters::create_meter(
+                conn,
+                &MeterInput {
+                    meter_no: "DB-0112".to_string(),
+                    project_code: "ZC-2026-001".to_string(),
+                    price: Some(0.5),
+                    ratio: Some(1.0),
+                    ..Default::default()
+                },
+            )?;
+            bulk_insert_readings(conn, &gy.id, 260);
+            bulk_insert_readings(conn, &zc.id, 260);
+            Ok((gy.id, zc.id))
+        })
+        .expect("两只电站各 260 条");
+
+    let only_gy = list_filter(
+        &ctx,
+        meters::ReadingFilter {
+            project_code: Some(PROJECT.to_string()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(only_gy.len(), 260);
+    assert!(only_gy.iter().all(|r| r.meter_id == gy), "不许串到 ZC 的表");
+
+    let only_zc = list_filter(
+        &ctx,
+        meters::ReadingFilter {
+            project_code: Some("ZC-2026-001".to_string()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(only_zc.len(), 260);
+    assert!(only_zc.iter().all(|r| r.meter_id == zc), "不许串到 GY 的表");
+}
+
+// 12. 电表列表带读数条数与最近期间（与 COUNT/MAX 一致；无读数为 0/None）
+#[test]
+fn meter_list_carries_reading_count_and_last_period() {
+    let (_dir, ctx) = test_ctx();
+    let stats = ctx
+        .db
+        .with_conn(|conn| {
+            let with_reads = new_meter(conn, "DB-0121", Some(0.65), 1.0);
+            let empty = new_meter(conn, "DB-0122", Some(0.65), 1.0);
+            meters::create_reading(conn, &reading_input(&with_reads.id, "2026-10", 0.0, 10.0))?;
+            meters::create_reading(conn, &reading_input(&with_reads.id, "2026-11", 10.0, 20.0))?;
+            let stats = meters::list_meters_with_stats(conn, Some(PROJECT))?;
+            let (count, last): (i64, Option<String>) = conn.query_row(
+                "SELECT COUNT(*), MAX(period) FROM meter_readings WHERE meter_id = ?1",
+                params![with_reads.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Ok((stats, empty.id, with_reads.id, count, last))
+        })
+        .expect("列表带统计");
+
+    let (items, empty_id, with_id, count, last) = stats;
+    assert_eq!(items.len(), 2, "该电站两只表");
+    let with_item = items
+        .iter()
+        .find(|i| i.meter.id == with_id)
+        .expect("有读数的表");
+    assert_eq!(with_item.reading_count, count, "与 SELECT COUNT(*) 一致");
+    assert_eq!(with_item.last_period, last, "与 MAX(period) 一致");
+    assert_eq!(with_item.reading_count, 2);
+    assert_eq!(with_item.last_period.as_deref(), Some("2026-11"));
+    let empty_item = items
+        .iter()
+        .find(|i| i.meter.id == empty_id)
+        .expect("无读数的表");
+    assert_eq!(empty_item.reading_count, 0);
+    assert_eq!(empty_item.last_period, None);
+}
+
+// 13. 超过单次上限直接报错，并提示用 from/to 缩小范围（不静默截断）
+#[test]
+fn reading_list_over_limit_errors_with_narrowing_hint() {
+    let (_dir, ctx) = test_ctx();
+    let err = ctx
+        .db
+        .with_conn(|conn| {
+            let meter = new_meter(conn, "DB-0131", Some(0.65), 1.0);
+            bulk_insert_readings(conn, &meter.id, 2001);
+            meters::list_readings(conn, &meters::ReadingFilter::default())
+        })
+        .expect_err("2001 > 2000 必须报错");
+    let text = err.to_string();
+    assert!(text.contains("2000"), "要点出上限：{text}");
+    assert!(text.contains("from/to"), "要给出缩小范围的入口：{text}");
+    assert!(text.contains("静默截断"), "要点明为什么不能截断：{text}");
+}

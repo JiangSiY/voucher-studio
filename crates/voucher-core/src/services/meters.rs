@@ -123,13 +123,40 @@ pub struct ReadingUpdate {
 }
 
 /// 读数列表筛选。
+///
+/// 所有条件都在 SQL 里下推（`#111` 的教训：先全查再内存过滤，遇到默认上限就会
+/// 静默少算）。电站走子查询 `meter_readings.meter_id IN (SELECT id FROM meters …)`，
+/// 期间走 `period >= from AND period < to`（左闭右开、按 `YYYY-MM` 整月比较，
+/// 与 `aggregate::Period` 同语义）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReadingFilter {
     pub meter_id: Option<String>,
     /// 账期 `YYYY-MM`（精确）
     pub period: Option<String>,
+    /// 电站编码（经电表所属电站过滤）
+    pub project_code: Option<String>,
+    /// 账期区间起点（含该月），`YYYY-MM`
+    pub period_from: Option<String>,
+    /// 账期区间终点（**含该月**，内部换算成次月的右开边界，与 `aggregate::Period.to` 同语义），
+    /// `YYYY-MM`
+    pub period_to: Option<String>,
     pub limit: Option<usize>,
+}
+
+/// 读数列表一次最多返回多少行；超过**报错**，不静默截断（同 `#110` 的处置口径）。
+pub const METER_READING_MAX_ROWS: usize = 2000;
+
+/// 电表 + 读数统计（列表页显示「已录 N 期、最近 YYYY-MM」用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeterListItem {
+    #[serde(flatten)]
+    pub meter: Meter,
+    /// 该表已有几期读数
+    pub reading_count: i64,
+    /// 最近一期账期（`MAX(period)`）；没有读数时为 `None`
+    pub last_period: Option<String>,
 }
 
 fn now() -> String {
@@ -174,6 +201,53 @@ fn period_end(period: &str) -> Result<String> {
         .ok_or_else(|| CoreError::Invalid(format!("账期「{period}」不是有效日期")))?;
     let last = next_first.pred_opt().unwrap_or(next_first);
     Ok(last.format("%Y-%m-%d").to_string())
+}
+
+/// 下一个自然月（`YYYY-MM` → `YYYY-MM`），用于把「终点（不含）」转成 SQL 比较值。
+fn next_month(month: &str) -> Result<String> {
+    let year: i32 = month[..4]
+        .parse()
+        .map_err(|_| CoreError::Invalid(format!("账期「{month}」的年份应为四位数字")))?;
+    let m: u32 = month[5..]
+        .parse()
+        .map_err(|_| CoreError::Invalid(format!("账期「{month}」的月份应为两位数字")))?;
+    let (year, m) = if m == 12 {
+        (year + 1, 1)
+    } else {
+        (year, m + 1)
+    };
+    Ok(format!("{year:04}-{m:02}"))
+}
+
+/// 账期区间：`from` 含该月、`to` 含该月（换算成 `次月` 作右开边界），
+/// 与 `aggregate::Period` 的 `from`/`to` 同语义，避免同一套参数在两处口径不一。
+fn period_window(filter: &ReadingFilter) -> Result<(Option<String>, Option<String>)> {
+    let from = match filter
+        .period_from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(value) => Some(validate_period(value)?),
+    };
+    let to_exclusive = match filter
+        .period_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(value) => Some(next_month(&validate_period(value)?)?),
+    };
+    if let (Some(f), Some(t)) = (&from, &to_exclusive) {
+        if f >= t {
+            return Err(CoreError::Invalid(format!(
+                "账期区间非法：起点 {f} 不早于终点 {t}（区间为左闭右开，终点那一期不含）"
+            )));
+        }
+    }
+    Ok((from, to_exclusive))
 }
 
 fn row_meter(r: &rusqlite::Row<'_>) -> rusqlite::Result<Meter> {
@@ -347,6 +421,36 @@ pub fn list_meters(conn: &Connection, project_code: Option<&str>) -> Result<Vec<
     Ok(out)
 }
 
+/// 电表列表 + 读数统计：一条 `LEFT JOIN` 聚合出「几期、最近一期」，不做 N+1。
+pub fn list_meters_with_stats(
+    conn: &Connection,
+    project_code: Option<&str>,
+) -> Result<Vec<MeterListItem>> {
+    let project = project_code.map(str::trim).filter(|s| !s.is_empty());
+    let mut stmt = conn.prepare(
+        "SELECT m.id, m.meter_no, m.project_code, m.price, m.ratio, m.read_cycle, m.status,
+                m.remark, m.created_at, m.updated_at,
+                COUNT(r.id) AS reading_count, MAX(r.period) AS last_period
+           FROM meters m
+           LEFT JOIN meter_readings r ON r.meter_id = m.id
+          WHERE (?1 IS NULL OR m.project_code = ?1)
+          GROUP BY m.id
+          ORDER BY m.meter_no",
+    )?;
+    let rows = stmt.query_map(params![project], |r| {
+        Ok(MeterListItem {
+            meter: row_meter(r)?,
+            reading_count: r.get(10)?,
+            last_period: r.get(11)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 /// `meter_no` / `(meter_id, period)` 唯一约束翻人话。
 fn readable_meter_conflict(e: rusqlite::Error, meter_no: &str) -> CoreError {
     if let rusqlite::Error::SqliteFailure(err, _) = &e {
@@ -405,7 +509,10 @@ pub fn get_reading(conn: &Connection, id: &str) -> Result<Reading> {
     find_reading(conn, id)?.ok_or_else(|| CoreError::NotFound(format!("读数 {id} 不存在")))
 }
 
-/// 读数列表（可按电表/账期过滤）。
+/// 读数列表（电表 / 电站 / 精确账期 / 账期区间全部在 SQL 下推）。
+///
+/// 超过 [`METER_READING_MAX_ROWS`] 行直接报错——静默截断会让「区间少算几期」
+/// 看起来像「那几期没录」，这是 #110/#111 同一类错。
 pub fn list_readings(conn: &Connection, filter: &ReadingFilter) -> Result<Vec<Reading>> {
     let meter = filter
         .meter_id
@@ -421,19 +528,47 @@ pub fn list_readings(conn: &Connection, filter: &ReadingFilter) -> Result<Vec<Re
         None => None,
         Some(value) => Some(validate_period(value)?),
     };
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {READING_COLS} FROM meter_readings
+    let project = filter
+        .project_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (from, to_exclusive) = period_window(filter)?;
+
+    const FROM_WHERE: &str = " FROM meter_readings
           WHERE (?1 IS NULL OR meter_id = ?1)
             AND (?2 IS NULL OR period = ?2)
-          ORDER BY period DESC, created_at DESC"
-    ))?;
-    let rows = stmt.query_map(params![meter, period], row_reading)?;
+            AND (?3 IS NULL OR meter_id IN (SELECT id FROM meters WHERE project_code = ?3))
+            AND (?4 IS NULL OR period >= ?4)
+            AND (?5 IS NULL OR period <  ?5)";
+
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*){FROM_WHERE}"),
+        params![meter, period, project, from, to_exclusive],
+        |r| r.get(0),
+    )?;
+    if total as usize > METER_READING_MAX_ROWS {
+        return Err(CoreError::Invalid(format!(
+            "读数行数 {total} 超过单次上限 {METER_READING_MAX_ROWS}；请用 from/to（账期区间）             或电表表号缩小范围再查（静默截断会让区间少算几期，看起来像没录）"
+        )));
+    }
+
+    // 不给 limit 时按上限取满：默认 500 会让 520 条读数悄悄少 20 条（#111 同类）。
+    let limit = filter
+        .limit
+        .unwrap_or(METER_READING_MAX_ROWS)
+        .clamp(1, METER_READING_MAX_ROWS);
+    let sql =
+        format!("SELECT {READING_COLS}{FROM_WHERE} ORDER BY period DESC, created_at DESC LIMIT ?6");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![meter, period, project, from, to_exclusive, limit as i64],
+        row_reading,
+    )?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
     }
-    let limit = filter.limit.unwrap_or(500).clamp(1, 2000);
-    out.truncate(limit);
     Ok(out)
 }
 

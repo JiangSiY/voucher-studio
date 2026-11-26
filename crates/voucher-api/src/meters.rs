@@ -247,7 +247,7 @@ pub fn reading_list(ctx: &CoreContext, query: ReadingQuery) -> ApiResult<Value> 
                 &svc::ReadingFilter {
                     meter_id,
                     period: None,
-                    limit: None,
+                    ..Default::default()
                 },
             )?;
             let from = trimmed(query.from.clone());
@@ -314,6 +314,7 @@ pub fn reading_upsert(ctx: &CoreContext, req: ReadingUpsert) -> ApiResult<Value>
                     meter_id: Some(req.meter_id.trim().to_string()),
                     period: Some(req.period.clone()),
                     limit: Some(1),
+                    ..Default::default()
                 },
             )?
             .into_iter()
