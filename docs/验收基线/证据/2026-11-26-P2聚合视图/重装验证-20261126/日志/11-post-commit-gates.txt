@@ -1,0 +1,7 @@
+=== 装后/提交后复查（HEAD 94fcb31）===
+guards --selftest exit=0
+guards layering exit=0
+guards platform exit=0
+guards web exit=0
+audit --fast exit=0
+  FAIL 0 ｜ WARN 6
