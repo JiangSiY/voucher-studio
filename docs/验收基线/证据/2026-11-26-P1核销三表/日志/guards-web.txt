@@ -1,0 +1,7 @@
+### guards web :: bash scripts/guards.sh web 
+OK：越权回归门禁通过（/api/asset、/api/download 均 require_user + 数据目录前缀校验）
+OK：密钥后端门禁通过（CENTER_SECRETS_FILE 0600 + 备份包凭据扫描 + 部署模板两变量）
+OK：备份调度门禁通过（backup_loop + backup_tick + logbook/SSE + 持久化判定；注释/改名不算）
+OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 131 例）
+OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）
+OK：Web 四门 + 文档防回潮全部通过

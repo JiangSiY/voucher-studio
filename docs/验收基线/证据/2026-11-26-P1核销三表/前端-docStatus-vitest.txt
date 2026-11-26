@@ -1,0 +1,16 @@
+
+ RUN  v3.2.7 /Users/apple/Downloads/开发/voucher-studio
+
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 有单据的行按后端 statusCode 渲染四态徽标 78ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 多收待处理用危险色 14ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 待抹零用警示色 23ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 存量凭证没有单据 → 「—」，不报错也不占位成「未结清」 16ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 单据属于别的凭证（voucherId 不匹配）时不串行 13ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > document_list 失败只让这一列显示「—」，列表照常可用 10ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts > 单据状态列 > 一页只发一次 document_list（不是逐行取） 8ms
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  12:35:52
+   Duration  2.40s (transform 911ms, setup 0ms, collect 1.24s, tests 162ms, environment 487ms, prepare 91ms)
+

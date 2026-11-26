@@ -1,0 +1,2 @@
+### guards platform :: bash scripts/guards.sh platform 
+OK：平台范围门禁通过（无 Windows cfg / 平台配置 / .ps1）

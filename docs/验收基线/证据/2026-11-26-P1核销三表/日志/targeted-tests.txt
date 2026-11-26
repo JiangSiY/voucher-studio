@@ -1,0 +1,23 @@
+### cargo test -p voucher-core --test settlement_flow
+test duplicate_pair_is_rejected_readably ... ok
+test over_settle_is_rejected_with_balance_and_writes_nothing ... ok
+test payable_adj_negative_raises_ceiling ... ok
+test create_payment_with_allocations_is_atomic ... ok
+test payment_side_blocks_over_allocation_and_recovers_on_unsettle ... ok
+test payment_side_allows_split_allocation_until_zero ... ok
+test payment_side_payable_is_symmetric_and_document_side_reports_first ... ok
+test payable_adj_positive_lowers_ceiling ... ok
+test receivable_adj_negative_raises_ceiling ... ok
+test receivable_adj_positive_lowers_ceiling ... ok
+test settlements_require_documents_and_candidates_follow_direction ... ok
+test settled_document_cannot_change_direction_or_shrink_below_settled ... ok
+test two_payments_settle_receivable_and_view_agrees ... ok
+test whitelists_are_enforced_in_service_layer ... ok
+test unsettle_deletes_row_returns_open_and_audits ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+### cargo test -p voucher-api --test p1_commands
+test party_and_project_create_take_next_codes ... ok
+test document_payment_settlement_roundtrip ... ok
+test bad_input_maps_to_invalid_not_db_error ... ok
+test seed_apply_is_idempotent_and_master_data_is_preloaded ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s

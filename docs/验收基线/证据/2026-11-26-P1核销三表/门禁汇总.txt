@@ -1,0 +1,14 @@
+fmt --all --check                  exit=0   1s  log=/tmp/t5/logs/fmt.log
+clippy workspace                   exit=0   0s  log=/tmp/t5/logs/clippy.log
+test workspace --no-fail-fast      exit=0   57s  log=/tmp/t5/logs/test-workspace.log
+test workspace CI (include-ignored) exit=0   56s  log=/tmp/t5/logs/test-workspace-ci.log
+guards --selftest                  exit=0   1s  log=/tmp/t5/logs/guards-selftest.log
+guards layering                    exit=0   0s  log=/tmp/t5/logs/guards-layering.log
+guards platform                    exit=0   11s  log=/tmp/t5/logs/guards-platform.log
+guards web                         exit=0   0s  log=/tmp/t5/logs/guards-web.log
+audit.sh --fast                    exit=0   16s  log=/tmp/t5/logs/audit-fast.log
+npm run typecheck                  exit=0   3s  log=/tmp/t5/logs/fe-typecheck.log
+npm run lint                       exit=0   3s  log=/tmp/t5/logs/fe-lint.log
+npm run format:check               exit=0   10s  log=/tmp/t5/logs/fe-format.log
+npm run test                       exit=0   4s  log=/tmp/t5/logs/fe-test.log
+npm run build                      exit=0   2s  log=/tmp/t5/logs/fe-build.log

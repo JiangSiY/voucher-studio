@@ -1,0 +1,14 @@
+== 生产库只读副本 /tmp/t5/prod-copy.db（sqlite3 .backup 生成）==
+SELECT COUNT(*) FROM vouchers -> 368
+SELECT COUNT(*) FROM documents -> 0
+SELECT COUNT(*) FROM payments -> 0
+SELECT COUNT(*) FROM settlements -> 0
+SELECT COUNT(*) FROM parties -> 74
+SELECT COUNT(*) FROM projects -> 63
+SELECT COUNT(*) FROM vouchers v WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.voucher_id=v.id) -> 368
+SELECT COUNT(*) FROM projects WHERE code IS NOT NULL -> 63
+SELECT code,name FROM parties WHERE code='08-001' -> ('08-001', '蒋永辉')
+SELECT code,name FROM projects WHERE code='GY-2026-001' -> ('GY-2026-001', '安国市津桓商贸有限公司')
+SELECT code,name FROM projects WHERE code='GY-2024-001' -> ('GY-2024-001', '蠡县纤丝美针织毛巾厂')
+SELECT COUNT(*) FROM sqlite_master WHERE name='v_document_status' -> 1
+SELECT COUNT(*) FROM v_document_status -> 0

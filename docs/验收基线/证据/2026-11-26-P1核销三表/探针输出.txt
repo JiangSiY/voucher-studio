@@ -1,0 +1,4042 @@
+   Compiling voucher-api v0.25.0 (/Users/apple/Downloads/开发/voucher-studio/crates/voucher-api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.18s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/t5_probe.rs (target/debug/deps/t5_probe-428442b33a1c006a)
+
+running 1 test
+
+================ 验收①：应收 1000 + 收款 600/400 → 未结 0、已结清 ================
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.363Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001b752360-0",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.363Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+[①] 建单后 unsettledCents=100000
+
+$ payment_create {"account":"t5-验收账户","amountCents":60000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 60000,
+    "createdAt": "2026-11-26T04:30:15.363Z",
+    "direction": "in",
+    "id": "pay-18eb7e001b815090-1",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.363Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":40000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 40000,
+    "createdAt": "2026-11-26T04:30:15.363Z",
+    "direction": "in",
+    "id": "pay-18eb7e001b83b9c0-2",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.363Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":60000,"documentId":"doc-18eb7e001b752360-0","note":"首款 600","paymentId":"pay-18eb7e001b815090-1"}
+{
+  "amountCents": 60000,
+  "documentId": "doc-18eb7e001b752360-0",
+  "id": "stl-18eb7e001b87e810-3",
+  "note": "首款 600",
+  "paymentId": "pay-18eb7e001b815090-1",
+  "settledAt": "2026-11-26T04:30:15.364Z"
+}
+
+$ document_status {"id":"doc-18eb7e001b752360-0"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001b752360-0",
+  "settledCents": 60000,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 40000
+}
+[①] 核销 600 后状态：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb7e001b752360-0","settledCents":60000,"status":"未结清","statusCode":"open","unsettledCents":40000}
+
+$ settlement_create {"amountCents":40000,"documentId":"doc-18eb7e001b752360-0","note":"尾款 400","paymentId":"pay-18eb7e001b83b9c0-2"}
+{
+  "amountCents": 40000,
+  "documentId": "doc-18eb7e001b752360-0",
+  "id": "stl-18eb7e001b8c4928-4",
+  "note": "尾款 400",
+  "paymentId": "pay-18eb7e001b83b9c0-2",
+  "settledAt": "2026-11-26T04:30:15.364Z"
+}
+
+$ document_status {"id":"doc-18eb7e001b752360-0"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001b752360-0",
+  "settledCents": 100000,
+  "status": "已结清",
+  "statusCode": "settled",
+  "unsettledCents": 0
+}
+[①] 两笔核销后 shipped: settledCents=100000 unsettledCents=0 status="已结清" statusCode="settled"
+[①] v_document_status: amount=100000 adj=0 settled=100000 unsettled=0 status=已结清 status_code=settled
+
+================ 验收②：超额核销 1200 → 拒绝并报可核销余额 ================
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.364Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001b914680-5",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.364Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":120000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 120000,
+    "createdAt": "2026-11-26T04:30:15.365Z",
+    "direction": "in",
+    "id": "pay-18eb7e001b956530-6",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.365Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":120000,"documentId":"doc-18eb7e001b914680-5","note":"超额 1200","paymentId":"pay-18eb7e001b956530-6"}
+ERROR[invalid] 无效操作: 超额核销：单据 doc-18eb7e001b914680-5 可核销余额 100000 分（1000.00 元），本次 120000 分
+[②] 被拒：code=invalid message=无效操作: 超额核销：单据 doc-18eb7e001b914680-5 可核销余额 100000 分（1000.00 元），本次 120000 分
+[②] 拒绝后该单据的核销行数=0（应为 0）
+
+================ 验收③：撤销一笔核销 → 回未结清 ================
+
+$ settlement_create {"amountCents":100000,"documentId":"doc-18eb7e001b914680-5","note":"全额 1000","paymentId":"pay-18eb7e001b956530-6"}
+{
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001b914680-5",
+  "id": "stl-18eb7e001b9c8568-7",
+  "note": "全额 1000",
+  "paymentId": "pay-18eb7e001b956530-6",
+  "settledAt": "2026-11-26T04:30:15.365Z"
+}
+
+$ document_status {"id":"doc-18eb7e001b914680-5"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001b914680-5",
+  "settledCents": 100000,
+  "status": "已结清",
+  "statusCode": "settled",
+  "unsettledCents": 0
+}
+[③] 撤销前：status="已结清" statusCode="settled" settled=100000 unsettled=0
+
+$ settlement_delete {"id":"stl-18eb7e001b9c8568-7","reason":"t5 验收：撤销一笔"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001b914680-5",
+  "settledCents": 0,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+[③] settlement_delete 返回：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb7e001b914680-5","settledCents":0,"status":"未结清","statusCode":"open","unsettledCents":100000}
+[③] 撤销后视图：unsettled=100000 status=未结清 status_code=open
+
+================ 验收④：v_document_status 与手算一致（调整额 + 200 分抹零容差） ================
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.366Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001ba96260-8",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.366Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":60000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 60000,
+    "createdAt": "2026-11-26T04:30:15.366Z",
+    "direction": "in",
+    "id": "pay-18eb7e001bad7d28-9",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.366Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":60000,"documentId":"doc-18eb7e001ba96260-8","paymentId":"pay-18eb7e001bad7d28-9"}
+{
+  "amountCents": 60000,
+  "documentId": "doc-18eb7e001ba96260-8",
+  "id": "stl-18eb7e001bb09620-a",
+  "note": "",
+  "paymentId": "pay-18eb7e001bad7d28-9",
+  "settledAt": "2026-11-26T04:30:15.366Z"
+}
+
+$ document_status {"id":"doc-18eb7e001ba96260-8"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001ba96260-8",
+  "settledCents": 60000,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 40000
+}
+[④-A adj=0 收 600/1000] 手算 unsettled=40000 | 服务层 unsettled=40000 status="未结清" status_code="open" | 视图 unsettled=40000 status=未结清 status_code=open
+
+$ document_create {"adjCents":20000,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 20000,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.367Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bb466b0-b",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.367Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 80000
+}
+
+$ document_status {"id":"doc-18eb7e001bb466b0-b"}
+{
+  "adjCents": 20000,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bb466b0-b",
+  "settledCents": 0,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 80000
+}
+[④-B adj=+200 收 0/1000] 手算 unsettled=80000 | 服务层 unsettled=80000 status="未结清" status_code="open" | 视图 unsettled=80000 status=未结清 status_code=open
+
+$ document_create {"adjCents":-20000,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": -20000,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.367Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bbaf660-c",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.367Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 120000
+}
+
+$ document_status {"id":"doc-18eb7e001bbaf660-c"}
+{
+  "adjCents": -20000,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bbaf660-c",
+  "settledCents": 0,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 120000
+}
+[④-C adj=-200 收 0/1000] 手算 unsettled=120000 | 服务层 unsettled=120000 status="未结清" status_code="open" | 视图 unsettled=120000 status=未结清 status_code=open
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.368Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bc0edb8-d",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.368Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":99800,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 99800,
+    "createdAt": "2026-11-26T04:30:15.368Z",
+    "direction": "in",
+    "id": "pay-18eb7e001bc4f8e0-e",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.368Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":99800,"documentId":"doc-18eb7e001bc0edb8-d","paymentId":"pay-18eb7e001bc4f8e0-e"}
+{
+  "amountCents": 99800,
+  "documentId": "doc-18eb7e001bc0edb8-d",
+  "id": "stl-18eb7e001bc7eeb0-f",
+  "note": "",
+  "paymentId": "pay-18eb7e001bc4f8e0-e",
+  "settledAt": "2026-11-26T04:30:15.368Z"
+}
+
+$ document_status {"id":"doc-18eb7e001bc0edb8-d"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bc0edb8-d",
+  "settledCents": 99800,
+  "status": "待抹零",
+  "statusCode": "rounding",
+  "unsettledCents": 200
+}
+[④-D 差 200 分（2 元）→ 抹零] 手算 unsettled=200 | 服务层 unsettled=200 status="待抹零" status_code="rounding" | 视图 unsettled=200 status=待抹零 status_code=rounding
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.368Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bce5750-10",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.368Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":99799,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 99799,
+    "createdAt": "2026-11-26T04:30:15.369Z",
+    "direction": "in",
+    "id": "pay-18eb7e001bd33568-11",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.369Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":99799,"documentId":"doc-18eb7e001bce5750-10","paymentId":"pay-18eb7e001bd33568-11"}
+{
+  "amountCents": 99799,
+  "documentId": "doc-18eb7e001bce5750-10",
+  "id": "stl-18eb7e001bd69c80-12",
+  "note": "",
+  "paymentId": "pay-18eb7e001bd33568-11",
+  "settledAt": "2026-11-26T04:30:15.369Z"
+}
+
+$ document_status {"id":"doc-18eb7e001bce5750-10"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bce5750-10",
+  "settledCents": 99799,
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 201
+}
+[④-E 差 201 分 → 不抹零] 手算 unsettled=201 | 服务层 unsettled=201 status="未结清" status_code="open" | 视图 unsettled=201 status=未结清 status_code=open
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.369Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bdb7a98-13",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.369Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":99999,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 99999,
+    "createdAt": "2026-11-26T04:30:15.370Z",
+    "direction": "in",
+    "id": "pay-18eb7e001bdfd7c8-14",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.370Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":99999,"documentId":"doc-18eb7e001bdb7a98-13","paymentId":"pay-18eb7e001bdfd7c8-14"}
+{
+  "amountCents": 99999,
+  "documentId": "doc-18eb7e001bdb7a98-13",
+  "id": "stl-18eb7e001be33ee0-15",
+  "note": "",
+  "paymentId": "pay-18eb7e001bdfd7c8-14",
+  "settledAt": "2026-11-26T04:30:15.370Z"
+}
+
+$ document_status {"id":"doc-18eb7e001bdb7a98-13"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bdb7a98-13",
+  "settledCents": 99999,
+  "status": "已结清",
+  "statusCode": "settled",
+  "unsettledCents": 1
+}
+[④-F 差 1 分 → 已结清] 手算 unsettled=1 | 服务层 unsettled=1 status="已结清" status_code="settled" | 视图 unsettled=1 status=已结清 status_code=settled
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.370Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001be76178-16",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.370Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":100000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 100000,
+    "createdAt": "2026-11-26T04:30:15.370Z",
+    "direction": "in",
+    "id": "pay-18eb7e001beba350-17",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.370Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":100000,"documentId":"doc-18eb7e001be76178-16","paymentId":"pay-18eb7e001beba350-17"}
+{
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001be76178-16",
+  "id": "stl-18eb7e001beedf70-18",
+  "note": "",
+  "paymentId": "pay-18eb7e001beba350-17",
+  "settledAt": "2026-11-26T04:30:15.371Z"
+}
+
+$ document_status {"id":"doc-18eb7e001be76178-16"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001be76178-16",
+  "settledCents": 100000,
+  "status": "已结清",
+  "statusCode": "settled",
+  "unsettledCents": 0
+}
+[④-G 全额核销后调增 adj 200 → 多收待处理] 手算 unsettled=0 | 服务层 unsettled=0 status="已结清" status_code="settled" | 视图 unsettled=0 status=已结清 status_code=settled
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.371Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bf27950-19",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.371Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":100000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 100000,
+    "createdAt": "2026-11-26T04:30:15.371Z",
+    "direction": "in",
+    "id": "pay-18eb7e001bf6a7a0-1a",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.371Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+
+$ settlement_create {"amountCents":100000,"documentId":"doc-18eb7e001bf27950-19","paymentId":"pay-18eb7e001bf6a7a0-1a"}
+{
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bf27950-19",
+  "id": "stl-18eb7e001bf9cc50-1b",
+  "note": "",
+  "paymentId": "pay-18eb7e001bf6a7a0-1a",
+  "settledAt": "2026-11-26T04:30:15.371Z"
+}
+
+$ document_status {"id":"doc-18eb7e001bf27950-19"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bf27950-19",
+  "settledCents": 100000,
+  "status": "已结清",
+  "statusCode": "settled",
+  "unsettledCents": 0
+}
+[④-G1] 全额核销后：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb7e001bf27950-19","settledCents":100000,"status":"已结清","statusCode":"settled","unsettledCents":0}
+[④-G2a] 试图把上限调到已核销以下（document_update adjCents=20000）：
+
+$ document_update {"adjCents":20000,"adjReason":"t5 验收：核销后让利 200 元","amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","id":"doc-18eb7e001bf27950-19","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+ERROR[invalid] 无效操作: 改后上限（金额 100000 分 − 调整 20000 分）低于已核销 100000 分，请先反核销
+[④-G2a] 被拒：code=invalid message=无效操作: 改后上限（金额 100000 分 − 调整 20000 分）低于已核销 100000 分，请先反核销
+
+$ document_create {"adjCents":0,"amountCents":100000,"bizType":"工程款","direction":"receivable","docDate":"2026-11-26","note":"t5 验收探针","partyCode":"01-001","projectCode":"GY-2026-001"}
+{
+  "document": {
+    "adjCents": 0,
+    "adjReason": "",
+    "amountCents": 100000,
+    "archiveDate": null,
+    "archiveLocation": "",
+    "archiveStatus": "",
+    "bizType": "工程款",
+    "createdAt": "2026-11-26T04:30:15.372Z",
+    "direction": "receivable",
+    "docDate": "2026-11-26",
+    "dueDate": null,
+    "glVoucherNo": "",
+    "id": "doc-18eb7e001bfe2d68-1c",
+    "invoiceDate": null,
+    "invoiceNo": "",
+    "materialName": "",
+    "note": "t5 验收探针",
+    "partyCode": "01-001",
+    "projectCode": "GY-2026-001",
+    "quantity": null,
+    "sourceDocRef": "",
+    "subType": null,
+    "ticketType": "",
+    "unit": "",
+    "updatedAt": "2026-11-26T04:30:15.372Z",
+    "voucherId": null
+  },
+  "settledCents": 0,
+  "settlements": [],
+  "status": "未结清",
+  "statusCode": "open",
+  "unsettledCents": 100000
+}
+
+$ payment_create {"account":"t5-验收账户","amountCents":120000,"direction":"in","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001"}
+{
+  "payment": {
+    "account": "t5-验收账户",
+    "amountCents": 120000,
+    "createdAt": "2026-11-26T04:30:15.372Z",
+    "direction": "in",
+    "id": "pay-18eb7e001c024c18-1d",
+    "note": "",
+    "partyCode": "01-001",
+    "payDate": "2026-11-26",
+    "projectCode": "GY-2026-001",
+    "updatedAt": "2026-11-26T04:30:15.372Z",
+    "voucherId": null
+  },
+  "settlements": []
+}
+[④-G2b] 视图：amount=100000 adj=0 settled=120000 unsettled=-20000 status=多收待处理 status_code=overpaid
+
+$ document_status {"id":"doc-18eb7e001bfe2d68-1c"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bfe2d68-1c",
+  "settledCents": 120000,
+  "status": "多收待处理",
+  "statusCode": "overpaid",
+  "unsettledCents": -20000
+}
+[④-G2b] 服务层 document_status：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb7e001bfe2d68-1c","settledCents":120000,"status":"多收待处理","statusCode":"overpaid","unsettledCents":-20000}
+
+$ document_status {"id":"doc-18eb7e001bfe2d68-1c"}
+{
+  "adjCents": 0,
+  "amountCents": 100000,
+  "documentId": "doc-18eb7e001bfe2d68-1c",
+  "settledCents": 120000,
+  "status": "多收待处理",
+  "statusCode": "overpaid",
+  "unsettledCents": -20000
+}
+
+================ 验收⑤：parties=74、projects=63；08-001 / GY-2026-001 ================
+
+$ party_list {}
+[
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-001",
+    "legacyKisCode": "1-001",
+    "name": "安国市津桓商贸有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-002",
+    "legacyKisCode": "1-002",
+    "name": "河北世冠起重机械制造有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-003",
+    "legacyKisCode": "1-003",
+    "name": "保定百佳纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-004",
+    "legacyKisCode": "1-004",
+    "name": "安博机械河北有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-005",
+    "legacyKisCode": "1-005",
+    "name": "保定豪云启纺织科技有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-006",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-006",
+    "legacyKisCode": "1-006",
+    "name": "博野县泰顺合纺织品制造有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-007",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-007",
+    "legacyKisCode": "1-007",
+    "name": "博野县云纤纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-008",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-008",
+    "legacyKisCode": "1-008",
+    "name": "河北神力索具集团有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-009",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-009",
+    "legacyKisCode": "1-009",
+    "name": "蠡县纤丝美针织毛巾厂",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-010",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-010",
+    "legacyKisCode": "1-010",
+    "name": "蠡县和盈纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-011",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-011",
+    "legacyKisCode": "1-011",
+    "name": "蠡县聚丰源纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-012",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-012",
+    "legacyKisCode": "1-012",
+    "name": "蠡县聚通纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-013",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-013",
+    "legacyKisCode": "1-013",
+    "name": "蠡县润博纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-014",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-014",
+    "legacyKisCode": "1-014",
+    "name": "蠡县盛峰纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-015",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-015",
+    "legacyKisCode": "1-015",
+    "name": "蠡县鑫亚瑞纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-016",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-016",
+    "legacyKisCode": "1-016",
+    "name": "蠡县钰鹏纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-017",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-017",
+    "legacyKisCode": "1-017",
+    "name": "蠡县泽铄纺织有限公司",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-018",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-018",
+    "legacyKisCode": "1-018",
+    "name": "保定市清苑区双龙织布厂",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-019",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-019",
+    "legacyKisCode": "1-019",
+    "name": "庆泰机械",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-020",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-020",
+    "legacyKisCode": "1-020",
+    "name": "河北绵美",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "01",
+    "categoryLabel": "工商业客户-企业",
+    "code": "01-021",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "01-021",
+    "legacyKisCode": "1-021",
+    "name": "蠡县兴银",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-001",
+    "legacyKisCode": "2-001",
+    "name": "邱建辉-南高晃",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-002",
+    "legacyKisCode": "2-002",
+    "name": "弓玉峰-枣林",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-003",
+    "legacyKisCode": "2-003",
+    "name": "王艳超-大百尺",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-004",
+    "legacyKisCode": "2-004",
+    "name": "姚增良-枣林",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-005",
+    "legacyKisCode": "2-005",
+    "name": "刘老四-黄庄",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-006",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-006",
+    "legacyKisCode": "2-006",
+    "name": "刘小乐-大百尺",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-007",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-007",
+    "legacyKisCode": "2-007",
+    "name": "王振伟-北宗",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-008",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-008",
+    "legacyKisCode": "2-008",
+    "name": "马龙",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "02",
+    "categoryLabel": "工商业客户-个人",
+    "code": "02-009",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "02-009",
+    "legacyKisCode": "10-001",
+    "name": "平泰用户王汗斌",
+    "remark": "",
+    "roles": [
+      "customer"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-001",
+    "legacyKisCode": "3-001",
+    "name": "纪松超",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-002",
+    "legacyKisCode": "3-002",
+    "name": "石小松",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-003",
+    "legacyKisCode": "3-003",
+    "name": "张奇-定襄",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-004",
+    "legacyKisCode": "3-004",
+    "name": "李术兰-定襄",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-005",
+    "legacyKisCode": "3-005",
+    "name": "蔚国华-定襄",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-006",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-006",
+    "legacyKisCode": "3-006",
+    "name": "邢兵-定襄",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "03",
+    "categoryLabel": "施工",
+    "code": "03-007",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "03-007",
+    "legacyKisCode": "3-007",
+    "name": "戎华荣-定襄",
+    "remark": "",
+    "roles": [
+      "contractor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "04",
+    "categoryLabel": "业务",
+    "code": "04-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "04-001",
+    "legacyKisCode": "4-001",
+    "name": "博野老马",
+    "remark": "",
+    "roles": [
+      "business"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "04",
+    "categoryLabel": "业务",
+    "code": "04-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "04-002",
+    "legacyKisCode": "4-002",
+    "name": "蒋贵杰",
+    "remark": "",
+    "roles": [
+      "business"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "04",
+    "categoryLabel": "业务",
+    "code": "04-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "04-003",
+    "legacyKisCode": "4-003",
+    "name": "崔川",
+    "remark": "",
+    "roles": [
+      "business"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "04",
+    "categoryLabel": "业务",
+    "code": "04-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "04-004",
+    "legacyKisCode": "4-004",
+    "name": "徐响",
+    "remark": "",
+    "roles": [
+      "business"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-001",
+    "legacyKisCode": "5-001",
+    "name": "保定立旺电力线缆制造有限公司",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-002",
+    "legacyKisCode": "5-002",
+    "name": "辛兴腾飞五金",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-003",
+    "legacyKisCode": "5-003",
+    "name": "小白楼五金",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-004",
+    "legacyKisCode": "5-004",
+    "name": "康小明",
+    "remark": "",
+    "roles": [
+      "supplier",
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-005",
+    "legacyKisCode": "5-005",
+    "name": "天津振源",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-006",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-006",
+    "legacyKisCode": "5-006",
+    "name": "玖开特种线缆(上海)有限公司",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-007",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-007",
+    "legacyKisCode": "5-007",
+    "name": "邯郸锦昌新材料科技有限公司",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-008",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-008",
+    "legacyKisCode": "5-008",
+    "name": "蠡县正大方管",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-009",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-009",
+    "legacyKisCode": "5-009",
+    "name": "河间恒发胶业",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "05",
+    "categoryLabel": "供应商",
+    "code": "05-010",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "05-010",
+    "legacyKisCode": "5-010",
+    "name": "黄秋",
+    "remark": "",
+    "roles": [
+      "supplier"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "06",
+    "categoryLabel": "资方/品牌方",
+    "code": "06-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "06-001",
+    "legacyKisCode": "6-001",
+    "name": "深圳创维",
+    "remark": "",
+    "roles": [
+      "investor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "06",
+    "categoryLabel": "资方/品牌方",
+    "code": "06-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "06-002",
+    "legacyKisCode": "6-002",
+    "name": "邯郸平泰",
+    "remark": "",
+    "roles": [
+      "investor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "06",
+    "categoryLabel": "资方/品牌方",
+    "code": "06-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "06-003",
+    "legacyKisCode": "6-003",
+    "name": "河北润派",
+    "remark": "",
+    "roles": [
+      "investor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "06",
+    "categoryLabel": "资方/品牌方",
+    "code": "06-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "06-004",
+    "legacyKisCode": "6-004",
+    "name": "山西定襄空气能项目",
+    "remark": "",
+    "roles": [
+      "investor"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "07",
+    "categoryLabel": "电网公司",
+    "code": "07-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "07-001",
+    "legacyKisCode": "7-001",
+    "name": "国网博野",
+    "remark": "",
+    "roles": [
+      "grid"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "07",
+    "categoryLabel": "电网公司",
+    "code": "07-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "07-002",
+    "legacyKisCode": "7-002",
+    "name": "国网蠡县",
+    "remark": "",
+    "roles": [
+      "grid"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "08",
+    "categoryLabel": "职员",
+    "code": "08-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "08-001",
+    "legacyKisCode": "8-001",
+    "name": "蒋永辉",
+    "remark": "",
+    "roles": [
+      "employee",
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-001",
+    "legacyKisCode": "9-001",
+    "name": "保定晟永岚",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-002",
+    "legacyKisCode": "9-002",
+    "name": "保定乾武",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-003",
+    "legacyKisCode": "9-003",
+    "name": "祁县钫铭",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-004",
+    "legacyKisCode": "9-004",
+    "name": "曲沃昇科",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-005",
+    "legacyKisCode": "9-005",
+    "name": "刘华华",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-006",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-006",
+    "legacyKisCode": "9-006",
+    "name": "曲树林",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-007",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-007",
+    "legacyKisCode": "9-007",
+    "name": "赵小勇",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-008",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-008",
+    "legacyKisCode": "9-008",
+    "name": "王浩哲",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-009",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-009",
+    "legacyKisCode": "9-009",
+    "name": "山西桐朴",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-010",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-010",
+    "legacyKisCode": "9-010",
+    "name": "天津华锦",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "09",
+    "categoryLabel": "户用EPC分包",
+    "code": "09-011",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "09-011",
+    "legacyKisCode": "9-011",
+    "name": "贵州迪卡尔",
+    "remark": "",
+    "roles": [
+      "epc"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "11",
+    "categoryLabel": "银行/金融机构",
+    "code": "11-001",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "11-001",
+    "legacyKisCode": "ZQJG-001",
+    "name": "建设银行-安国支行-保定慕轩",
+    "remark": "",
+    "roles": [
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "11",
+    "categoryLabel": "银行/金融机构",
+    "code": "11-002",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "11-002",
+    "legacyKisCode": "ZQJG-002",
+    "name": "交通银行",
+    "remark": "",
+    "roles": [
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "11",
+    "categoryLabel": "银行/金融机构",
+    "code": "11-003",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "11-003",
+    "legacyKisCode": "ZQJG-003",
+    "name": "邢台银行",
+    "remark": "",
+    "roles": [
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "11",
+    "categoryLabel": "银行/金融机构",
+    "code": "11-004",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "11-004",
+    "legacyKisCode": "ZQJG-004",
+    "name": "工商银行-保定古城支行",
+    "remark": "",
+    "roles": [
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  },
+  {
+    "address": "",
+    "category": "11",
+    "categoryLabel": "银行/金融机构",
+    "code": "11-005",
+    "contact": "",
+    "createdAt": "2026-11-26T04:30:15.343Z",
+    "id": "11-005",
+    "legacyKisCode": "ZQJG-005",
+    "name": "农业银行",
+    "remark": "",
+    "roles": [
+      "lender"
+    ],
+    "shortName": "",
+    "status": "active",
+    "taxNo": "",
+    "updatedAt": "2026-11-26T04:30:15.343Z"
+  }
+]
+
+$ project_master_list {}
+[
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "CQ-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "CQ-2026-001",
+    "legacyKisCode": "CQ-001",
+    "name": "平泰贷款转公司租赁-25年",
+    "parentCode": null,
+    "remark": "存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "CQ",
+    "typeLabel": "电站长期经营权",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "DL-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "DL-2026-001",
+    "legacyKisCode": "DL-1",
+    "name": "创维户用项目-山西",
+    "parentCode": null,
+    "remark": "存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "DL",
+    "typeLabel": "户用代理",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "DL-2026-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "DL-2026-002",
+    "legacyKisCode": "DL-1-01",
+    "name": "山西忻州五寨-天津华锦",
+    "parentCode": "DL-2026-001",
+    "remark": "原三级码 → DL-2026-002，父项 DL-2026-001；存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "DL",
+    "typeLabel": "户用代理",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "DQ-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "DQ-2026-001",
+    "legacyKisCode": "DQ-001",
+    "name": "平泰代还款用户",
+    "parentCode": null,
+    "remark": "存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "DQ",
+    "typeLabel": "电站短期经营权",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2024-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2024-001",
+    "legacyKisCode": "GY-2024-001",
+    "name": "蠡县纤丝美针织毛巾厂",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2024
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2024-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2024-002",
+    "legacyKisCode": "GY-2024-002",
+    "name": "斯诺2期",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2024
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2024-003",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2024-003",
+    "legacyKisCode": "GY-2024-003",
+    "name": "润通纺织",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2024
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2025-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2025-001",
+    "legacyKisCode": "GY-2025-001",
+    "name": "三旭毛纺厂",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2025
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2025-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2025-002",
+    "legacyKisCode": "GY-2025-002",
+    "name": "亿丰纺织",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2025
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2025-003",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2025-003",
+    "legacyKisCode": "GY-2025-003",
+    "name": "燕京化纤",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2025
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2025-004",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2025-004",
+    "legacyKisCode": "GY-2025-004",
+    "name": "保定澳帛化纤",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2025
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2025-005",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2025-005",
+    "legacyKisCode": "GY-2025-005",
+    "name": "李艳军-山西定襄",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2025
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 10.875,
+    "code": "GY-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-001",
+    "legacyKisCode": "GY-2026-001",
+    "name": "安国市津桓商贸有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 150.075,
+    "code": "GY-2026-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-002",
+    "legacyKisCode": "GY-2026-002",
+    "name": "博野县云纤纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 97.98,
+    "code": "GY-2026-003",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-003",
+    "legacyKisCode": "GY-2026-003",
+    "name": "蠡县鑫亚瑞纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 660.24,
+    "code": "GY-2026-004",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-004",
+    "legacyKisCode": "GY-2026-004",
+    "name": "河北世冠起重机械制造有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 299.425,
+    "code": "GY-2026-005",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-005",
+    "legacyKisCode": "GY-2026-005",
+    "name": "博野县泰顺合纺织品制造有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 179.775,
+    "code": "GY-2026-006",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-006",
+    "legacyKisCode": "GY-2026-006",
+    "name": "蠡县和盈纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 239.975,
+    "code": "GY-2026-007",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-007",
+    "legacyKisCode": "GY-2026-007",
+    "name": "保定百佳纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 29.0,
+    "code": "GY-2026-008",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-008",
+    "legacyKisCode": "GY-2026-008",
+    "name": "刘小乐",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 89.175,
+    "code": "GY-2026-009",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-009",
+    "legacyKisCode": "GY-2026-009",
+    "name": "蠡县盛峰纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 131.225,
+    "code": "GY-2026-010",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-010",
+    "legacyKisCode": "GY-2026-010",
+    "name": "蠡县泽铄纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 101.52,
+    "code": "GY-2026-011",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-011",
+    "legacyKisCode": "GY-2026-011",
+    "name": "蠡县钰鹏纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 150.165,
+    "code": "GY-2026-012",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-012",
+    "legacyKisCode": "GY-2026-012",
+    "name": "保定市清苑区双龙织布厂",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 199.5,
+    "code": "GY-2026-013",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-013",
+    "legacyKisCode": "GY-2026-013",
+    "name": "蠡县聚丰源纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 150.165,
+    "code": "GY-2026-014",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-014",
+    "legacyKisCode": "GY-2026-014",
+    "name": "蠡县润博纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 21.15,
+    "code": "GY-2026-015",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-015",
+    "legacyKisCode": "GY-2026-015",
+    "name": "王艳超",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 999.57,
+    "code": "GY-2026-016",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-016",
+    "legacyKisCode": "GY-2026-016",
+    "name": "河北神力索具集团有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 57.96,
+    "code": "GY-2026-017",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-017",
+    "legacyKisCode": "GY-2026-017",
+    "name": "保定豪云启纺织科技有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 30.36,
+    "code": "GY-2026-018",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-018",
+    "legacyKisCode": "GY-2026-018",
+    "name": "刘老四",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 199.485,
+    "code": "GY-2026-019",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-019",
+    "legacyKisCode": "GY-2026-019",
+    "name": "安博机械河北有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 179.775,
+    "code": "GY-2026-020",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-020",
+    "legacyKisCode": "GY-2026-020",
+    "name": "蠡县聚通纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 19.83,
+    "code": "GY-2026-021",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-021",
+    "legacyKisCode": "GY-2026-021",
+    "name": "姚增良",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-022",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-022",
+    "legacyKisCode": "GY-2026-022",
+    "name": "蠡县北城医院",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 30.24,
+    "code": "GY-2026-023",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-023",
+    "legacyKisCode": "GY-2026-023",
+    "name": "邱建辉",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 0.0,
+    "code": "GY-2026-024",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-024",
+    "legacyKisCode": "GY-2026-024",
+    "name": "安国陈",
+    "parentCode": null,
+    "remark": "原 0 容量、口语简称",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 55.2,
+    "code": "GY-2026-025",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-025",
+    "legacyKisCode": "GY-2026-025",
+    "name": "刘欢",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-026",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-026",
+    "legacyKisCode": "GY-2026-026",
+    "name": "弓玉峰光伏项目（枣林）",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 4.32,
+    "code": "GY-2026-027",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-027",
+    "legacyKisCode": "GY-2026-027",
+    "name": "西河郭增容",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 999.57,
+    "code": "GY-2026-028",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-028",
+    "legacyKisCode": "GY-2026-028",
+    "name": "蠡县兴银绒线纺织有限公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-029",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-029",
+    "legacyKisCode": "GY-2026-029",
+    "name": "河北冀力",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-030",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-030",
+    "legacyKisCode": "GY-2026-030",
+    "name": "庆泰",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-031",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-031",
+    "legacyKisCode": "GY-2026-031",
+    "name": "汉威克【安博】",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 100.8,
+    "code": "GY-2026-032",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-032",
+    "legacyKisCode": "GY-2026-032",
+    "name": "保定立旺线缆",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 350.425,
+    "code": "GY-2026-033",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-033",
+    "legacyKisCode": "GY-2026-033",
+    "name": "河北绵美纺织",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "GY-2026-034",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-034",
+    "legacyKisCode": "GY-2026-034",
+    "name": "代崔海龙采购",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 53.25,
+    "code": "GY-2026-035",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-035",
+    "legacyKisCode": "GY-2026-035",
+    "name": "马龙",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 30.405,
+    "code": "GY-2026-036",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-036",
+    "legacyKisCode": "GY-2026-036",
+    "name": "王振伟",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 237.6,
+    "code": "GY-2026-037",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "GY-2026-037",
+    "legacyKisCode": "GY-2026-037",
+    "name": "张旭盼",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "GY",
+    "typeLabel": "工商业安装",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "HZ-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "HZ-2026-001",
+    "legacyKisCode": "HZ-002",
+    "name": "越南",
+    "parentCode": null,
+    "remark": "原 HZ-001 已删，重排后无空号；存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "HZ",
+    "typeLabel": "合资项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "HZ-2026-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "HZ-2026-002",
+    "legacyKisCode": "HZ-003",
+    "name": "山西定襄空气能项目",
+    "parentCode": null,
+    "remark": "存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "HZ",
+    "typeLabel": "合资项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "XM-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "XM-2026-001",
+    "legacyKisCode": "XM-001",
+    "name": "河北润派新能源科技有限公司",
+    "parentCode": null,
+    "remark": "存量无签约日期，年份暂记 2026",
+    "signDate": null,
+    "status": "active",
+    "type": "XM",
+    "typeLabel": "项目公司",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "ZC-2026-001",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-001",
+    "legacyKisCode": "ZC-2026-001",
+    "name": "刘铭庄：张小帅、田忙、王余",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 434.0,
+    "code": "ZC-2026-002",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-002",
+    "legacyKisCode": "ZC-2026-002",
+    "name": "斯诺",
+    "parentCode": null,
+    "remark": "用户确认 434 kW（原字段 4340000 为误录）",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "ZC-2026-003",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-003",
+    "legacyKisCode": "ZC-2026-003",
+    "name": "安国：杜小平、墨亚宁、郑峻峰",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": null,
+    "code": "ZC-2026-004",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-004",
+    "legacyKisCode": "ZC-2026-004",
+    "name": "蠡县：刘搀、张磊、齐志英、田亚强、李娜、陈磊",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 450.0,
+    "code": "ZC-2026-005",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-005",
+    "legacyKisCode": "ZC-2026-005",
+    "name": "腾润",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 585.0,
+    "code": "ZC-2026-006",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-006",
+    "legacyKisCode": "ZC-2026-006",
+    "name": "保定晟威化纤有限责任公司",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 200.0,
+    "code": "ZC-2026-007",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-007",
+    "legacyKisCode": "ZC-2026-007",
+    "name": "保定凯丽印刷厂",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 1270.0,
+    "code": "ZC-2026-008",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-008",
+    "legacyKisCode": "ZC-2026-008",
+    "name": "凯诗蓝德",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 60.0,
+    "code": "ZC-2026-009",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-009",
+    "legacyKisCode": "ZC-2026-009",
+    "name": "保定京源",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 106.885,
+    "code": "ZC-2026-010",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-010",
+    "legacyKisCode": "ZC-2026-010",
+    "name": "博野老陈",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  },
+  {
+    "address": "",
+    "bizOwner": "",
+    "capacityKw": 21.0,
+    "code": "ZC-2026-011",
+    "completeDate": null,
+    "componentSpec": "",
+    "contact": "",
+    "contactPhone": "",
+    "contractAmountCents": null,
+    "createdAt": "2026-11-26T04:30:15.352Z",
+    "customerCode": "",
+    "hasStorage": false,
+    "id": "ZC-2026-011",
+    "legacyKisCode": "ZC-2026-011",
+    "name": "保定慕轩",
+    "parentCode": null,
+    "remark": "",
+    "signDate": null,
+    "status": "active",
+    "type": "ZC",
+    "typeLabel": "自持项目",
+    "updatedAt": "2026-11-26T04:30:15.352Z",
+    "year": 2026
+  }
+]
+[⑤] party_list 条数=74
+[⑤] project_master_list 条数=63
+[⑤] SELECT COUNT(*) FROM parties = 74
+[⑤] SELECT COUNT(*) FROM projects = 63
+[⑤] 08-001 = 08-001 | 蒋永辉
+[⑤] GY-2026-001 = GY-2026-001 | 安国市津桓商贸有限公司
+[⑤] GY-2024-001 = GY-2024-001 | 蠡县纤丝美针织毛巾厂
+
+================ 验收⑥：新增实体取下一序号、同类型同年份连续、不复用空号 ================
+
+$ party_next_code {"category":"01"}
+{
+  "code": "01-022"
+}
+[⑥] party_next_code 01 预览：{"code":"01-022"}
+
+$ party_create {"category":"01","name":"t5-验收-往来单位","remark":"t5 probe"}
+{
+  "address": "",
+  "category": "01",
+  "categoryLabel": "工商业客户-企业",
+  "code": "01-022",
+  "contact": "",
+  "createdAt": "2026-11-26T04:30:15.376Z",
+  "id": "01-022",
+  "legacyKisCode": null,
+  "name": "t5-验收-往来单位",
+  "remark": "t5 probe",
+  "roles": [
+    "customer"
+  ],
+  "shortName": "",
+  "status": "active",
+  "taxNo": "",
+  "updatedAt": "2026-11-26T04:30:15.376Z"
+}
+[⑥] party_create 落号："01-022"
+
+$ party_next_code {"category":"01"}
+{
+  "code": "01-023"
+}
+[⑥] 建后下一次预览（应继续 +1，不复用）："01-023"
+[⑥] GY-2026 种子里的最大序号：GY-2026-037
+
+$ project_master_create {"capacityKw":585.0,"componentSpec":"585W","customerCode":"01-001","name":"t5-验收-项目一","signDate":"2026-11-26","type":"GY","year":2026}
+{
+  "address": "",
+  "bizOwner": "",
+  "capacityKw": 585.0,
+  "code": "GY-2026-038",
+  "completeDate": null,
+  "componentSpec": "585W",
+  "contact": "",
+  "contactPhone": "",
+  "contractAmountCents": null,
+  "createdAt": "2026-11-26T04:30:15.377Z",
+  "customerCode": "01-001",
+  "hasStorage": false,
+  "id": "GY-2026-038",
+  "legacyKisCode": null,
+  "name": "t5-验收-项目一",
+  "parentCode": null,
+  "remark": "",
+  "signDate": "2026-11-26",
+  "status": "active",
+  "type": "GY",
+  "typeLabel": "工商业安装",
+  "updatedAt": "2026-11-26T04:30:15.377Z",
+  "year": 2026
+}
+[⑥] 新建 GY 2026 → "GY-2026-038"
+
+$ project_master_create {"customerCode":"01-001","name":"t5-验收-项目二","signDate":"2026-11-26","type":"GY","year":2026}
+{
+  "address": "",
+  "bizOwner": "",
+  "capacityKw": null,
+  "code": "GY-2026-039",
+  "completeDate": null,
+  "componentSpec": "",
+  "contact": "",
+  "contactPhone": "",
+  "contractAmountCents": null,
+  "createdAt": "2026-11-26T04:30:15.377Z",
+  "customerCode": "01-001",
+  "hasStorage": false,
+  "id": "GY-2026-039",
+  "legacyKisCode": null,
+  "name": "t5-验收-项目二",
+  "parentCode": null,
+  "remark": "",
+  "signDate": "2026-11-26",
+  "status": "active",
+  "type": "GY",
+  "typeLabel": "工商业安装",
+  "updatedAt": "2026-11-26T04:30:15.377Z",
+  "year": 2026
+}
+[⑥] 再建 GY 2026 → "GY-2026-039"（连续，不复用）
+
+$ project_master_create {"customerCode":"01-001","name":"t5-验收-2027一号","signDate":"2027-01-05","type":"GY","year":2027}
+{
+  "address": "",
+  "bizOwner": "",
+  "capacityKw": null,
+  "code": "GY-2027-001",
+  "completeDate": null,
+  "componentSpec": "",
+  "contact": "",
+  "contactPhone": "",
+  "contractAmountCents": null,
+  "createdAt": "2026-11-26T04:30:15.377Z",
+  "customerCode": "01-001",
+  "hasStorage": false,
+  "id": "GY-2027-001",
+  "legacyKisCode": null,
+  "name": "t5-验收-2027一号",
+  "parentCode": null,
+  "remark": "",
+  "signDate": "2027-01-05",
+  "status": "active",
+  "type": "GY",
+  "typeLabel": "工商业安装",
+  "updatedAt": "2026-11-26T04:30:15.377Z",
+  "year": 2027
+}
+[⑥] 新建 GY 2027 → "GY-2027-001"（新年份从 001 起）
+
+================ 验收⑧：硬删/改历史凭证不因新表缺行而失败 ================
+
+$ create_memo_voucher {"newVoucher":{"amountCents":12345,"description":"t5-验收-存量凭证（无单据）","voucherDate":"2026-11-20"}}
+{
+  "amountCents": 12345,
+  "counterparty": "",
+  "createdAt": "2026-11-26T04:30:15.378Z",
+  "description": "t5-验收-存量凭证（无单据）",
+  "id": 1,
+  "ledgerRef": null,
+  "note": "",
+  "status": "draft",
+  "tags": [],
+  "updatedAt": "2026-11-26T04:30:15.378Z",
+  "voucherDate": "2026-11-20",
+  "voucherNo": "2026-11-20-01"
+}
+[⑧] 建存量凭证 id=1 no="2026-11-20-01" 
+[⑧] 该凭证在 documents 的行数=0（历史凭证没有 P1 单据行）
+
+$ update_voucher {"id":1,"update":{"description":"t5-验收-存量凭证（已改）","note":"改历史凭证"}}
+{
+  "amountCents": 12345,
+  "counterparty": "",
+  "createdAt": "2026-11-26T04:30:15.378Z",
+  "description": "t5-验收-存量凭证（已改）",
+  "id": 1,
+  "ledgerRef": null,
+  "note": "改历史凭证",
+  "status": "draft",
+  "tags": [],
+  "updatedAt": "2026-11-26T04:30:15.378Z",
+  "voucherDate": "2026-11-20",
+  "voucherNo": "2026-11-20-01"
+}
+[⑧] update_voucher 成功：description="t5-验收-存量凭证（已改）"
+
+$ delete_vouchers {"ids":[1]}
+1
+[⑧] delete_vouchers 成功：1
+[⑧] 删后 vouchers 行数=0（应为 0）
+
+================ 探针结束：以上各条断言全部通过 ================
+test t5_acceptance_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

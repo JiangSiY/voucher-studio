@@ -1,0 +1,7 @@
+### npm run format:check :: npm run format:check 
+
+> voucher-studio@0.25.0 format:check
+> prettier --check .
+
+Checking formatting...
+All matched files use Prettier code style!

@@ -1,0 +1,5 @@
+### npm run typecheck :: npm run typecheck 
+
+> voucher-studio@0.25.0 typecheck
+> vue-tsc --noEmit
+
