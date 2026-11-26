@@ -363,7 +363,12 @@ pub struct ProjectInput {
     pub legacy_kis_code: Option<String>,
     pub capacity_kw: Option<f64>,
     pub component_spec: String,
-    pub has_storage: bool,
+    /// 「有储能」标记。**更新语义**：`None` = 保留旧值（界面只改别的字段时不许清零）；
+    /// 新建时 `None` 按 `false`。
+    ///
+    /// 曾经是 `bool` + `#[serde(default)]`：前端只发改动字段（如仅 `salesperson`）时
+    /// 缺省成 `false` 原样写库，**每次编辑九项资料都会把储能标记抹掉**（终验 F1）。
+    pub has_storage: Option<bool>,
     pub contract_amount_cents: Option<i64>,
     pub address: String,
     pub contact: String,
@@ -701,7 +706,12 @@ pub fn create_project(conn: &Connection, input: &ProjectInput) -> Result<Project
             parse_optional(&input.legacy_kis_code),
             input.capacity_kw,
             input.component_spec.trim(),
-            if input.has_storage { 1i64 } else { 0i64 },
+            // 新建：没传就按「无储能」
+            if input.has_storage.unwrap_or(false) {
+                1i64
+            } else {
+                0i64
+            },
             sign_date,
             input.contract_amount_cents,
             input.address.trim(),
@@ -818,7 +828,18 @@ pub fn update_project(conn: &Connection, code: &str, input: &ProjectInput) -> Re
             name,
             input.capacity_kw.or(old.capacity_kw),
             text_keep(&input.component_spec, &old.component_spec),
-            if input.has_storage { 1i64 } else { 0i64 },
+            // 部分更新：没传就不动（旧值可能是 1），别让缺省值把标记清零
+            match input.has_storage {
+                Some(true) => 1i64,
+                Some(false) => 0i64,
+                None => {
+                    if old.has_storage {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            },
             sign_date.or_else(|| old.sign_date.clone()),
             // 完成日期不属 P4 入参（台账没有对应列），保持旧值不动。
             old.complete_date.clone(),

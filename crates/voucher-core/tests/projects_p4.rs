@@ -484,6 +484,100 @@ fn update_keeps_absent_fields_and_clears_only_when_explicit() {
 }
 
 // ---------------------------------------------------------------------------
+// P4-i（t68，终验 F1）：部分更新不许把「有储能」等带默认值的列清零
+//
+// 复现：项目 `has_storage=1`，前端只提交 `{"id":…,"salesperson":"…"}`（只发改动字段是
+// 刻意设计，避免覆盖并发修改），旧实现里 `has_storage: bool` 被 serde 缺省成 `false`
+// 原样写库 → 储能标记被悄悄抹掉。同型字段（容量/投资比例/归档三件套）一并钉住。
+
+#[test]
+fn partial_update_never_clears_storage_capacity_ratio_archive() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| {
+            let created = projects::create_project(
+                conn,
+                &ProjectInput {
+                    has_storage: Some(true),
+                    ..full_input()
+                },
+            )?;
+            assert!(created.has_storage, "建单时显式 true 要写进去");
+
+            // ① 终验 F1 的原始姿势：只改业务员
+            let patched = projects::update_project(
+                conn,
+                &created.code,
+                &ProjectInput {
+                    salesperson: Some("宋大江".into()),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(patched.salesperson, "宋大江");
+            assert!(patched.has_storage, "只改业务员不得清零储能标记（F1）");
+            assert_eq!(patched.capacity_kw, Some(120.5), "容量保持");
+            assert_eq!(patched.invest_ratio, 45.5, "投资比例保持");
+            assert_eq!(patched.archive_contract, 1, "合同归档保持");
+            assert_eq!(
+                patched.archive_acceptance, 0,
+                "验收归档保持 0（本来就是 0）"
+            );
+            assert_eq!(patched.archive_invoice, 1, "发票归档保持");
+
+            // ② 逐个字段单独改：改A不动B
+            let by_capacity = projects::update_project(
+                conn,
+                &created.code,
+                &ProjectInput {
+                    capacity_kw: Some(200.0),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(by_capacity.capacity_kw, Some(200.0));
+            assert!(by_capacity.has_storage, "改容量不动储能");
+            assert_eq!(by_capacity.invest_ratio, 45.5, "改容量不动比例");
+
+            let by_ratio = projects::update_project(
+                conn,
+                &created.code,
+                &ProjectInput {
+                    invest_ratio: Some(30.0),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(by_ratio.invest_ratio, 30.0);
+            assert_eq!(by_ratio.capacity_kw, Some(200.0), "改比例不动容量");
+            assert!(by_ratio.has_storage, "改比例不动储能");
+
+            let by_archive = projects::update_project(
+                conn,
+                &created.code,
+                &ProjectInput {
+                    archive_contract: Some(0),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(by_archive.archive_contract, 0);
+            assert_eq!(by_archive.archive_invoice, 1, "只改合同归档，发票归档不动");
+            assert_eq!(by_archive.invest_ratio, 30.0, "改归档不动比例");
+
+            // ③ 只有显式传 false 才清零（清空必须显式表达，不能靠缺省猜）
+            let off = projects::update_project(
+                conn,
+                &created.code,
+                &ProjectInput {
+                    has_storage: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            assert!(!off.has_storage, "显式 false 才允许清零");
+            assert_eq!(off.capacity_kw, Some(200.0), "清零储能不动容量");
+            Ok(())
+        })
+        .expect("部分更新");
+}
+
+// ---------------------------------------------------------------------------
 // P4-d（t61）：`code` 为 NULL 的历史项目行不得让读取侧整表报错
 //
 // `projects.code`/`type`/`year` 是 P1 才加的列、允许 NULL：存量项目与 P4 之前用户

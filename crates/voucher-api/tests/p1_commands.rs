@@ -750,3 +750,60 @@ fn project_master_create_and_update_roundtrip_p4_fields() {
     .unwrap_err();
     assert_eq!(err.code, "not_found", "{}", err.message);
 }
+
+/// 终验 F1（t68）：只发改动字段的部分更新，不许把「有储能」等带默认值的列清零。
+///
+/// 这条走命令层，复现的正是前端真实载荷 `{"id":…,"salesperson":"…"}`——问题原本
+/// 出在反序列化：`has_storage: bool` 缺省成 `false` 后被原样写库。
+#[test]
+fn project_master_update_partial_keeps_has_storage_and_defaulted_columns() {
+    let (_dir, ctx) = ctx();
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({
+            "name":"F1 储能项目",
+            "type":"GY",
+            "year":2027,
+            "hasStorage":true,
+            "capacityKw":150.0,
+            "investRatio":40.0,
+            "archiveContract":1,
+        }),
+    )
+    .unwrap();
+    let code = s(&created["code"]).to_string();
+    assert_eq!(created["hasStorage"], true);
+
+    // 前端只改业务员
+    let patched = call(
+        &ctx,
+        "project_master_update",
+        json!({"id": code, "salesperson":"宋大江"}),
+    )
+    .unwrap();
+    assert_eq!(patched["salesperson"], "宋大江");
+    assert_eq!(patched["hasStorage"], true, "只改业务员不得清零储能（F1）");
+    assert_eq!(patched["capacityKw"], 150.0);
+    assert_eq!(patched["investRatio"], 40.0);
+    assert_eq!(patched["archiveContract"], 1);
+
+    // 回读也一样（确认落库没变，不是只有返回值好看）
+    let listed = call(&ctx, "project_master_list", json!({"type":"GY"})).unwrap();
+    let row = arr(&listed)
+        .iter()
+        .find(|p| s(&p["code"]) == code)
+        .expect("列表里应有该项目");
+    assert_eq!(row["hasStorage"], true, "回读 hasStorage 仍是 true");
+    assert_eq!(row["capacityKw"], 150.0);
+
+    // 显式 false 才清零
+    let off = call(
+        &ctx,
+        "project_master_update",
+        json!({"id": code, "hasStorage": false}),
+    )
+    .unwrap();
+    assert_eq!(off["hasStorage"], false);
+    assert_eq!(off["capacityKw"], 150.0, "清零储能不动容量");
+}
