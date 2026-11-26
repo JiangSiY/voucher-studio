@@ -5,13 +5,15 @@
  * 能证什么：界面渲染与命令包装的**接线**——候选只列同方向未结清的单据、
  * 「自动匹配」按本次金额从早到晚填计划、超额时红字并把可核销余额算对、
  * 「确认核销」把分配交给 `payment_create`（收款 → `in`）、「撤销核销」调 `settlement_delete`。
+ * 另证「一张凭证最多挂一笔收付款」：本凭证已有收付款时不再新建，改用 `settlement_create`
+ * 在那笔款上追加核销（唯一索引 `idx_payments_voucher`，后端会拒第二笔）。
  * 不能证什么：上限/重复对/方向这些业务判定在 Rust 服务层（`settlements`/`payments` 的用例），
  * 这里 mock 掉 api，只验前端不重算阈值、不另写文案。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 
-import type { DocumentDetail, DocumentView, Voucher } from "../../../api/client";
+import type { DocumentDetail, DocumentView, PaymentView, Voucher } from "../../../api/client";
 import { api } from "../../../api/client";
 import SettlementDesk from "../SettlementDesk.vue";
 
@@ -20,7 +22,9 @@ vi.mock("../../../api/client", () => ({
     documentList: vi.fn(),
     documentGet: vi.fn(),
     documentCreate: vi.fn(),
+    paymentList: vi.fn(),
     paymentCreate: vi.fn(),
+    settlementCreate: vi.fn(),
     settlementDelete: vi.fn(),
   },
 }));
@@ -96,6 +100,27 @@ function detailOf(
   };
 }
 
+function paymentView(over: Partial<PaymentView["payment"]> = {}): PaymentView {
+  return {
+    payment: {
+      id: "PAY-1",
+      direction: "in",
+      payDate: "2026-11-26",
+      account: "",
+      amountCents: 100_000,
+      partyCode: "",
+      projectCode: "",
+      voucherId: 1,
+      note: "",
+      createdAt: "2026-11-26T10:00:00Z",
+      updatedAt: "2026-11-26T10:00:00Z",
+      ...over,
+    },
+    allocatedCents: 0,
+    availableCents: 100_000,
+  };
+}
+
 async function mountDesk(v: Voucher = voucher()) {
   const wrapper = mount(SettlementDesk, { props: { voucher: v } });
   await flushPromises();
@@ -112,10 +137,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockApi.documentList.mockResolvedValue([] as never);
   mockApi.documentGet.mockResolvedValue(null as never);
+  mockApi.paymentList.mockResolvedValue([] as never);
   mockApi.paymentCreate.mockResolvedValue({
     payment: { id: "P1" },
     settlements: [{ id: "S1" }],
   } as never);
+  mockApi.settlementCreate.mockResolvedValue({ id: "S-NEW" } as never);
 });
 
 describe("候选单据", () => {
@@ -333,5 +360,109 @@ describe("落库与撤销", () => {
     await flushPromises();
 
     expect(wrapper.find(".sd-msg-bad").text()).toBe("核销金额超过收付款可用余额");
+  });
+});
+
+describe("一凭证一笔收付款（唯一索引 idx_payments_voucher）", () => {
+  it("本凭证已挂收付款时列出那笔款，金额输入禁用，预算取可用余额", async () => {
+    mockApi.paymentList.mockResolvedValue([
+      paymentView({ id: "PAY-OWN", amountCents: 100_000 }),
+      paymentView({ id: "PAY-OTHER", voucherId: 2 }),
+    ] as never);
+    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-A" })] as never);
+
+    const wrapper = await mountDesk();
+    const note = wrapper.find(".sd-own-pay");
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain("PAY-OWN");
+    expect(note.text()).not.toContain("PAY-OTHER");
+    expect(note.text()).toContain("可用 ¥1,000.00");
+    // 金额输入框禁用（款已存在，本次金额不再是新建款的金额）
+    expect(wrapper.find('input[placeholder="0.00"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find(".sd-balance").text()).toContain("可核销余额 ¥1,000.00");
+  });
+
+  it("已挂款时确认核销走 settlement_create（不新建 payment_create），逐条分配", async () => {
+    mockApi.paymentList.mockResolvedValue([paymentView({ id: "PAY-OWN" })] as never);
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "DOC-A" }, { unsettledCents: 60_000 }),
+      docView({ id: "DOC-B" }, { unsettledCents: 40_000 }),
+    ] as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.paymentCreate).not.toHaveBeenCalled();
+    expect(mockApi.settlementCreate).toHaveBeenCalledTimes(2);
+    expect(mockApi.settlementCreate).toHaveBeenNthCalledWith(1, {
+      documentId: "DOC-A",
+      paymentId: "PAY-OWN",
+      amountCents: 60_000,
+      note: "核销台分配",
+    });
+    expect(mockApi.settlementCreate).toHaveBeenNthCalledWith(2, {
+      documentId: "DOC-B",
+      paymentId: "PAY-OWN",
+      amountCents: 40_000,
+      note: "核销台分配",
+    });
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("已在收付款 PAY-OWN 上核销 2 笔");
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("¥1,000.00");
+    expect(wrapper.emitted("changed")).toBeTruthy();
+  });
+
+  it("已挂款但可用余额为 0：确认核销不发请求并提示", async () => {
+    mockApi.paymentList.mockResolvedValue([
+      paymentView({ id: "PAY-OWN", amountCents: 100_000 }),
+    ] as never);
+    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-A" })] as never);
+    // 先渲染，再把可用余额置 0（模拟那笔款已核销完）
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+    expect(mockApi.settlementCreate).toHaveBeenCalledTimes(1);
+
+    mockApi.paymentList.mockResolvedValue([
+      {
+        ...paymentView({ id: "PAY-OWN", voucherId: 3 }),
+        allocatedCents: 100_000,
+        availableCents: 0,
+      } as never,
+    ] as never);
+    await wrapper.setProps({ voucher: voucher({ id: 3, voucherNo: "记-新" }) });
+    await flushPromises();
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".sd-msg-bad").text()).toContain("可用余额为 0");
+  });
+
+  it("已挂款时「新建单据并核销」按可用余额建单，并在那笔款上核销", async () => {
+    mockApi.paymentList.mockResolvedValue([
+      {
+        ...paymentView({ id: "PAY-OWN" }),
+        allocatedCents: 40_000,
+        availableCents: 60_000,
+      } as never,
+    ] as never);
+    const created = docView({ id: "NEW-2", voucherId: 1, amountCents: 60_000 });
+    mockApi.documentCreate.mockResolvedValue(detailOf(created) as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "新建单据并核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.documentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ amountCents: 60_000, voucherId: 1 }),
+    );
+    expect(mockApi.paymentCreate).not.toHaveBeenCalled();
+    expect(mockApi.settlementCreate).toHaveBeenCalledWith({
+      documentId: "NEW-2",
+      paymentId: "PAY-OWN",
+      amountCents: 60_000,
+      note: "新建单据并核销",
+    });
   });
 });

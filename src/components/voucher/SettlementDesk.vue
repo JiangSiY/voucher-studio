@@ -12,6 +12,10 @@
  * 数据来源：`document_list` 一次取候选（该命令没有按凭证过滤的入参），
  * 再按 `document.voucherId` 找到本凭证自己的单据 → `document_get` 拿核销明细
  * （撤销核销需要核销行 id）。存量凭证没有单据时一律显示「—」，不报错。
+ *
+ * 一笔款的约束：唯一索引 `idx_payments_voucher` 规定**一张凭证最多挂一笔收付款**
+ * （`crates/voucher-core/src/services/payments.rs` 的 `readable_voucher_conflict`），
+ * 所以本凭证已有收付款时不再新建，而是在那笔款上继续 `settlement_create`。
  */
 import { computed, onMounted, ref, watch } from "vue";
 
@@ -21,6 +25,7 @@ import type {
   DocumentDetail,
   DocumentView,
   PaymentInput,
+  PaymentView,
   Settlement,
   Voucher,
 } from "../../api/client";
@@ -49,6 +54,8 @@ const error = ref("");
 const notice = ref("");
 /** 全部单据（含已结清，用于找到本凭证那张） */
 const docs = ref<DocumentView[]>([]);
+/** 全部收付款（`payment_list` 同样没有按凭证过滤的入参，只能整表取后自建索引） */
+const payments = ref<PaymentView[]>([]);
 /** 本凭证对应单据的详情（含核销明细，撤销核销要行 id） */
 const ownDetail = ref<DocumentDetail | null>(null);
 const direction = ref<"receivable" | "payable">(
@@ -62,13 +69,27 @@ const revoking = ref("");
 
 const isPayable = computed(() => direction.value === "payable");
 
+/**
+ * 本凭证已挂的收付款。一张凭证最多挂一笔（唯一索引），二次核销只能在它上面追加核销，
+ * 不能再 `payment_create`。
+ */
+const ownPayment = computed(
+  () => payments.value.find((p) => p.payment.voucherId === props.voucher.id) ?? null,
+);
+
 const parsedAmount = computed(() => {
   const r = parseYuanToCents(amountText.value);
   return r.ok ? (r.cents ?? 0) : 0;
 });
 
+/** 可分配预算：没挂款时＝本次金额；已挂款时＝那笔款的可用余额 */
+const budgetCents = computed(() =>
+  ownPayment.value ? ownPayment.value.availableCents : parsedAmount.value,
+);
+
 /** 金额校验：只认正数（空、负数、超过两位小数都由 parseYuanToCents 拦） */
 const amountError = computed(() => {
+  if (ownPayment.value) return "";
   const r = parseYuanToCents(amountText.value);
   if (!r.ok) return r.reason;
   if (!r.cents || r.cents <= 0) return "本次金额需大于 0";
@@ -111,9 +132,9 @@ const allocations = computed<AllocationInput[]>(() => {
 
 const allocatedCents = computed(() => allocations.value.reduce((sum, a) => sum + a.amountCents, 0));
 
-/** 可核销余额＝本次金额 − 已分配；负数即超额（红字 + 提示） */
-const availableCents = computed(() => parsedAmount.value - allocatedCents.value);
-const overAllocated = computed(() => allocatedCents.value > parsedAmount.value);
+/** 可核销余额＝预算 − 已分配；负数即超额（红字 + 提示） */
+const availableCents = computed(() => budgetCents.value - allocatedCents.value);
+const overAllocated = computed(() => allocatedCents.value > budgetCents.value);
 
 const ownSettlements = computed<Settlement[]>(() => ownDetail.value?.settlements ?? []);
 
@@ -149,9 +170,11 @@ function clearMessages(): void {
 /** 按本次金额从候选里贪心填分配合计（只填计划，点「确认核销」才落库） */
 function autoMatch(): void {
   clearMessages();
-  const total = parsedAmount.value;
+  const total = budgetCents.value;
   if (total <= 0) {
-    error.value = "先填本次金额，再自动匹配";
+    error.value = ownPayment.value
+      ? "本凭证已挂收付款的可用余额为 0，没有可分配金额"
+      : "先填本次金额，再自动匹配";
     return;
   }
   let remain = total;
@@ -191,8 +214,17 @@ function paymentInput(cents: number): PaymentInput {
 async function load(): Promise<void> {
   loading.value = true;
   try {
-    const rows = await api.documentList({ limit: 500 });
+    const [rows, pays] = await Promise.all([
+      api.documentList({ limit: 500 }),
+      api.paymentList({ limit: 500 }),
+    ]);
     docs.value = rows;
+    payments.value = pays;
+    const pay = pays.find((p) => p.payment.voucherId === props.voucher.id) ?? null;
+    if (pay) {
+      direction.value = pay.payment.direction === "out" ? "payable" : "receivable";
+      amountText.value = centsToYuanInput(pay.availableCents);
+    }
     const own = rows.find((d) => d.document.voucherId === props.voucher.id);
     ownDetail.value = own ? await api.documentGet(own.document.id) : null;
   } catch (e) {
@@ -202,11 +234,15 @@ async function load(): Promise<void> {
   }
 }
 
-/** 确认核销：录一笔收付款，并把上面填的分配在同一事务里核销 */
+/** 确认核销：没挂款时录一笔收付款（同事务核销），已挂款时在那笔款上追加核销 */
 async function settle(): Promise<void> {
   clearMessages();
-  if (amountError.value) {
+  if (!ownPayment.value && amountError.value) {
     error.value = amountError.value;
+    return;
+  }
+  if (ownPayment.value && ownPayment.value.availableCents <= 0) {
+    error.value = "本凭证已挂收付款的可用余额为 0，没有可分配金额";
     return;
   }
   if (!allocations.value.length) {
@@ -219,9 +255,22 @@ async function settle(): Promise<void> {
   }
   busy.value = true;
   try {
-    const cents = parsedAmount.value;
-    const out = await api.paymentCreate(paymentInput(cents), allocations.value);
-    notice.value = `已录${isPayable.value ? "付" : "收"}款 ${yuan(cents)}，核销 ${out.settlements.length} 笔`;
+    const pay = ownPayment.value;
+    if (pay) {
+      for (const a of allocations.value) {
+        await api.settlementCreate({
+          documentId: a.documentId,
+          paymentId: pay.payment.id,
+          amountCents: a.amountCents,
+          note: a.note ?? "核销台分配",
+        });
+      }
+      notice.value = `已在收付款 ${pay.payment.id} 上核销 ${allocations.value.length} 笔，合计 ${yuan(allocatedCents.value)}`;
+    } else {
+      const cents = parsedAmount.value;
+      const out = await api.paymentCreate(paymentInput(cents), allocations.value);
+      notice.value = `已录${isPayable.value ? "付" : "收"}款 ${yuan(cents)}，核销 ${out.settlements.length} 笔`;
+    }
     allocs.value = {};
     await load();
     emit("changed");
@@ -235,7 +284,7 @@ async function settle(): Promise<void> {
 /** 给本凭证建一张单据，并立刻全额核销（首次使用核销台的快路径） */
 async function createDocAndSettle(): Promise<void> {
   clearMessages();
-  if (amountError.value) {
+  if (!ownPayment.value && amountError.value) {
     error.value = amountError.value;
     return;
   }
@@ -243,9 +292,13 @@ async function createDocAndSettle(): Promise<void> {
     error.value = "本凭证已有单据，直接在上方候选里分配即可";
     return;
   }
+  const cents = budgetCents.value;
+  if (cents <= 0) {
+    error.value = "没有可核销金额";
+    return;
+  }
   busy.value = true;
   try {
-    const cents = parsedAmount.value;
     const detail = await api.documentCreate({
       direction: direction.value,
       bizType: bizType.value,
@@ -254,9 +307,19 @@ async function createDocAndSettle(): Promise<void> {
       voucherId: props.voucher.id,
       note: props.voucher.voucherNo ? `凭证 ${props.voucher.voucherNo}` : "",
     });
-    await api.paymentCreate(paymentInput(cents), [
-      { documentId: detail.document.id, amountCents: cents, note: "新建单据并核销" },
-    ]);
+    const pay = ownPayment.value;
+    if (pay) {
+      await api.settlementCreate({
+        documentId: detail.document.id,
+        paymentId: pay.payment.id,
+        amountCents: cents,
+        note: "新建单据并核销",
+      });
+    } else {
+      await api.paymentCreate(paymentInput(cents), [
+        { documentId: detail.document.id, amountCents: cents, note: "新建单据并核销" },
+      ]);
+    }
     notice.value = `已建单 ${detail.document.id} 并全额核销 ${yuan(cents)}`;
     allocs.value = {};
     await load();
@@ -323,7 +386,7 @@ onMounted(() => {
     <div class="sd-grid">
       <label class="sd-field">
         <span class="sd-label">方向</span>
-        <select v-model="direction" class="input">
+        <select v-model="direction" class="input" :disabled="!!ownPayment">
           <option value="receivable">收款（核销应收）</option>
           <option value="payable">付款（核销应付）</option>
         </select>
@@ -336,6 +399,8 @@ onMounted(() => {
           :class="{ 'sd-input-bad': !!amountError }"
           inputmode="decimal"
           placeholder="0.00"
+          :disabled="!!ownPayment"
+          :title="ownPayment ? '本凭证已挂收付款，核销直接记在那笔款上' : ''"
         />
       </label>
       <label class="sd-field">
@@ -345,6 +410,16 @@ onMounted(() => {
         </select>
       </label>
     </div>
+
+    <p v-if="ownPayment" class="sd-own-pay">
+      本凭证已挂{{ ownPayment.payment.direction === "out" ? "付" : "收" }}款
+      <b>{{ ownPayment.payment.id }}</b>
+      <span class="sd-own-pay-amt">
+        金额 {{ yuan(ownPayment.payment.amountCents) }} · 已核销
+        {{ yuan(ownPayment.allocatedCents) }} · 可用 {{ yuan(ownPayment.availableCents) }}
+      </span>
+      <span class="sd-own-pay-hint">一张凭证最多挂一笔收付款，核销直接记在这笔款上</span>
+    </p>
 
     <p class="sd-balance" :class="{ 'sd-balance-bad': overAllocated }">
       <span
@@ -524,6 +599,23 @@ onMounted(() => {
 }
 .sd-input-bad {
   border-color: var(--danger);
+}
+.sd-own-pay {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-own-pay b {
+  color: var(--text);
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+.sd-own-pay-hint {
+  color: var(--text-3);
 }
 .sd-balance {
   display: flex;
