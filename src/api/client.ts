@@ -1461,6 +1461,8 @@ export interface ProjectMaster {
   legacyKisCode: string | null;
   capacityKw: number | null;
   componentSpec: string;
+  /** 分成比例（0–1，项目资料维护）；录读数时写入该期的快照，之后改项目不影响历史 */
+  shareRatio: number;
   hasStorage: boolean;
   signDate: string | null;
   completeDate: string | null;

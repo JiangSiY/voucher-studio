@@ -138,6 +138,7 @@ const PROJECT: ProjectMaster = {
   legacyKisCode: null,
   capacityKw: 120,
   componentSpec: "",
+  shareRatio: 0.5,
   hasStorage: false,
   signDate: null,
   completeDate: null,
@@ -219,6 +220,21 @@ describe("电表页：清单与读数统计", () => {
 });
 
 describe("电表页：录读数", () => {
+  it("保存前就显示选中电站的分成比例（0.5 → 50.00%），不必等保存后", async () => {
+    const wrapper = await mountPage();
+
+    expect(wrapper.find(".mp-snapshot").text()).toContain("50.00%");
+  });
+
+  it("电站未设分成比例时提示「未设分成比例」，不显示 0.00% 让人误以为确定是 0", async () => {
+    mocks.projectMasterList.mockResolvedValue([{ ...PROJECT, shareRatio: 0 }]);
+    const wrapper = await mountPage();
+
+    const text = wrapper.find(".mp-snapshot").text();
+    expect(text).toContain("该电站未设分成比例（保存后按 0 计）");
+    expect(text).not.toContain("0.00%");
+  });
+
   it("账期默认本月，未选往来对象时保存按钮禁用并说明原因", async () => {
     const wrapper = await mountPage();
 

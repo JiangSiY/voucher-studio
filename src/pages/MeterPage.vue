@@ -76,6 +76,11 @@ const selectedMeter = computed<MeterListItem | null>(
   () => meters.value.find((m) => m.id === selectedId.value) ?? null,
 );
 
+/** 选中表所属电站：分成比例取项目资料（保存时由后端写入快照，本页只读） */
+const selectedProject = computed<ProjectMaster | null>(
+  () => projects.value.find((p) => p.code === selectedMeter.value?.projectCode) ?? null,
+);
+
 const statusLabel = (status: string): string => (status === "active" ? "在用" : "停用");
 
 /** 电价：`null` = 未定价（此时录读数会被后端拒，界面先说清楚） */
@@ -87,6 +92,15 @@ function priceText(price: number | null | undefined): string {
 function shareText(ratio: number | null | undefined): string {
   if (ratio == null) return "—";
   return `${(ratio * 100).toFixed(2)}%`;
+}
+
+/**
+ * 保存前的分成比例提示：`0`（或电站资料缺失）不显示「0.00%」——那会让人以为确定是 0，
+ * 实际是「这个电站还没设比例」。缺省按 0 计是后端口径，这里说清后果即可，不改数值。
+ */
+function shareSnapshotText(ratio: number | null | undefined): string {
+  if (ratio == null || ratio === 0) return "该电站未设分成比例（保存后按 0 计）";
+  return shareText(ratio);
 }
 
 /** 电量（数字，最多 3 位小数）；其余金额一律 `¥` + 千分位 */
@@ -437,7 +451,8 @@ onMounted(() => {
 
           <p class="mp-snapshot">
             本次将按 电价 <strong>{{ priceText(selectedMeter.price) }}</strong> / 倍率
-            <strong>{{ selectedMeter.ratio }}</strong>
+            <strong>{{ selectedMeter.ratio }}</strong> / 分成
+            <strong>{{ shareSnapshotText(selectedProject?.shareRatio) }}</strong>
             快照（只读）；分成比例取电站资料，保存后写入快照。
             要改电价请去电表设置，本页改不了快照。
           </p>
