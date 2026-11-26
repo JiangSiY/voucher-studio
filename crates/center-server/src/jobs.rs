@@ -25,8 +25,6 @@ pub const BACKUP_CHECK_SECS: u64 = 300;
 /// WPS 扫描时刻：授权书「每日 1 轮 22:00」。
 pub const SCAN_DAILY_HOUR: u32 = 22;
 pub const SCAN_DAILY_MINUTE: u32 = 0;
-/// 授权窗口 15 分钟；错过窗口就等次日，不在错误时段发请求。
-pub const SCAN_WINDOW_MINUTES: i64 = 15;
 /// 主数据巡检周期：7 天（方案 §3.5「每周巡检报警」）。
 pub const MASTER_PATROL_INTERVAL_HOURS: u64 = 7 * 24;
 /// 每轮扫描查询上限（方案「每轮查询上限」；`CENTER_P2_ENABLE` 未开时只记 0 次）。
@@ -67,6 +65,9 @@ pub struct ScanRound {
 }
 
 /// 当日 22:00 是否已到，且今天还没有跑过。
+///
+/// 「到点即开、当天补跑不限时刻」：22:00 之后任意时刻（当天内）没跑过就跑这一轮；
+/// 机器睡过去醒来仍会补跑，但一天最多一轮。
 pub fn scan_due_at(now: DateTime<Local>, last: Option<NaiveDate>) -> bool {
     let today = now.date_naive();
     if last == Some(today) {
@@ -82,9 +83,7 @@ pub fn scan_due_at(now: DateTime<Local>, last: Option<NaiveDate>) -> bool {
             0,
         )
         .single()
-        .map(|target| {
-            now >= target && now < target + chrono::Duration::minutes(SCAN_WINDOW_MINUTES)
-        })
+        .map(|target| now >= target)
         .unwrap_or(false)
 }
 
@@ -635,7 +634,21 @@ mod tests {
             .with_ymd_and_hms(2026, 11, 25, 22, 30, 0)
             .single()
             .unwrap();
-        assert!(!scan_due_at(late, None), "错过 15 分钟窗口就等次日");
+        assert!(scan_due_at(late, None), "22:30 未跑过则当日补跑一次");
+        let before_midnight = Local
+            .with_ymd_and_hms(2026, 11, 25, 23, 59, 0)
+            .single()
+            .unwrap();
+        assert!(scan_due_at(before_midnight, None), "23:59 仍算当日这一轮");
+        assert!(
+            !scan_due_at(before_midnight, Some(at.date_naive())),
+            "当天已跑过，23:59 也不再跑"
+        );
+        let next_day_early = Local
+            .with_ymd_and_hms(2026, 11, 26, 0, 10, 0)
+            .single()
+            .unwrap();
+        assert!(!scan_due_at(next_day_early, None), "次日 00:10 未到 22:00");
         let tomorrow = at + chrono::Duration::days(1);
         assert!(
             scan_due_at(tomorrow, Some(at.date_naive())),
