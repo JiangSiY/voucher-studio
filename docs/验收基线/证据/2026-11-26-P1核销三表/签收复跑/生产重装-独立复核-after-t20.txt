@@ -1,0 +1,68 @@
+生产重装独立复核（t21，verifier 自跑）
+复核时间：2026-11-26T14:03:19+0800
+仓库 HEAD：51fd8d2ac9676adc1e822c0ff4793861bcf9ed35
+
+$ ls -l <Center/bin/center-server>
+-rwxr-xr-x@ 1 apple  staff  10598192 Nov 26 13:58 /Users/apple/Library/Application Support/Center/bin/center-server
+
+$ codesign -v
+exit=0
+Executable=/Users/apple/Library/Application Support/Center/bin/center-server
+Identifier=center-server-5555494455812be2093b3aa6903f3902ba2fff72
+Format=Mach-O thin (arm64)
+CodeDirectory v=20400 size=20879 flags=0x2(adhoc) hashes=646+2 location=embedded
+
+$ curl -s -o /dev/null -w 'http_code=%{http_code}' http://127.0.0.1:8787/api/health
+http_code=200
+$ curl -s http://127.0.0.1:8787/api/health
+{"ok":true,"version":"0.25.0"}
+
+$ pgrep -fl 'Center/bin/center-server'
+30646 /Users/apple/Library/Application Support/Center/bin/center-server
+
+$ tail -8 center-server.err.log
+[2026-11-26 13:58:50] INFO  退出前备份完成：voucher-snapshot-20261126-135850.zip
+[2026-11-26 13:58:50] INFO  Center 服务端已退出
+[2026-11-26 13:58:52] INFO  数据目录：/Users/apple/Library/Application Support/VoucherStudio
+[2026-11-26 13:58:52] INFO  前端目录：/Users/apple/Library/Application Support/VoucherStudio/web
+[2026-11-26 13:58:52] INFO  P2Gate 已按签署授权 Open：signed_by=用户本人（长期只读授权确认单 v0.1，2026-11-25） signed_at=2026-11-25T22:27:00+00:00 tables=[3, 4] daily=22:00
+[2026-11-26 13:58:52] INFO  WPS 扫描调度：下一次 22:00（28867 秒后）
+[2026-11-26 13:58:52] INFO  Center 服务端已监听 http://127.0.0.1:8787
+[2026-11-26 13:58:52] INFO  主数据巡检完成：无重名项目
+
+$ sqlite3 -readonly "file:…/VoucherStudio/voucher.db?mode=ro"
+vouchers|368
+parties|74
+projects|63
+documents|0
+payments|0
+settlements|0
+
+===== 判据坑：不能用 strings 判命令是否存在 =====
+strings -a BIN | grep -c document_create      -> 0
+strings -a BIN | grep -c document_list        -> 0
+strings -a BIN | grep -c settlement_create    -> 0
+strings -a BIN | grep -c counterparty_list    -> 0
+strings -a BIN | grep -c documents.rs         -> 2
+strings -a BIN | grep -c services/documents   -> 1
+
+说明：命令名（含旧命令 counterparty_list）与函数名在构建产物里都不是可 grep 的字符串字面量，
+      故 strings 计数为 0 不能说明命令缺失。可用判据：① crates/voucher-api/tests/p1_commands.rs 在当前 HEAD 全绿（已实跑 4 passed）
+      ② 二进制构建时间戳晚于含 P1 代码的提交 ③ 源文件路径字面量存在（documents.rs=2、services/documents=1）
+
+===== 构建时间戳与源码内容比对 =====
+二进制 mtime/size：2026-11-26T13:58:50 / 10598192 bytes
+51fd8d2 提交时间：2026-11-26 13:52:05 +0800（仅文档）
+48ba417 提交时间：2026-11-26 13:25:19 +0800（P2 代码）
+48ba417 新增字面量在二进制中的出现次数（>0 即证明构建于其后）：
+  _raw_text          1
+  _http_status       1
+  captured_at        1
+  <unserializable>   1
+
+===== 生产前端是否含 P1「单据状态」列 =====
+DataPage-bx9cHlCM.js
+MasterDataPage-BepWVKlp.js
+/Users/apple/Library/Application Support/VoucherStudio/web/assets/DataPage-bx9cHlCM.js
+本仓库 dist：DataPage-bx9cHlCM.js
+MasterDataPage-BepWVKlp.js（内容哈希同名=同一构建）

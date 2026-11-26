@@ -34,3 +34,13 @@ P1 核销三表 基线前移后复跑（t19）——门禁原样记录
   与 P1 八条无关；P1 代码自 56b4b5d 未变。verifier 未改 crates/、未改 guards.sh、未改三处计数（属 P2 收口人）。
   原始日志：日志/test-after-commit.txt、日志/clippy-after-commit.txt、日志/fmt-after-commit.txt、
             日志/guards-after-selftest.txt、日志/guards-after-web.txt、日志/audit-after-commit.txt。
+
+--- t20 回绿后复查（HEAD 51fd8d2，2026-11-26 14:0x）---
+  bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && bash scripts/guards.sh platform && bash scripts/guards.sh web → exit 0
+    （文档防回潮：WPS 9 文件 134 例 通过；14d9761 把 131 改为 134）
+  bash scripts/audit.sh --fast → exit 0，FAIL 0 ｜ WARN 6（vitest 实测可用，无计数漂移 WARN）
+  cargo fmt --all --check → exit 0
+  cargo clippy --workspace --all-targets -- -D warnings → exit 0（仅 proc-macro-error2 future-incompat）
+  cargo test -p voucher-api --test p1_commands → 4 passed / 0 failed
+  日志：日志/guards-four-after-t20.txt、日志/audit-fast-after-t20.txt、日志/fmt-after-t20.txt、日志/clippy-after-t20.txt、日志/p1-commands-after-t20.txt
+  结论：§7.3 的三项红已闭合；签字基线 56b4b5d 与当前 51fd8d2 均全绿，t19 结论不变。

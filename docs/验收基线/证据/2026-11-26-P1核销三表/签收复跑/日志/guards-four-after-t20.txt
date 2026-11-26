@@ -1,0 +1,43 @@
+  [OK]   越层命中：use voucher_core::db::repos::voucher_repo;
+  [OK]   越层命中：let conn = voucher_core::db::connection::open(&paths.db_file())?;
+  [OK]   越层命中：let db = Database::new(conn);
+  [OK]   越层命中：use voucher_core::db::{repos::attachment_repo, voucher_repo};
+  [OK]   越层命中：use rusqlite::Connection;
+  [OK]   越层命中：ctx.db.with_conn(|c| Ok(()))?;
+  [OK]   越层命中：core.db.with_tx(|t| Ok(()))?;
+  [OK]   越层放行：use voucher_core::services::query as qsvc;
+  [OK]   越层放行：let rows = qsvc::list(ctx.core(), &query)?;
+  [OK]   越层放行：// 命令层只经领域服务（enhance_cache / services::query），不得直连仓储
+  [OK]   平台命中：#[cfg(windows)]
+  [OK]   平台命中：#[cfg(target_os = "windows")]
+  [OK]   平台命中：#[cfg(any(windows, target_os = "windows"))]
+  [OK]   平台放行：// 历史：v0.17.0 前曾支持 Windows（MSVC / WebView2），现已移除
+  [OK]   平台放行：// 平台范围收窄：不再有 windows 专属脚本与配置
+  [OK]   作用域存在且非空：crates/center-server/src
+  [OK]   不存在的目录被拒绝
+  [OK]   越权回归：注入违规被拒绝
+  [OK]   越权回归：撤销后通过
+  [OK]   密钥后端：注入违规被拒绝
+  [OK]   密钥后端：撤销后通过
+  [OK]   备份调度-删行：注入违规被拒绝
+  [OK]   备份调度-删行：撤销后通过
+  [OK]   备份调度-注释 spawn：注入违规被拒绝
+  [OK]   备份调度-注释 spawn：撤销后通过
+  [OK]   备份调度-改名 backup_tick：注入违规被拒绝
+  [OK]   备份调度-改名 backup_tick：撤销后通过
+  [OK]   门禁脚本自证：注入违规被拒绝
+  [OK]   门禁脚本自证：撤销后通过
+  [OK]   文档防回潮：注入违规被拒绝
+  [OK]   文档防回潮：撤销后通过
+Web 四门自测通过：4 门 + 文档防回潮；备份调度 3 段（删行/注释 spawn/改名 backup_tick）各 1 次注入拒绝 + 1 次撤销通过，其余各 1+1
+
+自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝；Web 四门 6 注入拒绝 + 6 撤销通过（备份调度 3+3）；文档三面 1 注入拒绝 + 1 撤销通过
+OK：越层门禁通过（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）；已豁免 1 文件 / 12 行（auth.rs：会话存储，非命令层；批二评估下沉 core）
+OK：平台范围门禁通过（无 Windows cfg / 平台配置 / .ps1）
+OK：越权回归门禁通过（/api/asset、/api/download 均 require_user + 数据目录前缀校验）
+OK：密钥后端门禁通过（CENTER_SECRETS_FILE 0600 + 备份包凭据扫描 + 部署模板两变量）
+OK：备份调度门禁通过（backup_loop + backup_tick + logbook/SSE + 持久化判定；注释/改名不算）
+OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 134 例）
+OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）
+OK：Web 四门 + 文档防回潮全部通过
+exit=0

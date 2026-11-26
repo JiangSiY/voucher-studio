@@ -1,0 +1,15 @@
+   Compiling voucher-api v0.25.0 (/Users/apple/Downloads/开发/voucher-studio/crates/voucher-api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.55s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/p1_commands.rs (target/debug/deps/p1_commands-9cab38116c6baf4b)
+
+running 4 tests
+test bad_input_maps_to_invalid_not_db_error ... ok
+test party_and_project_create_take_next_codes ... ok
+test document_payment_settlement_roundtrip ... ok
+test seed_apply_is_idempotent_and_master_data_is_preloaded ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+p1_commands exit=0

@@ -341,3 +341,40 @@ P2 收口把 131→133、511→514 同步（或改门禁从实测取数）后，
 届时按 `签收复跑/门禁汇总-复跑.txt` 的命令复跑一次即可，不需要重跑八条。
 原始日志：`签收复跑/日志/test-after-commit.txt`、`clippy-after-commit.txt`、`fmt-after-commit.txt`、
 `guards-after-selftest.txt`、`guards-after-layering.txt`、`guards-after-platform.txt`、`guards-after-web.txt`、`audit-after-commit.txt`。
+
+**t20 回绿：HEAD `51fd8d2`，guards 四门 exit 0、audit FAIL 0｜WARN 6。**
+`48ba417` 的计数漂移已由 t20 修掉（`14d9761` WPS 131→134、`51fd8d2` voucher-core 519/40 组 641-643 三处同步）。
+在当前 HEAD 重跑：`guards.sh --selftest && layering && platform && web` → exit 0（文档防回潮「WPS 9 文件 134 例」通过）；
+`audit.sh --fast` → **FAIL 0 ｜ WARN 6**；`cargo fmt --all --check` → exit 0；
+`cargo clippy --workspace --all-targets -- -D warnings` → exit 0（仅 proc-macro-error2 future-incompat 提示）；
+`cargo test -p voucher-api --test p1_commands` → 4 passed / 0 failed。
+原始日志：`签收复跑/日志/guards-four-after-t20.txt`、`audit-fast-after-t20.txt`、`fmt-after-t20.txt`、`clippy-after-t20.txt`、`p1-commands-after-t20.txt`。
+至此 §7.3 的三项红全部闭合：**签字基线 `56b4b5d` 与当前 `51fd8d2` 均为全绿**，P1 结论不变。
+
+#### 7.3.1 生产重装独立复核（2026-11-26 14:0x，verifier 自跑，不采信转述）
+
+原始输出：`签收复跑/生产重装-独立复核-after-t20.txt`。六项逐条（全部由本机命令直接读出，未使用他人结论）：
+
+| # | 检查 | 实测 |
+| --- | --- | --- |
+| 1 | `ls -l` 生产二进制 | `/Users/apple/Library/Application Support/Center/bin/center-server`，**Nov 26 13:58**，10,598,192 bytes |
+| 2 | `codesign -v` | exit 0；`codesign -dv`：Mach-O thin (arm64)、`flags=0x2(adhoc)`、`Signature=adhoc` |
+| 3 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/health` | **200**；body `{"ok":true,"version":"0.25.0"}` |
+| 4 | `pgrep -fl 'Center/bin/center-server'` | **30646** `/Users/apple/Library/Application Support/Center/bin/center-server` |
+| 5 | `tail -8 …/VoucherStudio/logs/center-server.err.log` | `P2Gate 已按签署授权 Open：signed_by=用户本人（长期只读授权确认单 v0.1，2026-11-25） signed_at=2026-11-25T22:27:00+00:00 tables=[3, 4] daily=22:00`、`WPS 扫描调度：下一次 22:00（28867 秒后）`、`Center 服务端已监听 http://127.0.0.1:8787`；**13:58:50 有一条「退出前备份完成：voucher-snapshot-20261126-135850.zip」**（换二进制前自动备份） |
+| 6 | 生产库 `sqlite3 -readonly` 计数 | **vouchers=368、parties=74、projects=63、documents=0、payments=0、settlements=0**（P1 三表已建、无单据行，与首轮副本一致；**生产库全程只读，未写**） |
+
+补充两条独立证据（本轮新增、比「装没装」更硬）：
+
+- **二进制确实构建于 P1 代码之后**：二进制 mtime `2026-11-26T13:58:50` 晚于 `48ba417`（13:25:19，P2 代码）与 `51fd8d2`（13:52:05，仅文档）；且 `48ba417` 新增的字面量 `_raw_text` / `_http_status` / `captured_at` / `<unserializable>` 在二进制中各出现 1 次，说明不是旧产物换名。
+- **生产前端也是当前构建**：`~/Library/Application Support/VoucherStudio/web/assets/DataPage-bx9cHlCM.js` 与本仓库 `dist/assets/DataPage-bx9cHlCM.js` **同名（内容哈希一致）**，且该文件内含「单据状态」字样 → P1 的「单据状态」列已随本次重装上线（真机目视仍按挂账等次日 UI 复核）。
+
+**判据坑（务必记住，避免下次重复踩）**：**不要用 `strings` 判「P1 命令是否在二进制里」**。实测
+`strings -a <bin> | grep -c` 对 `document_create` / `document_list` / `settlement_create` **均为 0**，
+对**旧有、确定已在生产跑过的** `counterparty_list` 同样为 0——命令名与函数名在构建产物里不是可 grep 的字符串字面量。
+可用的判据是：① `crates/voucher-api/tests/p1_commands.rs` 在当前 HEAD 全绿（本轮实跑 4 passed）；
+② 二进制构建时间戳与来源提交的时间关系；③ 源文件路径字面量存在（`documents.rs`=2、`services/documents`=1）。
+另外注意 `nm` 对内部符号也不可见（`nm <bin> | grep -ci documents` = 0），同样不能作否定判据。
+
+**未做**：未对生产 `/api/cmd` 发起任何调用（需要生产访问密码，且写类命令会改生产数据；读类命令亦需登录态）——
+「命令在真实入口可用」仍以 `p1_commands` 集成测试 + 构建时间戳 + 模块路径字面量为判据，待 22:00 WPS 轮次与次日 UI 复核一并确认。
