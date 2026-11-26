@@ -474,14 +474,27 @@ const dateEl = ref<HTMLInputElement | null>(null);
 /** 供宿主在"展开编辑区"后把焦点送进第一个可编辑字段 */
 /** 暴露给宿主：① 聚焦首个字段；② 上报未保存修改（资料库据此在切换凭证/离开页面前弹确认，v0.19） */
 /** 未保存状态广播给宿主（右栏头部的小圆点） */
+/** 与后端 `ocr_fields::WARNING_PERIOD_LOCKED` 同值；只用来去重，文案仍取后端 `message`。 */
+const PERIOD_LOCKED_CODE = "period_locked";
 /**
  * P4-g：详情里的机器可读警示（当前只有「期间已锁」）。
  *
- * 三条口径：①**只提示不阻断**——保存按钮的 `disabled` 与它无关（封账是另一套
+ * 四条口径：①**只提示不阻断**——保存按钮的 `disabled` 与它无关（封账是另一套
  * `lockedPeriod` 判定）；②文案**原文照用**后端 `message`，前端不拼第二句；
- * ③0 条时整块不渲染（不留空白占位）。
+ * ③0 条时整块不渲染（不留空白占位）；④**同一件事只说一遍**——已封账时顶部封账
+ * callout 已说明「不可修改」，`period_locked` 这条不再重复，其它 code 照常显示。
+ *
+ * 去重判据复用 `lockedPeriod`（封账 callout 用的同一个变量），不另写日期比较：
+ * 两套判据一旦漂移，就会出现「封账提示在、警告也在」或反过来的错位。
  */
-const warnings = computed<FieldWarning[]>(() => props.detail?.warnings ?? []);
+const visibleWarnings = computed<FieldWarning[]>(() => {
+  const list = props.detail?.warnings ?? [];
+  return lockedPeriod.value ? list.filter((w) => w.code !== PERIOD_LOCKED_CODE) : list;
+});
+/** 提示语跟着封账态走：封账时保存本来就被拦，不能再写「不影响保存」自相矛盾。 */
+const warnNote = computed<string>(() =>
+  lockedPeriod.value ? "保存仍受封账限制。" : "不影响保存，请自行确认。",
+);
 /** 多条时折叠成一个区：默认展开（提示不该藏在折叠里），可手动收起；数量始终显示。 */
 const warnOpen = ref(true);
 watch(
@@ -516,15 +529,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
     </div>
 
     <!-- OCR / 期间警示（P4-g）：后端 `voucher_get` 读时派生，只提示不阻断。
-         0 条时整块不渲染；多条并成一个区并标数量，文案一律取后端 message。 -->
-    <div v-if="warnings.length" class="callout warning ed-warn" data-warnings>
+         0 条时整块不渲染；多条并成一个区并标数量，文案一律取后端 message。
+         已封账时 `period_locked` 这条被 `visibleWarnings` 滤掉（顶部 callout 已说）。 -->
+    <div v-if="visibleWarnings.length" class="callout warning ed-warn" data-warnings>
       <span class="ci"><FluentIcon name="warning" :size="18" /></span>
       <div class="ct">
         <div class="ed-warn-head">
-          <strong>{{ warnings.length }} 条提示</strong>
-          <span class="ed-warn-note">不影响保存，请自行确认。</span>
+          <strong>{{ visibleWarnings.length }} 条提示</strong>
+          <span class="ed-warn-note">{{ warnNote }}</span>
           <button
-            v-if="warnings.length > 1"
+            v-if="visibleWarnings.length > 1"
             type="button"
             class="ed-warn-toggle"
             :aria-expanded="warnOpen"
@@ -533,9 +547,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             {{ warnOpen ? "收起" : "展开" }}
           </button>
         </div>
-        <ul v-if="warnOpen || warnings.length === 1" class="ed-warn-list">
+        <ul v-if="warnOpen || visibleWarnings.length === 1" class="ed-warn-list">
           <li
-            v-for="(w, i) in warnings"
+            v-for="(w, i) in visibleWarnings"
             :key="`${w.code}-${w.field}-${i}`"
             :data-warn-code="w.code"
             :data-warn-field="w.field"

@@ -169,3 +169,64 @@ describe("凭证详情右栏的 warnings（P4-g）", () => {
     expect(mockApi.updateVoucher).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * P4-h：**同一件事只说一遍**。
+ *
+ * 凭证落在已封账期间时，顶部的封账 callout 已经在说「不可修改」且保存按钮已禁用；
+ * 下面再挂一条「期间已锁，请确认」既重复、又暗示「确认后还能继续」。所以封账时
+ * `period_locked` 这条不再渲染，其余 code 的警告照常显示。
+ * 去重判据必须是封账 callout 用的**同一个** `lockedPeriod`，不能另写日期比较。
+ */
+const LOCKED_MONTH = { period: "2026-11", lockedAt: "2026-11-30T00:00:00.000Z" };
+
+// 后端目前只发 `period_locked`；这条用另一个 code 验「只滤掉该条、不一刀切」。
+const OTHER_CODE_WARNING: FieldWarning = {
+  field: "amount",
+  code: "amount_outlier",
+  message: "金额明显偏离历史区间，请确认。",
+};
+
+function lockNovember() {
+  mockApi.listPeriodLocks.mockResolvedValue([LOCKED_MONTH]);
+}
+
+describe("已封账时不重复提示「期间已锁」（P4-h）", () => {
+  it("封账 + period_locked：该条不渲染，封账 callout 仍在且只剩它一条", async () => {
+    lockNovember();
+    const wrapper = mountEditor(detailOf([PERIOD_LOCKED]));
+    await flushPromises();
+
+    // 顶部封账 callout 照旧（判据没动）
+    expect(wrapper.text()).toContain("2026-11 已封账，该凭证不可修改。");
+    expect(wrapper.find(".callout.warning .ci").exists()).toBe(true);
+    // warnings 区整块不渲染（唯一一条被去重掉了，不留空壳）
+    expect(warnRegion(wrapper).exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("条提示");
+  });
+
+  it("封账 + 其它 code 的警告：那条仍渲染，且提示语不再说「不影响保存」", async () => {
+    lockNovember();
+    const wrapper = mountEditor(detailOf([PERIOD_LOCKED, OTHER_CODE_WARNING]));
+    await flushPromises();
+
+    const lines = warnLines(wrapper);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].attributes("data-warn-code")).toBe("amount_outlier");
+    expect(lines[0].text()).toBe(OTHER_CODE_WARNING.message);
+    expect(warnRegion(wrapper).text()).toContain("1 条提示");
+    // 封账时保存本来就被拦，这句不能再说「不影响保存」
+    expect(warnRegion(wrapper).text()).toContain("保存仍受封账限制。");
+    expect(warnRegion(wrapper).text()).not.toContain("不影响保存");
+  });
+
+  it("未封账 + period_locked：照旧渲染（此时它才真正有用）", async () => {
+    const wrapper = mountEditor(detailOf([PERIOD_LOCKED]));
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("已封账，该凭证不可修改。");
+    expect(warnLines(wrapper)).toHaveLength(1);
+    expect(warnLines(wrapper)[0].attributes("data-warn-code")).toBe("period_locked");
+    expect(warnRegion(wrapper).text()).toContain("不影响保存，请自行确认。");
+  });
+});
