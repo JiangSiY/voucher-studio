@@ -58,12 +58,14 @@ describe("页面登记：router ↔ 命令面板", () => {
   it("固定页签与命令面板同源", () => {
     const tabs = [...topBarSrc.matchAll(/to:\s*"(\/[^"]*)"/g)].map((m) => m[1]);
     // 批一新增「主数据」页（七类单据的对方/项目引用它），页签 4 → 5；
-    // P2 新增「核算」页（往来/毛利/电站三块只读聚合），页签 5 → 6
+    // P2 新增「核算」页（往来/毛利/电站三块只读聚合），页签 5 → 6；
+    // P3 新增「电表」页（电表台账 + 按月读数），页签 6 → 7
     expect(tabs).toEqual([
       "/workbench",
       "/data",
       "/reconcile",
       "/accounting-views",
+      "/meters",
       "/accounting",
       "/master-data",
     ]);

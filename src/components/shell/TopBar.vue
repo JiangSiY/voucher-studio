@@ -21,6 +21,7 @@ const tabs = [
   { to: "/data", label: "数据", short: "数据" },
   { to: "/reconcile", label: "对账", short: "对账" },
   { to: "/accounting-views", label: "核算", short: "核算" },
+  { to: "/meters", label: "电表", short: "电表" },
   { to: "/accounting", label: "会计投影", short: "投影" },
   { to: "/master-data", label: "主数据", short: "主数据" },
 ] as const;

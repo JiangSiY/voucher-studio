@@ -7,12 +7,15 @@
  * - `counterparty_arap_list` → 往来对象应收应付（余额 + 本期发生额）
  * - `project_pl_list`       → 项目收入/成本/毛利（收入**只含工程款/并网款**）
  * - `station_cash_list`     → 电站电费应收/已收/缺口与现金流
+ * - `meter_period_list`     → 电表读数（计量侧）：表号 / 期间 / 电量 / 电费 / 分成（P3 真数据）
  * - `aggregate_totals`      → 未挂对象/未挂项目单据张数与净额合计（底部必须显式可见）
  * - `biz_type_list`         → 业务类型白名单（`SettlementDesk` 录入用，见 #103）
  *
  * 三条硬口径（方案 §12 由 Q2 推导，违反即返工）：
  * 1. **电费不进项目毛利**：本页「项目毛利」表格只渲染 `projectPlList` 的行，
- *    电费只在「电站电费」表格出现一次；两张表不合并、不互相补数。
+ *    电费只在「电站电费」出现一次；三张表不合并、不互相补数。电站电费里还分两侧：
+ *    读数 = 计量侧（电量/电费/分成，`v_meter_period` 算），单据 = 应收侧（读数自动开的电费应收单，
+ *    计进「电费应收/缺口」）——两者是同一笔电费的两个视角，不是两笔收入。
  * 2. 未挂对象/未挂项目的部分**不用「—」糊**：底部固定显示张数（`aggregateTotals`），0 也照实写「0 张」。
  * 3. `marginBp`/`paybackBp` 是整数万分比（`4000` = 40.00%），收入为 0 时后端给 `null`，这里显示「—」并给 title 说明。
  *
@@ -25,6 +28,7 @@ import {
   type AggregateTotals,
   type ArapRow,
   type DictOption,
+  type MeterPeriodRow,
   type PlRow,
   type StationRow,
 } from "../api/client";
@@ -73,6 +77,8 @@ const error = ref("");
 const arapRows = ref<ArapRow[]>([]);
 const plRows = ref<PlRow[]>([]);
 const stationRows = ref<StationRow[]>([]);
+/** 计量侧：电表读数（P3 起 `meter_period_list` 返回真数据） */
+const meterRows = ref<MeterPeriodRow[]>([]);
 const totals = ref<AggregateTotals | null>(null);
 const selected = ref<ArapRow | PlRow | StationRow | null>(null);
 
@@ -170,6 +176,18 @@ function pctTitle(bp: number | null | undefined): string {
   return bp == null ? "分母为 0 或业务上不计算，显示「—」" : `整数万分比 ${bp}`;
 }
 
+/** 电量（读数差 × 倍率）：后端 `v_meter_period` 原值，只做格式化、不再乘一遍 */
+function qtyOf(value: number | null | undefined): string {
+  if (value == null) return "—";
+  return value.toLocaleString("zh-CN", { maximumFractionDigits: 3 });
+}
+
+/** 分成比例（0–1）→ 百分比；`null` 显示「—」 */
+function sharePct(ratio: number | null | undefined): string {
+  if (ratio == null) return "—";
+  return `${(ratio * 100).toFixed(2)}%`;
+}
+
 function errText(e: unknown): string {
   if (e && typeof e === "object" && "message" in e)
     return String((e as { message: unknown }).message);
@@ -182,7 +200,7 @@ async function load(): Promise<void> {
   error.value = "";
   const p = period.value;
   try {
-    const [arap, pl, station, t] = await Promise.all([
+    const [arap, pl, station, meters, t] = await Promise.all([
       api.counterpartyArapList({
         period: p,
         category: category.value || undefined,
@@ -196,17 +214,20 @@ async function load(): Promise<void> {
         typeCode: typeCode.value || undefined,
         onlyWithActivity: onlyWithActivity.value,
       }),
+      api.meterPeriodList({ ...(p ?? {}) }),
       api.aggregateTotals(),
     ]);
     arapRows.value = arap;
     plRows.value = pl;
     stationRows.value = station;
+    meterRows.value = meters;
     totals.value = t;
   } catch (e) {
     error.value = errText(e);
     arapRows.value = [];
     plRows.value = [];
     stationRows.value = [];
+    meterRows.value = [];
     totals.value = null;
   } finally {
     loading.value = false;
@@ -528,6 +549,49 @@ onMounted(() => {
             : '换一个期间或去掉筛选再试。'
         "
       />
+
+      <!-- 计量侧：电表读数（P3 起 meter_period_list 真数据）；与上面的应收侧并列，不重复计收入 -->
+      <section v-if="tab === 'station'" class="av-meters" aria-label="电表读数">
+        <header class="av-meters-head">
+          <h4 class="av-meters-title">电表读数（计量侧）</h4>
+          <span class="av-meters-count">{{ meterRows.length }} 行</span>
+        </header>
+        <p class="av-note">
+          读数 = 计量侧：电量 / 电费 / 分成由
+          <code>v_meter_period</code> 按录入时的电价与倍率快照算。 单据 =
+          应收侧：每条读数会自动开一张「电费应收」单（计进上表的电费应收 / 缺口）。
+          同一笔电费只在这里出现一次，<strong>不会</strong>再进「项目毛利」。
+        </p>
+        <table v-if="meterRows.length" class="av-table av-meter-table" aria-label="电表读数">
+          <thead>
+            <tr>
+              <th>表号</th>
+              <th>电站</th>
+              <th>期间</th>
+              <th class="num">电量</th>
+              <th class="num">电费</th>
+              <th class="num">分成</th>
+              <th class="num">电价</th>
+              <th class="num">倍率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in meterRows" :key="m.meterNo + '-' + m.period">
+              <td class="av-code">{{ m.meterNo }}</td>
+              <td>{{ m.projectCode }}</td>
+              <td>{{ m.period }}</td>
+              <td class="num">{{ qtyOf(m.quantity) }}</td>
+              <td class="num">{{ money(m.amountCents) }}</td>
+              <td class="num" :title="sharePct(m.shareRatio) + ' · 只计算，不建单据'">
+                {{ money(m.shareCents) }}
+              </td>
+              <td class="num">{{ m.price }}</td>
+              <td class="num">{{ m.ratio }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="av-note">这个期间还没有电表读数。录读数在「电表」页。</p>
+      </section>
 
       <footer class="av-totals">
         <span class="av-total-label">未挂往来对象的单据</span>
@@ -926,5 +990,33 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* 电表读数（计量侧）：与上面的应收侧并列，视觉上从属但语义上不合并 */
+.av-meters {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--stroke);
+}
+
+.av-meters-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.av-meters-title {
+  margin: 0;
+  font-size: var(--fs-body);
+  color: var(--text);
+}
+
+.av-meters-count {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.av-meter-table {
+  margin-top: 8px;
 }
 </style>

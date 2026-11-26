@@ -54,6 +54,13 @@ const commands: Command[] = [
     run: () => router.push("/accounting-views"),
   },
   {
+    key: "nav:meters",
+    label: "前往 电表",
+    hint: "电表台账与按月读数（电量 / 电费 / 分成）",
+    icon: "dashboard",
+    run: () => router.push("/meters"),
+  },
+  {
     key: "nav:accounting",
     label: "前往 会计投影",
     hint: "预演分录 / 导出 KIS / 回写台账",

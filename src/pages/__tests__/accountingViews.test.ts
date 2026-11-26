@@ -8,12 +8,13 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AggregateTotals, ArapRow, PlRow, StationRow } from "../../api/client";
+import type { AggregateTotals, ArapRow, MeterPeriodRow, PlRow, StationRow } from "../../api/client";
 
 const mocks = vi.hoisted(() => ({
   counterpartyArapList: vi.fn(),
   projectPlList: vi.fn(),
   stationCashList: vi.fn(),
+  meterPeriodList: vi.fn(),
   aggregateTotals: vi.fn(),
   bizTypeList: vi.fn(),
   partyCategoryList: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("../../api/client", () => ({
     counterpartyArapList: mocks.counterpartyArapList,
     projectPlList: mocks.projectPlList,
     stationCashList: mocks.stationCashList,
+    meterPeriodList: mocks.meterPeriodList,
     aggregateTotals: mocks.aggregateTotals,
     bizTypeList: mocks.bizTypeList,
     partyCategoryList: mocks.partyCategoryList,
@@ -152,10 +154,28 @@ const TYPE_DICT = [
   { code: "XM", label: "项目公司" },
 ];
 
-function seed(over: Partial<Record<"arap" | "pl" | "station" | "totals", unknown>> = {}) {
+/** 计量侧一行：电量 600、电费 360.00 元、分成 144.00 元（都是后端视图原值） */
+const METER: MeterPeriodRow = {
+  meterNo: "2026-01",
+  projectCode: "GY-2026-001",
+  period: "2026-11",
+  prevReading: 1000,
+  currReading: 1600,
+  ratio: 1,
+  price: 0.6,
+  quantity: 600,
+  amountCents: 36000,
+  shareRatio: 0.4,
+  shareCents: 14400,
+};
+
+function seed(
+  over: Partial<Record<"arap" | "pl" | "station" | "meters" | "totals", unknown>> = {},
+) {
   mocks.counterpartyArapList.mockResolvedValue(over.arap ?? [ARAP]);
   mocks.projectPlList.mockResolvedValue(over.pl ?? [PL]);
   mocks.stationCashList.mockResolvedValue(over.station ?? [STATION]);
+  mocks.meterPeriodList.mockResolvedValue(over.meters ?? [METER]);
   mocks.aggregateTotals.mockResolvedValue(over.totals ?? TOTALS);
   mocks.partyCategoryList.mockResolvedValue(CATEGORY_DICT);
   mocks.projectTypeList.mockResolvedValue(TYPE_DICT);
@@ -232,6 +252,28 @@ describe("核算页：取数与三段式结构", () => {
     // paybackBp = null → 「—」
     const pctCells = wrapper.findAll("td.num").map((c) => c.text());
     expect(pctCells).toContain("—");
+  });
+
+  it("电站电费段接 meter_period_list 真数据：表号/期间/电量/电费/分成，并写明与单据的关系", async () => {
+    const wrapper = await mountPage();
+    await clickTab(wrapper, "电站电费");
+
+    // 切 tab 会重载一次（watch），这里只要求确实取过读数、且期间参数跟着走
+    expect(mocks.meterPeriodList).toHaveBeenCalled();
+    const table = wrapper.find(".av-meter-table");
+    expect(table.exists(), "电站电费段应有「电表读数（计量侧）」表").toBe(true);
+    const text = table.text();
+    expect(text).toContain("2026-01"); // 表号
+    expect(text).toContain("2026-11"); // 期间
+    expect(text).toContain("600"); // 电量（视图原值，前端不重算）
+    expect(text).toContain("360.00"); // 电费 36000 分
+    expect(text).toContain("144.00"); // 分成 14400 分
+
+    // 两侧关系必须写明：读数=计量侧、单据=应收侧、同一笔电费不再进项目毛利
+    const note = wrapper.find(".av-meters").text();
+    expect(note).toContain("计量侧");
+    expect(note).toContain("应收侧");
+    expect(note).toContain("不会");
   });
 
   it("毛利率为 null（收入 0）时显示「—」并带说明 title", async () => {

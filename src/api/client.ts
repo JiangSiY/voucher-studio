@@ -1634,15 +1634,143 @@ export interface DictOption {
 }
 
 /**
- * 电表期间（P3 才建 `meters` / `meter_readings` 表）。
- * 命令已注册，P2 期间**固定返回错误** `code="not_implemented"`（不是空数组、不是 500），
- * 前端按错误处理显示「待 P3」即可；这里先把形状对齐，避免 P3 再改一遍前端。
+ * 电表（P3）：`meter_list` 每行 = 电表字段 + 读数统计
+ * （`readingCount` / `lastPeriod` 由服务层一条聚合给出，前端不数）。
+ */
+export interface Meter {
+  id: string;
+  meterNo: string;
+  projectCode: string;
+  /** 电价（元/度）；`null` = 未定价，此时录读数会被后端拒 */
+  price: number | null;
+  /** 互感器倍率，恒 > 0 */
+  ratio: number;
+  readCycle: string;
+  status: string;
+  remark: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 电表 + 读数统计（列表页显示「已录 N 期 / 最近期间」） */
+export interface MeterListItem extends Meter {
+  readingCount: number;
+  /** 最近一期账期 `YYYY-MM`；没有读数时为 `null` */
+  lastPeriod: string | null;
+}
+
+export interface MeterListResult {
+  meters: MeterListItem[];
+}
+
+export interface MeterListFilter {
+  projectCode?: string;
+  status?: string;
+  limit?: number;
+}
+
+/** 建电表入参：`ratio` 缺省 1、`status` 缺省 `active`、`readCycle` 缺省 `month`（服务层定） */
+export interface MeterInput {
+  meterNo: string;
+  projectCode: string;
+  price?: number;
+  ratio?: number;
+  readCycle?: string;
+  remark?: string;
+}
+
+/** 改电表：只给要改的字段，没给的保持原值（命令层负责填旧值，不会把电价清空） */
+export interface MeterUpdateInput {
+  id: string;
+  meterNo?: string;
+  projectCode?: string;
+  price?: number;
+  ratio?: number;
+  readCycle?: string;
+  status?: string;
+  remark?: string;
+}
+
+/** 一条读数（含录入时的快照：电价 / 倍率 / 分成比例，之后改电表不影响已录的期） */
+export interface MeterReading {
+  id: string;
+  meterId: string;
+  /** 账期 `YYYY-MM` */
+  period: string;
+  prevReading: number;
+  currReading: number;
+  priceSnapshot: number;
+  ratioSnapshot: number;
+  shareRatio: number;
+  /** 这条读数自动生成的电费应收单；正常流程下必非空 */
+  documentId: string | null;
+  voucherId: number | null;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeterReadingListResult {
+  readings: MeterReading[];
+}
+
+/**
+ * 录 / 改读数的结果：读数 + 视图派生的三个值。
+ * `quantity`（电量）、`amountCents`（电费）、`shareCents`（分成）**全是后端
+ * `v_meter_period` 的原值**，前端只格式化、不乘电价、不乘倍率、不算分成。
+ */
+export interface MeterReadingView {
+  reading: MeterReading;
+  quantity: number;
+  amountCents: number;
+  shareCents: number;
+}
+
+/** 读数列表筛选：四个条件全部在后端 SQL 下推，前端不做内存过滤、不截断 */
+export interface MeterReadingFilter {
+  meterId?: string;
+  meterNo?: string;
+  projectCode?: string;
+  /** 账期区间起点（**含该月**），`YYYY-MM` */
+  from?: string;
+  /** 账期区间终点，**含该月**（与 `meter_period_list` 的 `to` 同语义；不要再自己加一个月） */
+  to?: string;
+  /** 单个账期（`YYYY-MM`，精确） */
+  period?: string;
+  limit?: number;
+}
+
+/**
+ * 录 / 改写数入参（同表同月唯一，已存在则改）。
+ *
+ * **不要带 `price` / `ratio` / `shareRatio`**：三者是录入时的快照，只由电表与电站决定；
+ * 后端见到这几个字段会直接报 `invalid_args` 并指路（改价请走 `meterUpdate`）。
+ */
+export interface MeterReadingUpsertInput {
+  meterId: string;
+  /** 账期 `YYYY-MM` */
+  period: string;
+  prevReading: number;
+  currReading: number;
+  /** **必传**：电费单要挂在具体客户/单位上，服务层不给默认值 */
+  partyCode: string;
+  note?: string;
+}
+
+/**
+ * 电表期间（`v_meter_period`）：电量 / 电费 / 分成三值都是视图原值。
+ * P3 起是真数据（`bdfb39d` 前固定 `not_implemented`）。
  */
 export interface MeterPeriodFilter {
   meterNo?: string;
   projectCode?: string;
-  /** `YYYY-MM` */
+  /** 账期起点（含所在月），`YYYY-MM` 或 `YYYY-MM-DD` */
+  from?: string;
+  /** 账期终点，**含该月**（`YYYY-MM` 视为整月含）——后端按整月口径收口，前端不再加一个月 */
+  to?: string;
+  /** 单个账期 `YYYY-MM`（与 from/to 二选一） */
   period?: string;
+  limit?: number;
 }
 
 export interface MeterPeriodRow {
@@ -1889,7 +2017,25 @@ export const api = {
   projectTypeList: () => invoke<DictOption[]>("project_type_list", {}),
   /** 业务类型 / 库存子类型白名单（真源在 Rust `schema.rs`，前端不手抄） */
   bizTypeList: () => invoke<BizTypeList>("biz_type_list", {}),
-  /** 电表期间（P3 前固定 `not_implemented`；调用方按错误处理，别当空数组） */
+
+  // ---- P3：电表与电费读数（电量 / 电费 / 分成只在 `v_meter_period` 里算，前端不重算） ----
+  /** 电表列表：`readingCount` / `lastPeriod` 由服务层一条聚合给出（无 N+1） */
+  meterList: (filter: MeterListFilter = {}) => invoke<MeterListResult>("meter_list", { ...filter }),
+  meterCreate: (input: MeterInput) => invoke<Meter>("meter_create", { ...input }),
+  /** 改电表：只传要改的字段（没传的由命令层填旧值，不会把电价/状态清空） */
+  meterUpdate: (input: MeterUpdateInput) => invoke<Meter>("meter_update", { ...input }),
+  /** 停用：写 `status='inactive'`，不物理删（历史读数与它开的电费单还挂着） */
+  meterDeactivate: (id: string) => invoke<Meter>("meter_deactivate", { id }),
+  /** 读数列表：电表/电站/账期/区间四个条件全在后端下推，前端不再过滤 */
+  meterReadingList: (filter: MeterReadingFilter = {}) =>
+    invoke<MeterReadingListResult>("meter_reading_list", { ...filter }),
+  /** 录 / 改读数：同一事务里开电费应收单并回填 `documentId`（前端不建单、不拼金额） */
+  meterReadingUpsert: (input: MeterReadingUpsertInput) =>
+    invoke<MeterReadingView>("meter_reading_upsert", { ...input }),
+  /** 删读数：未核销会连它生成的单据一起删；已核销后端拒绝（原文透出，不要自己改文案） */
+  meterReadingDelete: (id: string) =>
+    invoke<{ deleted: boolean; id: string }>("meter_reading_delete", { id }),
+  /** 电表期间（真数据）：一行一期，电量/电费/分成都是 `v_meter_period` 原值 */
   meterPeriodList: (filter: MeterPeriodFilter = {}) =>
     invoke<MeterPeriodRow[]>("meter_period_list", { ...filter }),
 

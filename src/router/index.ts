@@ -4,9 +4,10 @@ import { useSessionStore } from "../stores/session";
 
 /**
  * 路由表：
- * - 六个固定页签：/workbench、/data、/reconcile、/accounting-views、/accounting、/master-data
+ * - 七个固定页签：/workbench、/data、/reconcile、/accounting-views、/meters、/accounting、/master-data
  *   （批一新增主数据页：七类单据的「对方」「项目」都要引用它；
- *    P2 新增核算页：往来应收应付 / 项目毛利 / 电站电费三块只读聚合）；
+ *    P2 新增核算页：往来应收应付 / 项目毛利 / 电站电费三块只读聚合；
+ *    P3 新增电表页：电表台账 + 按月读数（电量/电费/分成由 v_meter_period 算））；
  * - 辅助功能全部改 URL 驱动的弹层（?modal=settings|backup|export|duplicates|help）；
  * - 旧路由全部做重定向，书签/深链不断。
  */
@@ -53,6 +54,12 @@ export const router = createRouter({
           name: "accountingViews",
           component: () => import("../pages/AccountingViewsPage.vue"),
           meta: { title: "核算" },
+        },
+        {
+          path: "meters",
+          name: "meters",
+          component: () => import("../pages/MeterPage.vue"),
+          meta: { title: "电表" },
         },
         {
           path: "master-data",

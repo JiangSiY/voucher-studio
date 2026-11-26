@@ -1,0 +1,355 @@
+// @vitest-environment jsdom
+/**
+ * 电表页（P3）单测：电表清单统计、按月录读数、往来对象必填、生成单号、删除确认与后端拒绝原文。
+ *
+ * 守的是一条铁律：**电量 / 电费 / 分成只显示后端返回值**（`v_meter_period` 与
+ * `meter_reading_upsert` 的结果），前端不乘电价、不乘倍率、不自己算分成。
+ */
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type {
+  MeterListItem,
+  MeterPeriodRow,
+  MeterReading,
+  MeterReadingView,
+  Party,
+  ProjectMaster,
+} from "../../api/client";
+
+const mocks = vi.hoisted(() => ({
+  meterList: vi.fn(),
+  meterCreate: vi.fn(),
+  meterUpdate: vi.fn(),
+  meterDeactivate: vi.fn(),
+  meterReadingList: vi.fn(),
+  meterReadingUpsert: vi.fn(),
+  meterReadingDelete: vi.fn(),
+  meterPeriodList: vi.fn(),
+  partyList: vi.fn(),
+  projectMasterList: vi.fn(),
+}));
+
+vi.mock("../../api/client", () => ({
+  api: {
+    meterList: mocks.meterList,
+    meterCreate: mocks.meterCreate,
+    meterUpdate: mocks.meterUpdate,
+    meterDeactivate: mocks.meterDeactivate,
+    meterReadingList: mocks.meterReadingList,
+    meterReadingUpsert: mocks.meterReadingUpsert,
+    meterReadingDelete: mocks.meterReadingDelete,
+    meterPeriodList: mocks.meterPeriodList,
+    partyList: mocks.partyList,
+    projectMasterList: mocks.projectMasterList,
+  },
+}));
+
+import MeterPage from "../MeterPage.vue";
+
+const METER: MeterListItem = {
+  id: "mtr-1",
+  meterNo: "2026-01",
+  projectCode: "GY-2026-001",
+  price: 0.6,
+  ratio: 1,
+  readCycle: "month",
+  status: "active",
+  remark: "",
+  createdAt: "2026-11-01T00:00:00.000Z",
+  updatedAt: "2026-11-01T00:00:00.000Z",
+  readingCount: 3,
+  lastPeriod: "2026-11",
+};
+
+const METER_OFF: MeterListItem = {
+  ...METER,
+  id: "mtr-2",
+  meterNo: "2026-02",
+  status: "inactive",
+  readingCount: 0,
+  lastPeriod: null,
+};
+
+/** 计量侧一行：电量 600、电费 360.00 元、分成 144.00 元——全部来自 `v_meter_period` */
+const PERIOD: MeterPeriodRow = {
+  meterNo: "2026-01",
+  projectCode: "GY-2026-001",
+  period: "2026-11",
+  prevReading: 1000,
+  currReading: 1600,
+  ratio: 1,
+  price: 0.6,
+  quantity: 600,
+  amountCents: 36000,
+  shareRatio: 0.4,
+  shareCents: 14400,
+};
+
+const READING: MeterReading = {
+  id: "rdg-1",
+  meterId: "mtr-1",
+  period: "2026-11",
+  prevReading: 1000,
+  currReading: 1600,
+  priceSnapshot: 0.6,
+  ratioSnapshot: 1,
+  shareRatio: 0.4,
+  documentId: "doc-abc123",
+  voucherId: null,
+  note: "",
+  createdAt: "2026-11-26T00:00:00.000Z",
+  updatedAt: "2026-11-26T00:00:00.000Z",
+};
+
+const VIEW: MeterReadingView = {
+  reading: READING,
+  quantity: 600,
+  amountCents: 36000,
+  shareCents: 14400,
+};
+
+const PARTY: Party = {
+  id: "p-1",
+  code: "08-001",
+  name: "蒋永辉",
+  category: "08",
+  categoryLabel: "职员",
+  roles: ["business"],
+  legacyKisCode: null,
+  shortName: "",
+  taxNo: "",
+  contact: "",
+  address: "",
+  remark: "",
+  status: "active",
+  createdAt: "2026-11-01T00:00:00.000Z",
+  updatedAt: "2026-11-01T00:00:00.000Z",
+};
+
+const PROJECT: ProjectMaster = {
+  id: "prj-1",
+  code: "GY-2026-001",
+  name: "安国市津桓商贸有限公司",
+  type: "GY",
+  typeLabel: "工商业安装",
+  year: 2026,
+  parentCode: null,
+  legacyKisCode: null,
+  capacityKw: 120,
+  componentSpec: "",
+  hasStorage: false,
+  signDate: null,
+  completeDate: null,
+  contractAmountCents: null,
+  address: "",
+  contact: "",
+  contactPhone: "",
+  bizOwner: "",
+  customerCode: "",
+  remark: "",
+  status: "active",
+  createdAt: "2026-11-01T00:00:00.000Z",
+  updatedAt: "2026-11-01T00:00:00.000Z",
+};
+
+function currentPeriod(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function seed(over: Partial<Record<"meters" | "periods" | "readings", unknown>> = {}) {
+  mocks.meterList.mockResolvedValue({ meters: over.meters ?? [METER] });
+  mocks.meterPeriodList.mockResolvedValue(over.periods ?? [PERIOD]);
+  mocks.meterReadingList.mockResolvedValue({ readings: over.readings ?? [READING] });
+  mocks.meterReadingUpsert.mockResolvedValue(VIEW);
+  mocks.meterReadingDelete.mockResolvedValue({ deleted: true, id: "rdg-1" });
+  mocks.partyList.mockResolvedValue([PARTY]);
+  mocks.projectMasterList.mockResolvedValue([PROJECT]);
+}
+
+async function mountPage() {
+  const wrapper = mount(MeterPage);
+  await flushPromises();
+  return wrapper;
+}
+
+type Wrapper = Awaited<ReturnType<typeof mountPage>>;
+
+async function fillReadings(wrapper: Wrapper, prev: string, curr: string): Promise<void> {
+  await wrapper.find('input[aria-label="上期读数"]').setValue(prev);
+  await wrapper.find('input[aria-label="本期读数"]').setValue(curr);
+}
+
+async function chooseParty(wrapper: Wrapper, code = "08-001"): Promise<void> {
+  await wrapper.find('select[aria-label="往来对象"]').setValue(code);
+}
+
+function saveButton(wrapper: Wrapper) {
+  return wrapper.findAll("button").find((b) => b.text() === "保存读数")!;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  seed();
+});
+
+describe("电表页：清单与读数统计", () => {
+  it("左栏列出电表（表号/电站/电价/倍率/已录 N 期/最近期间/状态）", async () => {
+    const wrapper = await mountPage();
+
+    expect(mocks.meterList).toHaveBeenCalledTimes(1);
+    const text = wrapper.find(".mp-list").text();
+    expect(text).toContain("2026-01");
+    expect(text).toContain("GY-2026-001");
+    expect(text).toContain("0.6 元/度");
+    expect(text).toContain("3 期"); // readingCount 原样展示，前端不数
+    expect(text).toContain("2026-11"); // lastPeriod
+    expect(text).toContain("在用");
+  });
+
+  it("停用的表显示「停用」且不给「停用」按钮", async () => {
+    seed({ meters: [METER_OFF] });
+    const wrapper = await mountPage();
+
+    expect(wrapper.find(".mp-list").text()).toContain("停用");
+    const buttons = wrapper.findAll(".mp-detail button").map((b) => b.text());
+    expect(buttons).not.toContain("停用");
+  });
+});
+
+describe("电表页：录读数", () => {
+  it("账期默认本月，未选往来对象时保存按钮禁用并说明原因", async () => {
+    const wrapper = await mountPage();
+
+    const periodInput = wrapper.find('input[aria-label="账期"]');
+    expect((periodInput.element as HTMLInputElement).value).toBe(currentPeriod());
+
+    await fillReadings(wrapper, "1000", "1600");
+    expect(saveButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("往来对象必填");
+  });
+
+  it("选好往来对象与读数后可提交，且提交载荷不带 price/ratio/shareRatio", async () => {
+    const wrapper = await mountPage();
+    await fillReadings(wrapper, "1000", "1600");
+    await chooseParty(wrapper);
+    await flushPromises();
+
+    expect(saveButton(wrapper).attributes("disabled")).toBeUndefined();
+    await wrapper.find(".mp-form").trigger("submit");
+    await flushPromises();
+
+    const arg = mocks.meterReadingUpsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({
+      meterId: "mtr-1",
+      period: currentPeriod(),
+      prevReading: 1000,
+      currReading: 1600,
+      partyCode: "08-001",
+    });
+    // 快照只由电表与电站决定：前端一个都不发（后端见到会直接拒）
+    expect(arg.price).toBeUndefined();
+    expect(arg.ratio).toBeUndefined();
+    expect(arg.shareRatio).toBeUndefined();
+  });
+
+  it("提交成功后显示生成的单据号与电量/电费/分成三值，分成处写明「只计算，不建单据」", async () => {
+    mocks.meterReadingUpsert.mockResolvedValue({
+      ...VIEW,
+      reading: { ...READING, period: currentPeriod() },
+    });
+    const wrapper = await mountPage();
+    await fillReadings(wrapper, "1000", "1600");
+    await chooseParty(wrapper);
+    await wrapper.find(".mp-form").trigger("submit");
+    await flushPromises();
+
+    const result = wrapper.find(".mp-result");
+    expect(result.exists()).toBe(true);
+    const text = result.text();
+    expect(text).toContain("已生成电费应收单");
+    expect(text).toContain("doc-abc123");
+    expect(text).toContain("600"); // 电量：后端原值
+    expect(text).toContain("360.00"); // 电费 36000 分
+    expect(text).toContain("144.00"); // 分成 14400 分
+    expect(text).toContain("只计算，不建单据");
+  });
+
+  it("后端拒绝（如电表未定价）时原样展示原文", async () => {
+    mocks.meterReadingUpsert.mockRejectedValue({
+      code: "invalid_args",
+      message: "无效操作: 电表 2026-01 还没定价，不能录读数；请先在电表资料里填电价（元/度）",
+    });
+    const wrapper = await mountPage();
+    await fillReadings(wrapper, "1000", "1600");
+    await chooseParty(wrapper);
+    await wrapper.find(".mp-form").trigger("submit");
+    await flushPromises();
+
+    const error = wrapper.find(".mp-form .mp-error");
+    expect(error.exists()).toBe(true);
+    expect(error.text()).toContain("还没定价");
+    expect(wrapper.find(".mp-result").exists()).toBe(false);
+  });
+});
+
+describe("电表页：快照与删除", () => {
+  it("快照区只读显示电价与倍率，表单里没有可改电价/倍率的输入", async () => {
+    const wrapper = await mountPage();
+
+    const snapshot = wrapper.find(".mp-snapshot").text();
+    expect(snapshot).toContain("0.6 元/度");
+    expect(snapshot).toContain("倍率");
+    expect(snapshot).toContain("快照");
+
+    const labels = wrapper.findAll(".mp-form input").map((i) => i.attributes("aria-label"));
+    expect(labels).not.toContain("电价");
+    expect(labels).not.toContain("倍率");
+  });
+
+  it("删除确认框写明「未核销连单一起删 / 已核销拒删」，确认后删读数", async () => {
+    const wrapper = await mountPage();
+    const del = wrapper.findAll("button").find((b) => b.text() === "删除")!;
+    await del.trigger("click");
+
+    const confirm = wrapper.find(".mp-confirm");
+    expect(confirm.exists()).toBe(true);
+    const text = confirm.text();
+    expect(text).toContain("一起删");
+    expect(text).toContain("未核销");
+    expect(text).toContain("已核销");
+    expect(text).toContain("doc-abc123");
+
+    const ok = confirm.findAll("button").find((b) => b.text() === "确认删除")!;
+    await ok.trigger("click");
+    await flushPromises();
+    expect(mocks.meterReadingDelete).toHaveBeenCalledWith("rdg-1");
+  });
+
+  it("已核销被后端拒绝时，拒绝原文显示在确认框里（不改写成别的话）", async () => {
+    mocks.meterReadingDelete.mockRejectedValue({
+      code: "invalid_args",
+      message:
+        "无效操作: 电表 2026-01 的 2026-11 读数已开的电费单已核销 36000 分（360.00 元），不能删读数；请先反核销，再删读数",
+    });
+    const wrapper = await mountPage();
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text() === "删除")!
+      .trigger("click");
+    await wrapper
+      .find(".mp-confirm")
+      .findAll("button")
+      .find((b) => b.text() === "确认删除")!
+      .trigger("click");
+    await flushPromises();
+
+    const error = wrapper.find(".mp-confirm .mp-error");
+    expect(error.exists()).toBe(true);
+    expect(error.text()).toContain("已核销 36000 分");
+    expect(error.text()).toContain("请先反核销");
+    // 失败时确认框仍在（可以取消，不会静默关掉）
+    expect(wrapper.find(".mp-confirm").exists()).toBe(true);
+  });
+});
