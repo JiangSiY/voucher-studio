@@ -512,6 +512,8 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         "meter_period_list" => aggregate::meter_period_list(ctx, input(&args)?)?,
         "aggregate_totals" => aggregate::totals(ctx)?,
         "biz_type_list" => aggregate::biz_type_list()?,
+        "party_category_list" => aggregate::party_category_list()?,
+        "project_type_list" => aggregate::project_type_list()?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 

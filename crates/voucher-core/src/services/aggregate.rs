@@ -12,12 +12,44 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::services::{parties, projects};
 use crate::{CoreError, Result};
 
 /// 往来/项目/电站列表的缺省条数
 const DEFAULT_LIMIT: usize = 500;
 /// 列表条数上限
 const MAX_LIMIT: usize = 2000;
+
+/// 字典项：`code` 是落库与筛选用的码，`label` 是给人看的名字。
+///
+/// 前端下拉一律从这里取，**不许自己抄一份**——B2 的成因就是视图早就有
+/// `category_label`，却没人取，前端只好硬编码，结果 11 项里 8 项标签错。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictOption {
+    pub code: String,
+    pub label: String,
+}
+
+fn dict_from(table: &[(&'static str, &'static str)]) -> Vec<DictOption> {
+    table
+        .iter()
+        .map(|(code, label)| DictOption {
+            code: (*code).to_string(),
+            label: (*label).to_string(),
+        })
+        .collect()
+}
+
+/// 往来类别字典（11 项），标签直接取自 `parties::CATEGORIES`——全仓仅此一份定义。
+pub fn party_categories() -> Vec<DictOption> {
+    dict_from(parties::CATEGORIES)
+}
+
+/// 项目类型字典（7 项），标签直接取自 `projects::TYPES`——全仓仅此一份定义。
+pub fn project_types() -> Vec<DictOption> {
+    dict_from(projects::TYPES)
+}
 
 /// 期间窗口（闭开区间 `[from, to)`；ISO 日期 `YYYY-MM-DD` 或 `YYYY-MM`，`None` = 不限）
 ///
@@ -138,6 +170,8 @@ pub struct ArapRow {
     pub party_code: String,
     pub party_name: String,
     pub category: String,
+    /// 类别名（与 `category` 码同源，取自视图 `v_counterparty_arap.category_label`）
+    pub category_label: String,
     pub receivable_cents: i64,
     pub receivable_adj_cents: i64,
     pub received_cents: i64,
@@ -175,7 +209,7 @@ pub fn counterparty_arap(conn: &Connection, filter: &ArapFilter) -> Result<Vec<A
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let sql = "SELECT party_code, party_name, category,
+    let sql = "SELECT party_code, party_name, category, category_label,
                       receivable_cents, receivable_adj_cents, received_cents,
                       receivable_unsettled_cents, receivable_docs, receivable_open_docs,
                       payable_cents, payable_adj_cents, paid_cents,
@@ -191,19 +225,20 @@ pub fn counterparty_arap(conn: &Connection, filter: &ArapFilter) -> Result<Vec<A
             party_code: r.get(0)?,
             party_name: r.get(1)?,
             category: r.get(2)?,
-            receivable_cents: r.get(3)?,
-            receivable_adj_cents: r.get(4)?,
-            received_cents: r.get(5)?,
-            receivable_unsettled_cents: r.get(6)?,
-            receivable_docs: r.get(7)?,
-            receivable_open_docs: r.get(8)?,
-            payable_cents: r.get(9)?,
-            payable_adj_cents: r.get(10)?,
-            paid_cents: r.get(11)?,
-            payable_unsettled_cents: r.get(12)?,
-            payable_docs: r.get(13)?,
-            payable_open_docs: r.get(14)?,
-            net_unsettled_cents: r.get(15)?,
+            category_label: r.get(3)?,
+            receivable_cents: r.get(4)?,
+            receivable_adj_cents: r.get(5)?,
+            received_cents: r.get(6)?,
+            receivable_unsettled_cents: r.get(7)?,
+            receivable_docs: r.get(8)?,
+            receivable_open_docs: r.get(9)?,
+            payable_cents: r.get(10)?,
+            payable_adj_cents: r.get(11)?,
+            paid_cents: r.get(12)?,
+            payable_unsettled_cents: r.get(13)?,
+            payable_docs: r.get(14)?,
+            payable_open_docs: r.get(15)?,
+            net_unsettled_cents: r.get(16)?,
             period_receivable_cents: 0,
             period_received_cents: 0,
             period_payable_cents: 0,

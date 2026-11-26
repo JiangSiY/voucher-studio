@@ -171,7 +171,7 @@ fn project_pl_excludes_electricity_and_reports_gross_profit() {
     // 电费不进项目收入（方案 Q2 的拍板结论），单独进电站页
     create_doc(&ctx, "receivable", "电费", 50_000);
 
-    let rows = call(&ctx, "project_pl_list", json!({ "type": "GY" })).expect("项目毛利失败");
+    let rows = call(&ctx, "project_pl_list", json!({ "typeCode": "GY" })).expect("项目毛利失败");
     let row = rows
         .as_array()
         .expect("项目毛利应为数组")
@@ -346,4 +346,201 @@ fn payment_list_filters_by_voucher_id() {
 
     let all = call(&ctx, "payment_list", json!({})).expect("无过滤列表失败");
     assert_eq!(all.as_array().unwrap().len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// B2 收口：词表下沉后端（`party_category_list` / `project_type_list`）
+// 与筛选真正生效（`typeCode`、`category`）——这三条要能拦住 B1/B2 那类错。
+// ---------------------------------------------------------------------------
+
+/// 后端下发的 11 个类别：码与标签都必须与主数据常量逐字一致。
+///
+/// 刻意把期望值写死在测试里：这份词表是**对外契约**，改了就得连测试一起改，
+/// 而不是像 B2 那样前后各抄一份、错了也无人发现。
+const EXPECTED_CATEGORIES: &[(&str, &str)] = &[
+    ("01", "工商业客户-企业"),
+    ("02", "工商业客户-个人"),
+    ("03", "施工"),
+    ("04", "业务"),
+    ("05", "供应商"),
+    ("06", "资方/品牌方"),
+    ("07", "电网公司"),
+    ("08", "职员"),
+    ("09", "户用EPC分包"),
+    ("10", "其他"),
+    ("11", "银行/金融机构"),
+];
+
+const EXPECTED_PROJECT_TYPES: &[(&str, &str)] = &[
+    ("GY", "工商业安装"),
+    ("ZC", "自持项目"),
+    ("CQ", "电站长期经营权"),
+    ("DQ", "电站短期经营权"),
+    ("DL", "户用代理"),
+    ("HZ", "合资项目"),
+    ("XM", "项目公司"),
+];
+
+#[test]
+fn party_category_list_exposes_backend_taxonomy() {
+    let (_dir, ctx) = ctx();
+    let items = call(&ctx, "party_category_list", json!({})).expect("类别字典失败");
+    let items = items.as_array().expect("应为数组");
+    assert_eq!(items.len(), 11, "主数据类别是 11 类");
+    for (i, (code, label)) in EXPECTED_CATEGORIES.iter().enumerate() {
+        assert_eq!(items[i]["code"], *code, "第 {i} 项码");
+        assert_eq!(items[i]["label"], *label, "第 {i} 项标签（码 {code}）");
+    }
+}
+
+#[test]
+fn project_type_list_exposes_backend_taxonomy() {
+    let (_dir, ctx) = ctx();
+    let items = call(&ctx, "project_type_list", json!({})).expect("项目类型字典失败");
+    let items = items.as_array().expect("应为数组");
+    assert_eq!(items.len(), 7, "项目类型是 7 类");
+    for (i, (code, label)) in EXPECTED_PROJECT_TYPES.iter().enumerate() {
+        assert_eq!(items[i]["code"], *code, "第 {i} 项码");
+        assert_eq!(items[i]["label"], *label, "第 {i} 项标签（码 {code}）");
+    }
+    // B3 的直接回归：CQ 不是「村企」
+    let cq = items.iter().find(|v| v["code"] == "CQ").expect("缺 CQ");
+    assert_eq!(cq["label"], "电站长期经营权", "CQ 必须由后端定名");
+}
+
+#[test]
+fn arap_row_carries_category_label_consistent_with_code() {
+    let (_dir, ctx) = ctx();
+    // 01-001 企业客户、02-001 个人客户，两类各一张单
+    call(
+        &ctx,
+        "document_create",
+        json!({
+            "direction": "receivable",
+            "bizType": "工程款",
+            "docDate": "2026-11-01",
+            "partyCode": "01-001",
+            "amountCents": 10_000,
+        }),
+    )
+    .expect("建单 01 失败");
+    call(
+        &ctx,
+        "document_create",
+        json!({
+            "direction": "receivable",
+            "bizType": "工程款",
+            "docDate": "2026-11-01",
+            "partyCode": "02-001",
+            "amountCents": 20_000,
+        }),
+    )
+    .expect("建单 02 失败");
+
+    let dict = call(&ctx, "party_category_list", json!({})).expect("类别字典失败");
+    let dict = dict.as_array().expect("应为数组");
+
+    let rows = call(&ctx, "counterparty_arap_list", json!({})).expect("ARAP 失败");
+    let rows = rows.as_array().expect("ARAP 应为数组");
+    assert!(!rows.is_empty(), "种子 74 个往来对象，不应为空");
+
+    for row in rows {
+        let code = row["category"].as_str().expect("缺 category");
+        let label = row["categoryLabel"]
+            .as_str()
+            .expect("ArapRow 必须带 categoryLabel（B2 根因）");
+        let expected = dict
+            .iter()
+            .find(|d| d["code"] == code)
+            .unwrap_or_else(|| panic!("类别码 {code} 不在后端字典里"));
+        assert_eq!(
+            label,
+            expected["label"].as_str().unwrap(),
+            "往来 {} 的 categoryLabel 与类别码 {code} 不一致",
+            row["partyCode"]
+        );
+        assert_ne!(label, code, "标签不能退化成码（前端会显示「02」）");
+    }
+
+    // B2 里错得最狠的一条：02 曾经被前端叫「供应商」
+    let personal = rows
+        .iter()
+        .find(|r| r["partyCode"] == "02-001")
+        .expect("缺 02-001 行");
+    assert_eq!(personal["categoryLabel"], "工商业客户-个人");
+}
+
+#[test]
+fn project_pl_filters_by_type_code_and_excludes_other_types() {
+    let (_dir, ctx) = ctx();
+    // 两种类型各挂一张单：GY（工商业安装）与 ZC（自持项目）
+    for (project, cents) in [("GY-2026-001", 100_000_i64), ("ZC-2026-001", 60_000)] {
+        call(
+            &ctx,
+            "document_create",
+            json!({
+                "direction": "receivable",
+                "bizType": "工程款",
+                "docDate": "2026-11-01",
+                "partyCode": "01-001",
+                "projectCode": project,
+                "amountCents": cents,
+            }),
+        )
+        .unwrap_or_else(|e| panic!("建单 {project} 失败：{}", e.message));
+    }
+
+    // 不带筛选：两种类型都在（证明后面的「只剩 GY」不是空列表假绿）
+    let all = call(&ctx, "project_pl_list", json!({})).expect("全量项目毛利失败");
+    let all = all.as_array().expect("应为数组");
+    assert!(
+        all.iter().any(|r| r["projectCode"] == "ZC-2026-001"),
+        "不筛选时应含 ZC-2026-001"
+    );
+
+    // S3：`typeCode` 筛选必须真的过滤，而不只是「碰巧第一行对」
+    let gy =
+        call(&ctx, "project_pl_list", json!({ "typeCode": "GY" })).expect("按 typeCode 筛选失败");
+    let gy = gy.as_array().expect("应为数组");
+    assert!(!gy.is_empty(), "GY 有 37 个种子项目，不应为空");
+    assert!(
+        !gy.iter().any(|r| r["projectCode"] == "ZC-2026-001"),
+        "选了 GY 却回了 ZC——筛选键被静默丢弃（B1）"
+    );
+    for row in gy {
+        let code = row["projectCode"].as_str().expect("缺 projectCode");
+        assert!(code.starts_with("GY-"), "非 GY 项目混入：{code}");
+        assert_eq!(row["type"], "GY", "type 字段应为 GY：{code}");
+    }
+}
+
+#[test]
+fn counterparty_arap_filters_by_category() {
+    let (_dir, ctx) = ctx();
+    for party in ["01-001", "02-001"] {
+        call(
+            &ctx,
+            "document_create",
+            json!({
+                "direction": "receivable",
+                "bizType": "工程款",
+                "docDate": "2026-11-01",
+                "partyCode": party,
+                "amountCents": 10_000,
+            }),
+        )
+        .unwrap_or_else(|e| panic!("建单 {party} 失败：{}", e.message));
+    }
+
+    let rows =
+        call(&ctx, "counterparty_arap_list", json!({ "category": "02" })).expect("按类别筛选失败");
+    let rows = rows.as_array().expect("应为数组");
+    assert!(!rows.is_empty(), "02 类有种子对象，不应为空");
+    for row in rows {
+        assert_eq!(row["category"], "02", "选 02 却回了别的类别");
+    }
+    assert!(
+        !rows.iter().any(|r| r["partyCode"] == "01-001"),
+        "选 02 却回了 01-001——类别筛选没生效"
+    );
 }

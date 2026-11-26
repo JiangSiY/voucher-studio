@@ -57,3 +57,16 @@ pub fn biz_type_list() -> ApiResult<Value> {
         "stockSubTypes": STOCK_SUB_TYPES,
     }))
 }
+
+/// 往来类别字典（11 项 `code` + `label`）。
+///
+/// 标签由服务层从 `parties::CATEGORIES` 取出（`dict_from` 只做结构转换），
+/// 本层不碰词表——这正是 B2「下拉 8 项标签错」的修法：全仓只有一份定义。
+pub fn party_category_list() -> ApiResult<Value> {
+    to_value(svc::party_categories())
+}
+
+/// 项目类型字典（7 项 `code` + `label`，如 `CQ` → 电站长期经营权）。
+pub fn project_type_list() -> ApiResult<Value> {
+    to_value(svc::project_types())
+}
