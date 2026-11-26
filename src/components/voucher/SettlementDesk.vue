@@ -23,6 +23,8 @@ import { api } from "../../api/client";
 import type {
   AllocationInput,
   DocumentDetail,
+  DocumentInput,
+  DocumentRecord,
   DocumentView,
   PaymentInput,
   PaymentView,
@@ -66,6 +68,12 @@ const bizType = ref("业务");
 /** 候选单据的本次核销金额（元，输入框原文，按 docId 存） */
 const allocs = ref<Record<string, string>>({});
 const revoking = ref("");
+
+/** 调整额区：默认折叠，展开后才显示两个输入（改的是单据上的 adj，不是本次核销） */
+const adjOpen = ref(false);
+const adjText = ref("");
+const adjReasonText = ref("");
+const adjBusy = ref(false);
 
 const isPayable = computed(() => direction.value === "payable");
 
@@ -137,6 +145,41 @@ const availableCents = computed(() => budgetCents.value - allocatedCents.value);
 const overAllocated = computed(() => allocatedCents.value > budgetCents.value);
 
 const ownSettlements = computed<Settlement[]>(() => ownDetail.value?.settlements ?? []);
+/** 本凭证单据的整行（改单要把整份 DocumentInput 回传，服务层是整体替换） */
+const adjDoc = computed<DocumentRecord | null>(() => ownDetail.value?.document ?? null);
+/** 当前的未结（＝金额 − 调整额 − 已核销，服务层现算下发；反核销后自动回落） */
+const ownUnsettled = computed(() => ownDetail.value?.unsettledCents ?? 0);
+
+/** 调整额输入框的元值：两位小数（输入允许负数） */
+const adjValue = computed(() => {
+  const r = parseYuanToCents(adjText.value);
+  return r.ok ? (r.cents ?? 0) : 0;
+});
+
+const adjParseError = computed(() => {
+  const r = parseYuanToCents(adjText.value);
+  return r.ok ? "" : r.reason;
+});
+
+/** 调整额非 0 必须写原因（t12 会在服务层再挡一次并写 logbook） */
+const adjReasonError = computed(() =>
+  adjValue.value !== 0 && !adjReasonText.value.trim() ? "调整额非 0 时必须写明原因" : "",
+);
+
+const adjDirty = computed(() => {
+  const d = adjDoc.value;
+  if (!d) return false;
+  return adjValue.value !== d.adjCents || adjReasonText.value.trim() !== d.adjReason;
+});
+
+const adjCanSave = computed(
+  () => !!adjDoc.value && !adjParseError.value && !adjReasonError.value && adjDirty.value,
+);
+
+/** 标题旁显示的当前调整额：0 显示「无」，其余两位小数 + 元 */
+function adjDisplay(cents: number): string {
+  return cents === 0 ? "无" : `${(cents / 100).toFixed(2)} 元`;
+}
 
 function yuan(cents: number): string {
   return `¥${fmtAmount(cents)}`;
@@ -357,10 +400,94 @@ function resetForm(): void {
   direction.value = props.voucher.tags?.includes("支出") ? "payable" : "receivable";
 }
 
+/** 折叠/展开调整额：每次展开都用服务端当前值重填，避免残留上次输入 */
+function toggleAdj(): void {
+  clearMessages();
+  const d = adjDoc.value;
+  adjText.value = d ? (d.adjCents / 100).toFixed(2) : "";
+  adjReasonText.value = d?.adjReason ?? "";
+  adjOpen.value = !adjOpen.value;
+}
+
+function resetAdj(): void {
+  clearMessages();
+  const d = adjDoc.value;
+  adjText.value = d ? (d.adjCents / 100).toFixed(2) : "";
+  adjReasonText.value = d?.adjReason ?? "";
+}
+
+/** 把单据整份转成 DocumentInput（改单是整体替换，只替换调整额与原因） */
+function docInputFromRecord(d: DocumentRecord, adjCents: number, adjReason: string): DocumentInput {
+  return {
+    direction: d.direction,
+    bizType: d.bizType,
+    subType: d.subType,
+    docDate: d.docDate,
+    dueDate: d.dueDate,
+    partyCode: d.partyCode,
+    projectCode: d.projectCode,
+    amountCents: d.amountCents,
+    adjCents,
+    adjReason,
+    invoiceNo: d.invoiceNo,
+    invoiceDate: d.invoiceDate,
+    ticketType: d.ticketType,
+    quantity: d.quantity,
+    unit: d.unit,
+    materialName: d.materialName,
+    glVoucherNo: d.glVoucherNo,
+    archiveStatus: d.archiveStatus,
+    archiveDate: d.archiveDate,
+    archiveLocation: d.archiveLocation,
+    voucherId: d.voucherId,
+    sourceDocRef: d.sourceDocRef,
+    note: d.note,
+  };
+}
+
+/**
+ * 保存调整额：整份回传 + 重取详情与列表。
+ * 上限（未结）与状态徽标都由服务端现算，这里不重算；服务层拒绝时原文透出。
+ */
+async function saveAdj(): Promise<void> {
+  clearMessages();
+  const d = adjDoc.value;
+  if (!d) {
+    error.value = "本凭证还没有单据，先建单再改调整额";
+    return;
+  }
+  if (adjParseError.value) {
+    error.value = adjParseError.value;
+    return;
+  }
+  if (adjReasonError.value) {
+    error.value = adjReasonError.value;
+    return;
+  }
+  adjBusy.value = true;
+  try {
+    const next = adjValue.value;
+    const detail = await api.documentUpdate(
+      d.id,
+      docInputFromRecord(d, next, adjReasonText.value.trim()),
+    );
+    ownDetail.value = detail;
+    adjOpen.value = false;
+    notice.value = `调整额已改为 ${adjDisplay(next)}，可核销未结变为 ${yuan(detail.unsettledCents)}`;
+    await load();
+    emit("changed");
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    adjBusy.value = false;
+  }
+}
+
 watch(
   () => props.voucher.id,
   () => {
     resetForm();
+    adjOpen.value = false;
     void load();
   },
 );
@@ -430,6 +557,76 @@ onMounted(() => {
       >
       <span v-if="overAllocated" class="sd-over">超额，请调低分配或提高本次金额</span>
     </p>
+
+    <div class="sd-adj">
+      <div class="sd-adj-head">
+        <strong class="sd-adj-title">调整额</strong>
+        <span class="sd-adj-value" :title="adjDoc?.adjReason || '未填原因'">
+          {{ adjDoc ? adjDisplay(adjDoc.adjCents) : "—" }}
+        </span>
+        <button
+          class="btn btn-sm"
+          type="button"
+          :disabled="!adjDoc || adjBusy"
+          :title="adjDoc ? '修改调整额与原因' : '本凭证还没有单据'"
+          @click="toggleAdj"
+        >
+          {{ adjOpen ? "收起" : "修改" }}
+        </button>
+        <span class="sd-adj-hint"
+          >会改变可核销上限（未结 = 金额 − 调整额 − 已核销），只用于极少特例；此操作会留痕</span
+        >
+      </div>
+      <p v-if="adjDoc" class="sd-adj-reason">
+        原因：<span :class="{ 'sd-adj-none': !adjDoc.adjReason }">{{
+          adjDoc.adjReason || "—"
+        }}</span>
+        <span class="sd-adj-cap"
+          >单据 {{ yuan(adjDoc.amountCents) }} · 已核销 {{ yuan(ownDetail?.settledCents ?? 0) }} ·
+          未结 {{ yuan(ownUnsettled) }}</span
+        >
+      </p>
+      <div v-if="adjOpen" class="sd-adj-form">
+        <label class="sd-field">
+          <span class="sd-label">调整额（元，可为负；实收多于应收填负数）</span>
+          <input
+            v-model="adjText"
+            class="input sd-adj-input"
+            inputmode="decimal"
+            placeholder="0.00"
+            :class="{ 'sd-input-bad': !!adjParseError || !!adjReasonError }"
+          />
+        </label>
+        <label class="sd-field sd-field-wide">
+          <span class="sd-label">原因（必填，随单据留痕）</span>
+          <textarea
+            v-model="adjReasonText"
+            class="input sd-adj-reason-input"
+            rows="2"
+            placeholder="例：实收 1200 元多于应收 1000 元，差额 200 元作调整"
+          />
+        </label>
+        <p class="sd-adj-example">
+          示例：应收 1000 元、实收 1200 元 → 调整额填 −200.00，未结即归零；调整额为正数则抬高上限。
+        </p>
+        <p v-if="adjParseError" class="sd-adj-err">{{ adjParseError }}</p>
+        <p v-else-if="adjReasonError" class="sd-adj-err">{{ adjReasonError }}</p>
+        <div class="sd-actions">
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            :disabled="!adjCanSave || adjBusy"
+            @click="saveAdj"
+          >
+            {{ adjBusy ? "保存中…" : "保存调整额" }}
+          </button>
+          <button class="btn btn-sm" type="button" :disabled="adjBusy" @click="resetAdj">
+            取消
+          </button>
+          <span class="sd-hint">当前未结 {{ yuan(ownUnsettled) }}</span>
+        </div>
+      </div>
+    </div>
 
     <div class="sd-actions">
       <button class="btn btn-sm" type="button" :disabled="busy || loading" @click="autoMatch">
@@ -616,6 +813,69 @@ onMounted(() => {
 }
 .sd-own-pay-hint {
   color: var(--text-3);
+}
+.sd-adj {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-small);
+  background: var(--bg-card);
+}
+.sd-adj-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sd-adj-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.sd-adj-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sd-adj-hint {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+.sd-adj-reason {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-adj-none {
+  color: var(--text-3);
+}
+.sd-adj-cap {
+  margin-left: 8px;
+  color: var(--text-3);
+}
+.sd-adj-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-field-wide {
+  width: 100%;
+}
+.sd-adj-reason-input {
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+}
+.sd-adj-example {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+.sd-adj-err {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--danger);
 }
 .sd-balance {
   display: flex;
