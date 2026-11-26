@@ -511,6 +511,7 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             get::<Option<bool>>(&args, "include_inactive")?.unwrap_or(false),
         )?,
         "project_master_create" => parties::create_project(ctx, input(&args)?)?,
+        "project_master_update" => parties::update_project(ctx, get(&args, "id")?, input(&args)?)?,
         "party_seed_apply" => parties::seed_apply(ctx)?,
 
         // ---------- P2：聚合视图（核算页 / 跨对象汇总 / 白名单下发） ----------

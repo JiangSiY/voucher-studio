@@ -1352,6 +1352,45 @@ fn apply_projects_v2(conn: &Connection) -> Result<()> {
             "share_ratio",
             "ALTER TABLE projects ADD COLUMN share_ratio REAL NOT NULL DEFAULT 0",
         ),
+        // P4：台账「2 项目」表对齐的九列（2026-11-26 拍板：投资比例=百分比 0–100、独资默认 100；
+        // 付款条件=自由文本不解析；归档三件套=三个「是否已完成」标记，文件本体仍走附件体系）。
+        // 文本列一律 `NOT NULL DEFAULT ''`（存量 63 行取空串），`grid_date` 允许 NULL（未并网）。
+        (
+            "contract_no",
+            "ALTER TABLE projects ADD COLUMN contract_no TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "payment_terms",
+            "ALTER TABLE projects ADD COLUMN payment_terms TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "invest_ratio",
+            "ALTER TABLE projects ADD COLUMN invest_ratio REAL NOT NULL DEFAULT 100",
+        ),
+        (
+            "grid_date",
+            "ALTER TABLE projects ADD COLUMN grid_date TEXT",
+        ),
+        (
+            "salesperson",
+            "ALTER TABLE projects ADD COLUMN salesperson TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "build_team",
+            "ALTER TABLE projects ADD COLUMN build_team TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "archive_contract",
+            "ALTER TABLE projects ADD COLUMN archive_contract INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "archive_acceptance",
+            "ALTER TABLE projects ADD COLUMN archive_acceptance INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "archive_invoice",
+            "ALTER TABLE projects ADD COLUMN archive_invoice INTEGER NOT NULL DEFAULT 0",
+        ),
     ];
     for (column, ddl) in COLUMNS {
         if !has_column(conn, "projects", column)? {

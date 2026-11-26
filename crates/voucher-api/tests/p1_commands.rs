@@ -643,3 +643,110 @@ fn document_update_adj_changes_only_adj_with_three_args() {
     let err = call(&ctx, "document_update_adj_x", json!({"id": id})).unwrap_err();
     assert_eq!(err.code, "unknown_command", "{}", err.message);
 }
+
+#[test]
+fn project_master_list_carries_p4_nine_fields() {
+    // P4-1：列表必须下发九列（camelCase），否则主数据页看不到投资比例/归档进度。
+    let (_d, ctx) = ctx();
+    let projects = call(&ctx, "project_master_list", json!({"type":"GY"})).unwrap();
+    let row = arr(&projects)
+        .iter()
+        .find(|p| p["code"] == "GY-2026-001")
+        .expect("种子里应有 GY-2026-001")
+        .clone();
+    // 存量行取默认值：独资 100%、归档全 0、文本空串、并网日期 null（不是空字符串）
+    assert_eq!(row["investRatio"], 100.0, "{row}");
+    assert_eq!(row["archiveContract"], 0, "{row}");
+    assert_eq!(row["archiveAcceptance"], 0, "{row}");
+    assert_eq!(row["archiveInvoice"], 0, "{row}");
+    assert_eq!(row["contractNo"], "", "{row}");
+    assert_eq!(row["paymentTerms"], "", "{row}");
+    assert_eq!(row["salesperson"], "", "{row}");
+    assert_eq!(row["buildTeam"], "", "{row}");
+    assert!(row["gridDate"].is_null(), "未并网应为 null：{row}");
+    // 与既有列并存（shareRatio 仍是 0–1 的分成比例，不是投资比例）
+    assert_eq!(row["shareRatio"], 0.0, "{row}");
+    assert!(row["typeLabel"].is_string());
+}
+
+#[test]
+fn project_master_create_and_update_roundtrip_p4_fields() {
+    // P4-1：三命令九字段透传，命令层零重算（校验口径在 core，错误码只是 from_core 映射）。
+    let (_d, ctx) = ctx();
+
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({
+            "type":"GY",
+            "year":2027,
+            "name":"P4 命令层项目",
+            "contractNo":"HT-2027-101",
+            "paymentTerms":"预付 30%，并网付清",
+            "investRatio":45.5,
+            "gridDate":"2027-03-01",
+            "salesperson":"蒋永辉",
+            "buildTeam":"恒通施工队",
+            "archiveContract":1,
+            "archiveAcceptance":0,
+            "archiveInvoice":1,
+        }),
+    )
+    .unwrap();
+    assert_eq!(created["code"], "GY-2027-001");
+    assert_eq!(created["contractNo"], "HT-2027-101");
+    assert_eq!(created["paymentTerms"], "预付 30%，并网付清");
+    assert_eq!(created["investRatio"], 45.5);
+    assert_eq!(created["gridDate"], "2027-03-01");
+    assert_eq!(created["salesperson"], "蒋永辉");
+    assert_eq!(created["buildTeam"], "恒通施工队");
+    assert_eq!(created["archiveContract"], 1);
+    assert_eq!(created["archiveAcceptance"], 0);
+    assert_eq!(created["archiveInvoice"], 1);
+    let code = s(&created["code"]).to_string();
+
+    // 只改合同编号：其余八列不得被缺省值冲掉
+    let patched = call(
+        &ctx,
+        "project_master_update",
+        json!({"id": code, "contractNo":"HT-2027-102"}),
+    )
+    .unwrap();
+    assert_eq!(patched["contractNo"], "HT-2027-102");
+    assert_eq!(patched["paymentTerms"], "预付 30%，并网付清");
+    assert_eq!(patched["investRatio"], 45.5);
+    assert_eq!(patched["gridDate"], "2027-03-01");
+    assert_eq!(patched["salesperson"], "蒋永辉");
+    assert_eq!(patched["buildTeam"], "恒通施工队");
+    assert_eq!(patched["archiveContract"], 1);
+
+    // 显式空串才清空（并网日期清成 null）
+    let cleared = call(
+        &ctx,
+        "project_master_update",
+        json!({"id": code, "contractNo":"", "gridDate":""}),
+    )
+    .unwrap();
+    assert_eq!(cleared["contractNo"], "");
+    assert!(cleared["gridDate"].is_null(), "{cleared}");
+    assert_eq!(cleared["investRatio"], 45.5, "没传的比例保持旧值");
+
+    // 校验在服务层：越界比例/非法日期/非法归档都翻成 invalid（人话），不是 500
+    for bad in [
+        json!({"id": code, "investRatio": 101}),
+        json!({"id": code, "investRatio": -1}),
+        json!({"id": code, "gridDate": "2027-13-01"}),
+        json!({"id": code, "archiveInvoice": 2}),
+    ] {
+        let err = call(&ctx, "project_master_update", bad.clone()).unwrap_err();
+        assert_eq!(err.code, "invalid", "{bad} → {}", err.message);
+    }
+    // 不存在的项目 → not_found
+    let err = call(
+        &ctx,
+        "project_master_update",
+        json!({"id":"GY-2099-999", "contractNo":"X"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "not_found", "{}", err.message);
+}

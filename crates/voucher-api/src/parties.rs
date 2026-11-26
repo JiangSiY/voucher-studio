@@ -60,6 +60,21 @@ pub fn create_project(ctx: &CoreContext, input: project_svc::ProjectInput) -> Ap
     to_value(row)
 }
 
+/// 改项目主数据（按 `code` 或 `id`；九列 P4 字段一并透传）。
+///
+/// 命令层只解包：校验（投资比例 0–100、归档 0/1、并网日期格式）与「未传即保留旧值」
+/// 全在 `voucher-core::services::projects::update_project`，这里不重复一遍口径。
+pub fn update_project(
+    ctx: &CoreContext,
+    id: String,
+    input: project_svc::ProjectInput,
+) -> ApiResult<Value> {
+    let row = ctx
+        .db
+        .with_conn(|conn| project_svc::update_project(conn, &id, &input))?;
+    to_value(row)
+}
+
 /// 幂等导入 137 条种子（parties 74 + projects 63）。
 ///
 /// 返回本次**实际新增**条数：第二次调用即 `0 / 0`，可用来验幂等；

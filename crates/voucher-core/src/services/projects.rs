@@ -10,7 +10,7 @@
 //!   年份 = 签约日期所在年，存量 CQ/DQ/DL/HZ/XM 共 7 个无签约日期，**暂记 2026**（2026-11-26 拍板）。
 //! - 种子用 `INSERT OR IGNORE`（按 `code` 幂等）：用户改过的名称/容量/备注不会被下次启动覆盖。
 
-use chrono::{Datelike, SecondsFormat, Utc};
+use chrono::{Datelike, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -319,6 +319,27 @@ pub struct Project {
     pub status: String,
     pub created_at: String,
     pub updated_at: String,
+    /// 合同编号（台账「2 项目.合同编号」）。自由文本，服务层只 trim。
+    pub contract_no: String,
+    /// 付款条件（台账「2 项目.付款条件」）。**自由文本，不解析**：条款怎么写就怎么存，
+    /// 不从中抽「30% 预付」之类结构（2026-11-26 拍板）。
+    pub payment_terms: String,
+    /// 投资比例，**百分比 0–100**（独资 = 100）。注意与 [`Project::share_ratio`] 区分：
+    /// `share_ratio` 是电费分成比例（0–1 小数），这里是投资占比（百分数）。
+    pub invest_ratio: f64,
+    /// 并网日期 `YYYY-MM-DD`；未并网为 `None`。
+    pub grid_date: Option<String>,
+    /// 业务员（台账「2 项目.业务员」）。存名字文本，不建外键到往来对象。
+    pub salesperson: String,
+    /// 施工队（台账「2 项目.施工队」）。同上，存名字文本。
+    pub build_team: String,
+    /// 归档三件套：合同 / 验收单 / 发票**是否已归档**（0/1）。
+    ///
+    /// 2026-11-26 拍板：软件侧只记「完成没完成」，文件本体仍走附件体系，
+    /// 不再存归档日期/位置那一套（台账那三列是给在线备份用的）。
+    pub archive_contract: i64,
+    pub archive_acceptance: i64,
+    pub archive_invoice: i64,
 }
 
 /// 新建项目的入参（`code` 由服务端按类型+年份取号，调用方不能指定）。
@@ -343,6 +364,18 @@ pub struct ProjectInput {
     pub biz_owner: String,
     pub customer_code: String,
     pub remark: String,
+    /// P4 九列。**更新语义**：`None` = 保留旧值；`Some("")` = 清空（文本列）；
+    /// 新建时 `None` 取默认（文本空串、比例 100、归档 0）。
+    pub contract_no: Option<String>,
+    pub payment_terms: Option<String>,
+    pub invest_ratio: Option<f64>,
+    pub grid_date: Option<String>,
+    pub salesperson: Option<String>,
+    pub build_team: Option<String>,
+    /// 只能 0 / 1；其他值由服务层拒绝（不猜「2 是不是表示…」）。
+    pub archive_contract: Option<i64>,
+    pub archive_acceptance: Option<i64>,
+    pub archive_invoice: Option<i64>,
 }
 
 fn now() -> String {
@@ -401,10 +434,110 @@ fn parse_optional(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// 投资比例（百分比）——只做区间校验，不猜业务含义。
+fn check_invest_ratio(value: f64) -> Result<f64> {
+    if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        return Err(CoreError::Invalid(format!(
+            "投资比例必须在 0–100 之间（百分比），收到 {value}"
+        )));
+    }
+    Ok(value)
+}
+
+/// 归档标记——只接受 0 / 1。
+fn check_archive_flag(label: &str, value: i64) -> Result<i64> {
+    match value {
+        0 | 1 => Ok(value),
+        other => Err(CoreError::Invalid(format!(
+            "{label}只能是 0 或 1（是否已完成），收到 {other}"
+        ))),
+    }
+}
+
+/// 并网日期：非空必须是 `YYYY-MM-DD`（与单据/收付款同一口径，不用 SQLite 宽松日期函数）。
+///
+/// 两步校验，缺一不可：①**字面形状**必须是 4-2-2 的零填充（`chrono` 的 `%Y-%m-%d`
+/// 会接受 `2026-3-1` 这种不补零写法，与台账/界面的「YYYY-MM-DD」口径不符）；
+/// ②再用 `NaiveDate` 验真日历（`2026-02-30`、`2026-13-01` 由它拒）。
+fn check_grid_date(value: &str) -> Result<String> {
+    let text = value.trim();
+    let bytes = text.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..].iter().all(u8::is_ascii_digit);
+    if !shaped || NaiveDate::parse_from_str(text, "%Y-%m-%d").is_err() {
+        return Err(CoreError::Invalid(format!(
+            "并网日期「{text}」格式应为 YYYY-MM-DD"
+        )));
+    }
+    Ok(text.to_string())
+}
+
+/// 新建时的九列取值（默认值 + 校验一次做完）。
+struct P4Columns {
+    contract_no: String,
+    payment_terms: String,
+    invest_ratio: f64,
+    grid_date: Option<String>,
+    salesperson: String,
+    build_team: String,
+    archive_contract: i64,
+    archive_acceptance: i64,
+    archive_invoice: i64,
+}
+
+fn p4_columns_for_create(input: &ProjectInput) -> Result<P4Columns> {
+    let invest_ratio = match input.invest_ratio {
+        Some(value) => check_invest_ratio(value)?,
+        None => 100.0,
+    };
+    let grid_date = match parse_optional(&input.grid_date) {
+        Some(text) => Some(check_grid_date(text)?),
+        None => None,
+    };
+    let flag = |label: &str, value: Option<i64>| -> Result<i64> {
+        match value {
+            Some(v) => check_archive_flag(label, v),
+            None => Ok(0),
+        }
+    };
+    Ok(P4Columns {
+        contract_no: input
+            .contract_no
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        payment_terms: input
+            .payment_terms
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        invest_ratio,
+        grid_date,
+        salesperson: input
+            .salesperson
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        build_team: input.build_team.as_deref().unwrap_or("").trim().to_string(),
+        archive_contract: flag("合同归档标记", input.archive_contract)?,
+        archive_acceptance: flag("验收单归档标记", input.archive_acceptance)?,
+        archive_invoice: flag("发票归档标记", input.archive_invoice)?,
+    })
+}
+
 const SELECT_COLUMNS: &str = "id, code, name, type, year, parent_code, legacy_kis_code, \
      capacity_kw, component_spec, has_storage, sign_date, complete_date, contract_amount_cents, \
      address, contact, contact_phone, biz_owner, customer_code, remark, status, created_at, updated_at, \
-     COALESCE(share_ratio, 0)";
+     COALESCE(share_ratio, 0), contract_no, payment_terms, COALESCE(invest_ratio, 100), grid_date, \
+     salesperson, build_team, COALESCE(archive_contract, 0), COALESCE(archive_acceptance, 0), \
+     COALESCE(archive_invoice, 0)";
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let type_code: String = row.get(3)?;
@@ -433,6 +566,15 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
         share_ratio: row.get(22)?,
+        contract_no: row.get(23)?,
+        payment_terms: row.get(24)?,
+        invest_ratio: row.get(25)?,
+        grid_date: row.get(26)?,
+        salesperson: row.get(27)?,
+        build_team: row.get(28)?,
+        archive_contract: row.get(29)?,
+        archive_acceptance: row.get(30)?,
+        archive_invoice: row.get(31)?,
     })
 }
 
@@ -524,15 +666,20 @@ pub fn create_project(conn: &Connection, input: &ProjectInput) -> Result<Project
         }
     }
     let code = next_code(conn, type_code, year)?;
+    // P4 九列：先校验再写，避免「写一半才发现比例越界」（单条 INSERT 本身是原子的，
+    // 但把校验前移能让错误信息点名到具体字段，而不是等 SQLite 报 CHECK）。
+    let p4 = p4_columns_for_create(input)?;
     let now = now();
     conn.execute(
         "INSERT INTO projects
              (id, code, name, type, year, parent_code, legacy_kis_code, capacity_kw,
               component_spec, has_storage, sign_date, contract_amount_cents,
               address, contact, contact_phone, biz_owner, customer_code, remark,
-              status, created_at, updated_at)
+              status, created_at, updated_at,
+              contract_no, payment_terms, invest_ratio, grid_date, salesperson,
+              build_team, archive_contract, archive_acceptance, archive_invoice)
          VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 'active', ?18, ?18)",
+                 'active', ?18, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         params![
             code,
             name,
@@ -551,10 +698,147 @@ pub fn create_project(conn: &Connection, input: &ProjectInput) -> Result<Project
             input.biz_owner.trim(),
             customer.unwrap_or(""),
             input.remark.trim(),
-            now
+            now,
+            p4.contract_no,
+            p4.payment_terms,
+            p4.invest_ratio,
+            p4.grid_date,
+            p4.salesperson,
+            p4.build_team,
+            p4.archive_contract,
+            p4.archive_acceptance,
+            p4.archive_invoice
         ],
     )?;
     get_project(conn, &code)
+}
+
+/// 改项目主数据（按 `code` 或 `id` 定位）。
+///
+/// **更新语义：填入即覆盖，不填即保留旧值。** 文本列 `Some("")` 表示**清空**，
+/// `None` 表示不动；数值/日期/归档同上。这样界面只提交用户动过的字段也不会把别的列冲掉
+/// （P4 拍板：九列都可读可写，但清空必须显式表达，不能靠 `None` 猜）。
+///
+/// `code`/`type`/`year` 不在这里改：编码是取号结果，改类型等于换身份，
+/// 要改请新建项目（方案 §1.2 的取号规则不允许原地改码）。
+pub fn update_project(conn: &Connection, code: &str, input: &ProjectInput) -> Result<Project> {
+    let old = get_project(conn, code)?;
+    let key = old.id.as_str();
+
+    // 只允许改「描述性」字段；name 可改（用户改过的名称不会被种子覆盖，见 seed_defaults）。
+    let name = {
+        let trimmed = input.name.trim();
+        if trimmed.is_empty() {
+            old.name.clone()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    if let Some(capacity) = input.capacity_kw {
+        if !capacity.is_finite() || capacity < 0.0 {
+            return Err(CoreError::Invalid(format!("容量 {capacity} 必须是非负数")));
+        }
+    }
+    let customer = match input.customer_code.trim() {
+        "" => old.customer_code.clone(),
+        v => v.to_string(),
+    };
+    if !customer.is_empty() && !crate::services::parties::exists(conn, &customer)? {
+        return Err(CoreError::Invalid(format!("往来对象「{customer}」不存在")));
+    }
+    let parent = match parse_optional(&input.parent_code) {
+        None => old.parent_code.clone(),
+        Some(p) => {
+            if !exists(conn, p)? {
+                return Err(CoreError::Invalid(format!("父项目「{p}」不存在")));
+            }
+            Some(p.to_string())
+        }
+    };
+    // 老文本列（`String`，serde 分不清「没传」与「传了空串」）：空串一律按「不动」处理，
+    // 否则界面只改一个字段、其余缺省成 ""，会把地址/联系人/备注整体清空。
+    let text_keep = |new: &str, old_value: &str| -> String {
+        let trimmed = new.trim();
+        if trimmed.is_empty() {
+            old_value.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    // P4 新文本列（`Option<String>`）：`None` = 不动，`Some(v)` = 覆盖（`Some("")` 即清空，
+    // 这是唯一能清空的入口，故新列不套用「空串即不动」）。
+    let text_set = |new: &Option<String>, old_value: &str| -> String {
+        match new.as_deref() {
+            None => old_value.to_string(),
+            Some(v) => v.trim().to_string(),
+        }
+    };
+    let invest_ratio = match input.invest_ratio {
+        Some(value) => check_invest_ratio(value)?,
+        None => old.invest_ratio,
+    };
+    let sign_date = parse_optional(&input.sign_date)
+        .map(str::to_string)
+        .or_else(|| old.sign_date.clone());
+    let grid_date = match input.grid_date.as_deref().map(str::trim) {
+        None => old.grid_date.clone(),
+        Some("") => None,
+        Some(text) => Some(check_grid_date(text)?),
+    };
+    let flag = |label: &str, new: Option<i64>, old_value: i64| -> Result<i64> {
+        match new {
+            Some(v) => check_archive_flag(label, v),
+            None => Ok(old_value),
+        }
+    };
+    conn.execute(
+        "UPDATE projects
+            SET name=?2, capacity_kw=?3, component_spec=?4, has_storage=?5, sign_date=?6,
+                complete_date=?7, contract_amount_cents=?8, address=?9, contact=?10,
+                contact_phone=?11, biz_owner=?12, customer_code=?13, parent_code=?14,
+                legacy_kis_code=?15, remark=?16, updated_at=?17,
+                contract_no=?18, payment_terms=?19, invest_ratio=?20, grid_date=?21,
+                salesperson=?22, build_team=?23, archive_contract=?24,
+                archive_acceptance=?25, archive_invoice=?26
+          WHERE id=?1",
+        params![
+            key,
+            name,
+            input.capacity_kw.or(old.capacity_kw),
+            text_keep(&input.component_spec, &old.component_spec),
+            if input.has_storage { 1i64 } else { 0i64 },
+            sign_date.or_else(|| old.sign_date.clone()),
+            // 完成日期不属 P4 入参（台账没有对应列），保持旧值不动。
+            old.complete_date.clone(),
+            input.contract_amount_cents.or(old.contract_amount_cents),
+            text_keep(&input.address, &old.address),
+            text_keep(&input.contact, &old.contact),
+            text_keep(&input.contact_phone, &old.contact_phone),
+            text_keep(&input.biz_owner, &old.biz_owner),
+            customer,
+            parent,
+            match parse_optional(&input.legacy_kis_code) {
+                Some(v) => Some(v.to_string()),
+                None => old.legacy_kis_code.clone(),
+            },
+            text_keep(&input.remark, &old.remark),
+            now(),
+            text_set(&input.contract_no, &old.contract_no),
+            text_set(&input.payment_terms, &old.payment_terms),
+            invest_ratio,
+            grid_date,
+            text_set(&input.salesperson, &old.salesperson),
+            text_set(&input.build_team, &old.build_team),
+            flag("合同归档标记", input.archive_contract, old.archive_contract)?,
+            flag(
+                "验收单归档标记",
+                input.archive_acceptance,
+                old.archive_acceptance
+            )?,
+            flag("发票归档标记", input.archive_invoice, old.archive_invoice)?,
+        ],
+    )?;
+    get_project(conn, key)
 }
 
 /// 列出项目（可按类型过滤；默认不含停用）。
