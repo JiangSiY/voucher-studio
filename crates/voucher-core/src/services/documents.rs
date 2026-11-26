@@ -566,6 +566,11 @@ pub fn update(
 }
 
 /// 列表：SQL 只做方向/对方/项目过滤，状态口径在 Rust 侧算完再筛。
+///
+/// **只为「浏览单据」而用**：结果是整表分页（`limit`），不是按凭证取状态——
+/// 按凭证查状态请用 [`status_by_vouchers`]（批量，一次 `IN` 查询，无 500 条截断问题）；
+/// 命令层同名入口是 `document_status_bulk`。拿 `list(limit=500)` 再在内存里按
+/// `voucher_id` 建索引，凭证超过 500 张时尾页会静默错标（挂账 #110 的成因）。
 pub fn list(conn: &Connection, filter: &DocumentFilter) -> Result<Vec<DocumentView>> {
     let direction = match filter.direction.as_deref().map(str::trim) {
         None | Some("") => None,
