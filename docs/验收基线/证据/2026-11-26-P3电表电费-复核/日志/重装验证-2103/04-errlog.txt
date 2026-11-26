@@ -1,0 +1,17 @@
+=== err.log 21:03 段（原文） ===
+[2026-11-26 16:43:34] INFO  Center 服务端已监听 http://127.0.0.1:8787
+[2026-11-26 16:43:34] INFO  主数据巡检完成：无重名项目
+[2026-11-26 21:03:20] INFO  收到退出信号：先补一次本地备份，再停止 HTTP
+[2026-11-26 21:03:20] INFO  退出前备份完成：voucher-snapshot-20261126-210320.zip
+[2026-11-26 21:03:20] INFO  退出前备份完成：voucher-snapshot-20261126-210320.zip
+[2026-11-26 21:03:20] INFO  Center 服务端已退出
+[2026-11-26 21:03:21] INFO  数据目录：/Users/apple/Library/Application Support/VoucherStudio
+[2026-11-26 21:03:21] INFO  前端目录：/Users/apple/Library/Application Support/VoucherStudio/web
+[2026-11-26 21:03:21] INFO  P2Gate 已按签署授权 Open：signed_by=用户本人（长期只读授权确认单 v0.1，2026-11-25） signed_at=2026-11-25T22:27:00+00:00 tables=[3, 4] daily=22:00
+[2026-11-26 21:03:21] INFO  WPS 扫描调度：下一次 22:00（3398 秒后）
+[2026-11-26 21:03:21] INFO  Center 服务端已监听 http://127.0.0.1:8787
+[2026-11-26 21:03:21] INFO  主数据巡检完成：无重名项目
+
+=== logbook 末 2 条 ===
+{"at":"2026-11-26T16:43:33.284095+08:00","kind":"backup","level":"info","message":"退出前备份完成：voucher-snapshot-20261126-164333.zip"}
+{"at":"2026-11-26T21:03:20.250336+08:00","kind":"backup","level":"info","message":"退出前备份完成：voucher-snapshot-20261126-210320.zip"}

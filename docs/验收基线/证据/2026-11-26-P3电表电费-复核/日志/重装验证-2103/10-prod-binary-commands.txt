@@ -1,0 +1,24 @@
+=== 生产二进制（复制到 /tmp/t53/prodrun-center-server）在隔离库/端口 8845 上的命令注册实测 ===
+请求方式：POST /api/cmd/<命令名>，带登录 cookie；http_code + body
+
+meter_list               http=200  body={"meters":[]}
+meter_create             http=200  body={"createdAt":"2026-11-26T13:05:42.696Z","id":"meter-18eb9a20f02eda60-0","meterNo":"T53-A1","price":0.65,"projectCode":"GY-2026-001","ratio":2.0,"readCycle":"month","remark":"","status":"active","updatedAt":"2026-11-26T13:05:42.696Z"}
+meter_reading_upsert     http=404  body={"error":{"code":"not_found","message":"数据未找到: 电表 nope 不存在"}}
+meter_period_list        http=200  body=[]
+document_status_bulk     http=200  body={"missing":[],"statuses":{}}
+meter_reading_list       http=200  body={"readings":[]}
+party_category_list      http=200  body=[{"code":"01","label":"工商业客户-企业"},{"code":"02","label":"工商业客户-个人"},{"code":"03","label":"施工"},{"code":"04","label":"业务"},{"code":"05","label":"供应商"},{"code":"06","label":"资方/品牌方"},{"code":
+nosuch_command_xyz       http=400  body={"error":{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}}
+
+=== 说明：invalid_args / not_found 等「业务码」表示命令已分发到实现；unknown_command 才是未注册 ===
+
+=== 生产二进制上的 P3 端到端（隔离库）：先用 meter_create 的 T53-A1，再录读数 ===
+meterId = meter-18eb9a20f02eda60-0
+--- 录读数 2026-11 100→120 ---
+{"amountCents":2600,"quantity":40.0,"reading":{"createdAt":"2026-11-26T13:06:23.738Z","currReading":120.0,"documentId":"doc-18eb9a2a7e773098-2","id":"rdg-18eb9a2a7e761f28-1","meterId":"meter-18eb9a20f02eda60-0","note":"","period":"2026-11","prevReading":100.0,"priceSnapshot":0.65,"ratioSnapshot":2.0,"shareRatio":0.0,"updatedAt":"2026-11-26T13:06:23.738Z","voucherId":null},"shareCents":0}
+http=200
+--- meter_period_list ---
+[{"amountCents":2600,"currReading":120.0,"meterNo":"T53-A1","period":"2026-11","prevReading":100.0,"price":0.65,"projectCode":"GY-2026-001","quantity":40.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0}]
+http=200
+--- document_list（电费单应出现）---
+[{"document":{"adjCents":0,"adjReason":"","amountCents":2600,"archiveDate":null,"archiveLocation":"","archiveStatus":"","bizType":"电费","createdAt":"2026-11-26T13:06:23.738Z","direction":"receivable","docDate":"2026-11-30","dueDate":null,"glVoucherNo":"","id":"doc-18eb9a2a7e773098-2","invoiceDate":null,"invoiceNo":"","materialName":"","note":"","partyCode":"01-001","projectCode":"GY-2026-001","quantity":null,"sourceDocRef":"meter_reading:rdg-18eb9a2a7e761f28-1","subType":null,"ticketType":"","unit":"","updatedAt":"2026-11-26T13:06:23.738Z","voucherId":null},"settledCents":0,"status":"未结

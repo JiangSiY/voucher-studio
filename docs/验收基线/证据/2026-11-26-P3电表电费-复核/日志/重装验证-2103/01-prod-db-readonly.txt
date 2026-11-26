@@ -1,0 +1,45 @@
+db path: /Users/apple/Library/Application Support/VoucherStudio/voucher.db size: 2764800
+user_version = 4
+journal_mode = wal
+quick_check  = ok
+vouchers       = 368
+parties        = 74
+projects       = 63
+documents      = 0
+payments       = 0
+settlements    = 0
+meters         = 0
+meter_readings = 0
+projects share_ratio 非零行 = 0
+—— 视图 ——
+v_biz_type_role      = 8 行
+v_counterparty_arap  = 74 行
+v_document_status    = 0 行
+v_meter_period       = 0 行
+v_project_pl         = 63 行
+v_station_cash       = 63 行
+—— meters 表结构 ——
+  (0, 'id', 'TEXT', 0, None, 1)
+  (1, 'meter_no', 'TEXT', 1, None, 0)
+  (2, 'project_code', 'TEXT', 1, "''", 0)
+  (3, 'price', 'REAL', 0, None, 0)
+  (4, 'ratio', 'REAL', 1, '1', 0)
+  (5, 'read_cycle', 'TEXT', 1, "'month'", 0)
+  (6, 'status', 'TEXT', 1, "'active'", 0)
+  (7, 'remark', 'TEXT', 1, "''", 0)
+  (8, 'created_at', 'TEXT', 1, None, 0)
+  (9, 'updated_at', 'TEXT', 1, None, 0)
+—— meter_readings 表结构 ——
+  (0, 'id', 'TEXT', 0, None, 1)
+  (1, 'meter_id', 'TEXT', 1, None, 0)
+  (2, 'period', 'TEXT', 1, None, 0)
+  (3, 'prev_reading', 'REAL', 1, None, 0)
+  (4, 'curr_reading', 'REAL', 1, None, 0)
+  (5, 'price_snapshot', 'REAL', 1, None, 0)
+  (6, 'ratio_snapshot', 'REAL', 1, None, 0)
+  (7, 'share_ratio', 'REAL', 1, '0', 0)
+  (8, 'document_id', 'TEXT', 0, None, 0)
+  (9, 'voucher_id', 'INTEGER', 0, None, 0)
+  (10, 'note', 'TEXT', 1, "''", 0)
+  (11, 'created_at', 'TEXT', 1, None, 0)
+  (12, 'updated_at', 'TEXT', 1, None, 0)

@@ -1,0 +1,50 @@
+=== 去签名后大小 ===
+10774080 prod-bin.unsigned
+10774080 repo-bin.unsigned
+
+=== cmp -l 差异条目数（0 = 完全一致）===
+       1
+=== 若有差异，前 5 条 ===
+  1715   1   2
+
+=== Mach-O 分段哈希（otool -s，去首行文件名）===
+__TEXT,__text      prod=e3b0c44298fc1c14 repo=e3b0c44298fc1c14 → 同
+__TEXT,__cstring   prod=e3b0c44298fc1c14 repo=e3b0c44298fc1c14 → 同
+__TEXT,__const     prod=e3b0c44298fc1c14 repo=e3b0c44298fc1c14 → 同
+__DATA,__data      prod=e3b0c44298fc1c14 repo=e3b0c44298fc1c14 → 同
+
+=== P3 关键符号/字面量（grep -a -c -F）===
+meter_readings         prod=9 repo=9
+v_meter_period         prod=3 repo=3
+meter_period_list      prod=0 repo=0
+readingCount           prod=1 repo=1
+price_snapshot         prod=6 repo=6
+share_ratio            prod=9 repo=9
+document_status_bulk   prod=0 repo=0
+=== Mach-O 分段哈希（otool -s <seg> <sect>，去前两行）===
+__TEXT,__text          lines=485821 prod=0988d0cf66ef9b6c repo=0988d0cf66ef9b6c → 同
+__TEXT,__cstring       lines=9828  prod=7d411504447d15a2 repo=7d411504447d15a2 → 同
+__TEXT,__const         lines=101873 prod=a362ec22d440f4dc repo=a362ec22d440f4dc → 同
+__TEXT,__unwind_info   lines=6000  prod=f63baa7c647325a4 repo=f63baa7c647325a4 → 同
+__DATA,__data          lines=1257  prod=37da30bf65d8b23c repo=37da30bf65d8b23c → 同
+__DATA_CONST,__const   lines=12471 prod=2fbd84b7ddc35304 repo=2fbd84b7ddc35304 → 同
+__LINKEDIT,__          lines=1     prod=e3b0c44298fc1c14 repo=e3b0c44298fc1c14 → 同
+
+=== 差异字节定位（偏移 1715 = 0x6B3）===
+0000069a: 4c49 4e4b 4544 4954 0000 0000 0000 00c0  LINKEDIT........
+000006aa: a300 0100 0000 0000 0100 0000 0000 00c0  ................
+000006ba: a300 0000 0000 40a6 0000 0000 0000 0100  ......@.........
+--- repo ---
+0000069a: 4c49 4e4b 4544 4954 0000 0000 0000 00c0  LINKEDIT........
+000006aa: a300 0100 0000 0000 0200 0000 0000 00c0  ................
+000006ba: a300 0000 0000 40a6 0000 0000 0000 0100  ......@.........
+
+=== 全文件大小与签名区差异说明 ===
+prod 原文件 10795408 B（含签名），repo 原文件 10858416 B
+Executable=/private/tmp/t53/prod-bin
+CodeDirectory v=20400 size=21263 flags=0x2(adhoc) hashes=658+2 location=embedded
+Signature=adhoc
+--- repo ---
+Executable=/private/tmp/t53/repo-bin
+CodeDirectory v=20400 size=84312 flags=0x20002(adhoc,linker-signed) hashes=2631+0 location=embedded
+Signature=adhoc

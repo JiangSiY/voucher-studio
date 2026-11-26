@@ -15,6 +15,7 @@
 | `日志/计数核对.txt` | 静态 `#[test]` 计数、三处文档声明原文、`core --lib/--tests`、workspace 双口径、audit 第 3 节四项 |
 | `截图/` | 9 张：A6 界面改备注（01/02）、A11 端到端四步（03–06）、A10 电站电费段与项目毛利段（07/08）、电表页（00） |
 | `源码/` | 本次临时探针 `t49_probe.rs.txt` 与浏览器脚本 `t49-walk.mjs.txt`（均未入库，跑完即删；此处留档可复现） |
+| `日志/重装验证-2103/` | t53 生产重装独立复核的 9 份原始日志（二进制六项、生产库只读、资产哈希、产物同一性、err.log、命令注册实测、挂账状态） |
 
 ## 取证口径（与 t47 的差异）
 
@@ -182,6 +183,143 @@ test result: FAILED. 0 passed; 1 failed
 
 ## 边界与未做项
 
-- 未对生产 8787 发任何命令、未写生产库；生产库仅 `?mode=ro` + `query_only` 读取与 `.backup` 复制。
+- **t49 轮（§1–§12）**未对生产 8787 发任何命令、未写生产库；生产库仅 `?mode=ro` + `query_only` 读取与 `.backup` 复制。**t53 轮（§13–§16）**只对生产加发一个只读 `GET /api/health`，命令注册改在隔离实例上验（§14.6）。
 - 未 clippy `--all-features`、未跑 WPS 真实扫描（本轮不涉及）。
 - 探针与浏览器脚本为临时文件，跑完即删；副本留档在 `源码/`（`.txt` 后缀），复现方式见本文件「取证口径」。
+
+---
+
+## 13 用户签收（2026-11-26）
+
+- **用户答复原文**：「签收 P3」（**由 captain 转述**，我本人未直接收到用户消息，**不冒充原话**；转述链=用户 → captain → 本记录）。
+- **签收对象**：本目录 §A1–A12 复核结论（基线 `0314d5c`，提交 `cf831d8`），而非 t47 的旧结论（t47 判「需修改后重申」、A6 不通过）。
+- **签收时生产状态**：`center-server` 于 **2026-11-26 21:03:20** 重装完成、21:03:21 起监听 `127.0.0.1:8787`；`/api/health` = 200 `{"ok":true,"version":"0.25.0"}`。
+- **签收时的门禁状态**：14 项门禁在 `0314d5c` 全 exit 0（前端 59 文件 377 例；cargo 非 CI 46 段 726/0/2、CI 728/0/0；`audit.sh --fast` FAIL 0｜WARN 6）。
+
+## 14 生产重装独立复核（2026-11-26 21:03，verifier 自跑）
+
+> 本节所有数字与原文均为我本机实跑所得（`日志/重装验证-2103/`），未照抄 captain 提供的事实；下文另附「与 captain 所述是否一致」的逐项对照。
+
+### 14.1 六项事实
+
+| 项 | 实测值 | 证据 |
+| --- | --- | --- |
+| 二进制路径 | `~/Library/Application Support/Center/bin/center-server` | `00-binary.txt` |
+| 大小 | **10,795,408 B** | 同上 |
+| mtime | **2026-11-26 21:03:20 +0800** | 同上 |
+| sha256 | `c55d4846bcf4fb15f018eace02c3529f9cad6f920e9a7e21f29d077c9d6190fd` | 同上 |
+| `codesign -v` | exit 0（Mach-O thin arm64、`flags=0x2(adhoc)`、`CodeDirectory v=20400 size=21263 hashes=658+2`） | 同上 |
+| 进程 pid | **17878**（`/Users/apple/Library/Application Support/Center/bin/center-server`） | 同上 |
+| `/api/health` | **200**，`{"ok":true,"version":"0.25.0"}` | 同上 |
+
+与 captain 所述一致性：大小 / mtime / sha256 前 16 位 / `codesign -v` / health 200 **全部一致**；pid 与 sha256 全值是我在本轮补的（captain 只给了前缀）。
+
+### 14.2 err.log 三条关键日志（原文）
+
+`~/Library/Application Support/VoucherStudio/logs/center-server.err.log` 21:03 段（`04-errlog.txt`）：
+
+```
+[2026-11-26 21:03:20] INFO  收到退出信号：先补一次本地备份，再停止 HTTP
+[2026-11-26 21:03:20] INFO  退出前备份完成：voucher-snapshot-20261126-210320.zip
+[2026-11-26 21:03:20] INFO  Center 服务端已退出
+[2026-11-26 21:03:21] INFO  数据目录：/Users/apple/Library/Application Support/VoucherStudio
+[2026-11-26 21:03:21] INFO  前端目录：/Users/apple/Library/Application Support/VoucherStudio/web
+[2026-11-26 21:03:21] INFO  P2Gate 已按签署授权 Open：signed_by=用户本人（长期只读授权确认单 v0.1，2026-11-25） signed_at=2026-11-25T22:27:00+00:00 tables=[3, 4] daily=22:00
+[2026-11-26 21:03:21] INFO  WPS 扫描调度：下一次 22:00（3398 秒后）
+[2026-11-26 21:03:21] INFO  Center 服务端已监听 http://127.0.0.1:8787
+[2026-11-26 21:03:21] INFO  主数据巡检完成：无重名项目
+```
+
+- 顺序正确：**先备份 → 退出 → 重新拉起的目录/授权/调度 → 监听 → 巡检**，说明这是一次「停旧进程再装新二进制」的重启，而不是空跑。
+- `logbook.jsonl` 末条同为 `voucher-snapshot-20261126-210320.zip`（21:03:20）。
+- 与 captain 对账：备份文件名、`tables=[3, 4] daily=22:00`、`3398 秒后`、`无重名项目` 四项**逐字一致**。
+
+### 14.3 生产库只读核对（`?mode=ro` + `query_only=1`）
+
+`01-prod-db-readonly.txt`：
+
+```
+user_version = 4        journal_mode = wal        quick_check = ok
+vouchers = 368   parties = 74   projects = 63
+documents = 0    payments = 0   settlements = 0
+meters = 0       meter_readings = 0
+projects.share_ratio 非零行 = 0
+视图行数：v_biz_type_role 8 / v_counterparty_arap 74 / v_document_status 0 / v_meter_period 0 / v_project_pl 63 / v_station_cash 63
+```
+
+- **P3 表层已按预期迁移到生产**：`meters`（10 列）与 `meter_readings`（13 列，含 `price_snapshot` / `ratio_snapshot` / `share_ratio` / `document_id` / `voucher_id`）两表**存在且 0 行**；`v_meter_period` 视图存在且 0 行；`projects.share_ratio` 列存在、63 行全 0（未设分成）。
+- 与 P1/P2 收口基线一致：vouchers 368 / parties 74 / projects 63 一字不差，`user_version` 仍 4（P3 未 bump schema 版本，符合设计）。
+- 探针跑完后再读一遍（`05-prod-db-unchanged.txt`）：各项**完全相同**，`meters`/`meter_readings`/`v_meter_period` 仍 0 行 → 生产库未被本轮写入。
+
+### 14.4 前端资产同一性（生产 `web` vs 仓库 `dist`）
+
+`02-prod-assets.txt`：
+
+- `index.html` 两侧 sha256 同为 `629675d60b74ae7bc2fec297ffd0bbdc1f1b40211ff525239b7f7170688fb46b`。
+- `assets/` 两侧各 **17 个文件，逐一 sha256 全同，差异 0**（无「仅生产」「仅 dist」「哈希不同」条目）。
+- P3 关键页在列：`MeterPage-CpxuGgpz.js` / `MeterPage-yufeA27Z.css`、`AccountingViewsPage-BSlAaKi8.js`、`DataPage-Ct7aFpJO.js`、`MasterDataPage-Di2bRiFi.js`、`index-9P1ARrO_.js`。
+
+### 14.5 产物同一性（比 sha256 更硬的一层）
+
+`03-product-identity.txt`：
+
+- 两份二进制 `codesign --remove-signature` 后**大小同为 10,774,080 B**，`cmp -l` 只有 **1 处**差异（偏移 1715 即 `0x6B3`，值 `0x01` vs `0x02`；位于 Mach-O load commands 区 `__LINKEDIT` 段描述附近，非代码）。
+- 分段哈希（`otool -s <seg> <sect>`，`tail -n +2 | tr -d '\n' | shasum`）六段**全同**：
+
+| 段 | prod | repo |
+| --- | --- | --- |
+| `__TEXT,__text`（485,821 行） | `0988d0cf66ef9b6c` | `0988d0cf66ef9b6c` |
+| `__TEXT,__cstring`（9,828 行） | `7d411504447d15a2` | `7d411504447d15a2` |
+| `__TEXT,__const`（101,873 行） | `a362ec22d440f4dc` | `a362ec22d440f4dc` |
+| `__TEXT,__unwind_info`（6,000 行） | `f63baa7c647325a4` | `f63baa7c647325a4` |
+| `__DATA,__data`（1,257 行） | `37da30bf65d8b23c` | `37da30bf65d8b23c` |
+| `__DATA_CONST,__const`（12,471 行） | `2fbd84b7ddc35304` | `2fbd84b7ddc35304` |
+
+- 签名差异是「install 时重新 adhoc 签名」：prod `CodeDirectory size=21263 hashes=658+2`，repo `size=84312 flags=0x20002(adhoc,linker-signed) hashes=2631`。
+- 结论：**生产二进制 = 仓库 `target/release/center-server`（21:03 构建）经 install 重签的产物**，代码与数据段逐字节相同。
+
+### 14.6 P3 命令注册实测（B 案：生产二进制 + 隔离库 + 独立端口）
+
+做法（**未用生产密码、未连生产库**）：把生产二进制**原文件**复制到 `/tmp/t53/prodrun-center-server`，用 `CENTER_DATA_DIR=/tmp/t53/prodrun-data`、`CENTER_ADDR=127.0.0.1:8845`、临时口令、`CENTER_SECRETS_FILE=/tmp/t53/prodrun-data/secrets.json`、`CENTER_WEB_DIR=<生产 web>` 启动，登录后逐条 `POST /api/cmd/<命令名>`（`10-prod-binary-commands.txt`）：
+
+| 命令 | http | 返回要点 | 判定 |
+| --- | --- | --- | --- |
+| `meter_list` | 200 | `{"meters":[]}` | 已注册、空库正常 |
+| `meter_create` | 200 | 建出 `meter-18eb9a20f02eda60-0`（T53-A1 / GY-2026-001 / 0.65 / 2.0） | 已注册且可写 |
+| `meter_reading_upsert` | 404 | `{"code":"not_found","message":"数据未找到: 电表 nope 不存在"}` | **已分发到实现**（业务码，不是 `unknown_command`） |
+| `meter_period_list` | 200 | `[]`（不存在电表时为空） | 已注册 |
+| `document_status_bulk` | 200 | `{"missing":[],"statuses":{}}` | 已注册（P2 #110 的批量口） |
+| `meter_reading_list` | 200 | `{"readings":[]}` | 已注册 |
+| `party_category_list` | 200 | 11 项（01 工商业客户-企业 … 11） | 已注册 |
+| `nosuch_command_xyz`（对照） | **400** | `{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}` | 未注册命令的判据口径成立 |
+
+端到端（同一隔离实例，`10-prod-binary-commands.txt` 后半段）：
+
+```
+POST meter_reading_upsert {meterId: meter-…-0, period: 2026-11, prev:100, curr:120, partyCode:"01-001"}
+→ 200 {"amountCents":2600,"quantity":40.0,"reading":{...,"priceSnapshot":0.65,"ratioSnapshot":2.0,"documentId":"doc-18eb9a2a7e773098-2"}}
+POST meter_period_list {meterId} → 200 [{amountCents:2600, quantity:40.0, price:0.65, ratio:2.0, shareCents:0, projectCode:"GY-2026-001"}]
+POST document_list {direction:"receivable", bizType:"电费"} → 200 [ {bizType:"电费", amountCents:2600, partyCode:"01-001", projectCode:"GY-2026-001", sourceDocRef:"meter_reading:rdg-18eb9a2a7e761f28-1", ...} ]
+```
+
+手算核对：`(120−100) × 2（倍率）× 0.65 元 = 26.00 元 = 2600 分`，与命令、视图、单据三处一致 → **生产二进制里 P3 整条链（录读数 → 自动开电费单 → 期间视图）是通的**，不是「只有字符串」。
+
+### 14.7 与 captain 所述事实的差异与说明
+
+- 无实质差异：六项、err.log 三条、库计数、`web/assets` 同名三支全部对上。
+- 补强三处：①pid **17878**（captain 未给）；②sha256 **全值**；③**代码段逐字节同一** + **隔离实例命令实跑**（比「资产同名」更硬）。
+- 说明：本节只对生产发过一个 `GET /api/health`（只读），**未调用任何生产命令入口、未用生产口令、未写生产库**。
+
+## 15 挂账状态（本轮只读核对，未改台账）
+
+`11-ledger-113-114.txt` 原文摘录（`docs/开发日志.md` 挂账表）：
+
+- **#113 已闭合**：行 5051 状态为「✅ **2026-11-26 闭合（第一百八十八笔）**：`prev_reading`/`curr_reading` 改 `Option<f64>`，`None` 即『不改』原样下传…」。本轮 §A6 / A6-R 从**行为侧**独立确认了该闭合（三态成立 + 反向改回必填即变红），无需再开新账。
+- **#114 在册**：行 5052 状态「⏳ 低优先，取证口径问题（非产品缺陷）」，成因=WAL 库副本在 `mode=ro` 下缺 `-wal`/`-shm` 被拒。本轮 A12 已按该口径改用 `PRAGMA query_only=1`，未见新问题。
+- **#106（P1 命令未装生产）**：t38 已关闭，本轮未动；本轮实测生产二进制含 P3 全部命令（§14.6），与 #106 的关闭判据不冲突。
+- **本轮未发现需要新开的挂账**：签收、重装、库计数、资产、命令注册五项均与预期一致。
+
+## 16 本轮（t53）证据清单与边界
+
+- 新增日志目录 `日志/重装验证-2103/`：`00-binary.txt`（六项事实）、`01-prod-db-readonly.txt`（读数+表结构）、`02-prod-assets.txt`（index.html 与 17 个 assets 哈希对比）、`03-product-identity.txt`（去签名后 cmp + 六段哈希 + 签名字段）、`04-errlog.txt`（21:03 段原文 + logbook 末条）、`05-prod-db-unchanged.txt`（探针后再读生产库）、`09-isolated-server.log`（隔离实例启动日志）、`10-prod-binary-commands.txt`（8 条命令 + P3 端到端）、`11-ledger-113-114.txt`（挂账状态）。
+- 边界：**未写生产库**、**未动 `launchctl` / 未重启或停止生产服务**（pid 17878 全程未变）、**未跑 WPS 扫描**（22:00 调度未触碰）、未使用生产口令；隔离实例跑完已停（8845 无监听），临时目录 `/tmp/t53/` 与仓库无关。

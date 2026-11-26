@@ -1,0 +1,26 @@
+=== 生产二进制六项事实（verifier 自跑 2026-11-26 21:07:19）===
+路径: /Users/apple/Library/Application Support/Center/bin/center-server
+-rwxr-xr-x@ 1 apple  staff  10795408 Nov 26 21:03 /Users/apple/Library/Application Support/Center/bin/center-server
+size=10795408 bytes  mtime=2026-11-26 21:03:20 +0800
+
+sha256:
+c55d4846bcf4fb15f018eace02c3529f9cad6f920e9a7e21f29d077c9d6190fd  /Users/apple/Library/Application Support/Center/bin/center-server
+
+codesign -v:
+  exit=0（签名校验通过）
+
+Executable=/Users/apple/Library/Application Support/Center/bin/center-server
+Identifier=center-server-55554944e6592797c86a3d6d93bc6aa419a28fa1
+Format=Mach-O thin (arm64)
+CodeDirectory v=20400 size=21263 flags=0x2(adhoc) hashes=658+2 location=embedded
+Signature=adhoc
+Info.plist=not bound
+TeamIdentifier=not set
+Sealed Resources=none
+
+进程:
+17878 /Users/apple/Library/Application Support/Center/bin/center-server
+
+/api/health:
+  http=200
+{"ok":true,"version":"0.25.0"}

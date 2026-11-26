@@ -1,0 +1,11 @@
+=== 隔离实例探针之后，再读生产库（证明未被写）===
+user_version = 4
+vouchers       = 368
+documents      = 0
+payments       = 0
+settlements    = 0
+meters         = 0
+meter_readings = 0
+parties        = 74
+projects       = 63
+v_meter_period 行数 = 0

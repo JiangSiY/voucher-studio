@@ -1,0 +1,8 @@
+行 5051: 编号=113
+  标题: **A6：命令层没有「只改备注」的入口**（`crates/voucher-api/src/meters.rs` 的 `ReadingUpsert` 把 `prev_reading
+  状态: ✅ **2026-11-26 闭合（第一百八十八笔）**：`prev_reading`/`curr_reading` 改 `Option<f64>`，`None` 即「不改」原样下传；`partyCode` 必填校验挪进 create 分支；新建读数缺读数显式 `invalid_args`（不拿 `0.0` 兜底）；同法修掉 `meter_create` 的 `projectCode` 空串伪造。
+
+行 5052: 编号=114
+  标题: **本机 `sqlite3` 3.46 打不开无 `-wal` 的 WAL 库副本**：对 `.backup` 出来的库副本，`sqlite3 -readonly` 与 `sqli
+  状态: ⏳ **低优先，取证口径问题（非产品缺陷）**。**成因**：WAL 模式库在 `mode=ro` 下需要能创建/共享 `-shm`，缺 `-wal` 时 SQLite 拒绝以只读打开；**触发条件**：把生产库 `.backup` 到 `/tmp` 后直接以只读 URI 打开；**复查三步**（换机器或换 sqlite 版本时各跑一次）：①`sqlite3 "file:<副本>?mode=ro"
+

@@ -1,0 +1,47 @@
+=== 生产 web 目录 ===
+/Users/apple/Library/Application Support/VoucherStudio/web:
+assets
+icon-192.png
+icon-512.png
+index.html
+manifest.webmanifest
+sw.js
+
+/Users/apple/Library/Application Support/VoucherStudio/web/assets:
+AccountingPage-DavcyvFd.css
+AccountingPage-mNWWUudz.js
+AccountingViewsPage-BSlAaKi8.js
+AccountingViewsPage-Bt5wlXGG.css
+DataPage-Bs1zykKj.css
+DataPage-Ct7aFpJO.js
+LoginPage-BMgGysFm.js
+LoginPage-D0TxMSfH.css
+MasterDataPage-Di2bRiFi.js
+MasterDataPage-DnEQRkz-.css
+MeterPage-CpxuGgpz.js
+MeterPage-yufeA27Z.css
+ReconcilePage-BIa334jn.js
+ReconcilePage-B_GFkQ_6.css
+WorkbenchPage-d8BDSdZT.js
+index-9P1ARrO_.js
+index-C68uXEmw.css
+
+=== index.html 哈希对比 ===
+629675d60b74ae7bc2fec297ffd0bbdc1f1b40211ff525239b7f7170688fb46b  /Users/apple/Library/Application Support/VoucherStudio/web/index.html
+629675d60b74ae7bc2fec297ffd0bbdc1f1b40211ff525239b7f7170688fb46b  dist/index.html
+
+=== assets 逐文件对比（生产 vs dist） ===
+生产 17 个 / dist 17 个
+同名同哈希 = 17，差异 = 0
+  命中: AccountingViewsPage-BSlAaKi8.js
+  命中: AccountingViewsPage-Bt5wlXGG.css
+  命中: DataPage-Bs1zykKj.css
+  命中: DataPage-Ct7aFpJO.js
+  命中: MasterDataPage-Di2bRiFi.js
+  命中: MasterDataPage-DnEQRkz-.css
+  命中: MeterPage-CpxuGgpz.js
+  命中: MeterPage-yufeA27Z.css
+
+=== 仓库 release 二进制 ===
+10858416 Nov 26 21:03
+b0ad630f2f9b611b4203cc26f7685b6b1167b44d54e291eb9f75adb711a0c6e7  target/release/center-server
