@@ -60,6 +60,8 @@
 
 ### 3.1 数据模型（新增/改造）
 
+> 主数据两表（`parties`/`projects`）的最终字段与 137 条种子数据见 `docs/设计-核算项目统一方案-v2.md`，本节其余表与之配套。
+
 **新增 5 表**（不改 `vouchers` 主表，不 bump `SCHEMA_VERSION`，全部走幂等 `ADD COLUMN` / `CREATE TABLE IF NOT EXISTS`）：
 
 ```
@@ -374,7 +376,7 @@ settlements(id TEXT PK, document_id TEXT, payment_id TEXT,
 | 打印粒度 | ✅ 已确认：按月 |
 | caption 折行 | ✅ 已确认：两行 |
 
-### 8.2 仍待你拍板
+### 8.2 仍待你拍板（以下四项已于同日落定，见 §9；保留原文以便追溯）
 
 1. **R-1–R-4 口径冲突**（类型 vs 分类、电费归类、出入库 5 值、单据表第三类）——影响 P4 与模板列。
 2. **历史 368 张是否回填类型**（评审 B3）——影响 P8 与模板是否有内容可粘。
