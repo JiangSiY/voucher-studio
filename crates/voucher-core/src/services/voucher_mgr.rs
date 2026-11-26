@@ -24,6 +24,14 @@ pub struct VoucherDetail {
     pub snapshots: Vec<VoucherSnapshot>,
     /// v0.27：入账 / 批次 / 凭证必填（旁挂，不污染 `Voucher` 模型）。
     pub row_meta: voucher_repo::RowMeta,
+    /// 只提示不阻断的机器可读警示（当前只有「期间已锁」）。
+    ///
+    /// 读时派生、不落库：凭证日期落在已锁期间即有。判定复用 OCR 侧的
+    /// `ocr_fields::annotate_period_lock_conn`，与预览路同源同文案，故自动填单
+    /// 当时提示过的「期间已锁，请确认」在详情里也能看到（挂账 #92）。
+    /// 只读——写库行为（日期照填、金额不动）完全不受影响。
+    #[serde(default)]
+    pub warnings: Vec<crate::services::ocr_fields::FieldWarning>,
 }
 
 pub fn create_voucher(ctx: &CoreContext, new: NewVoucher) -> Result<Voucher> {
@@ -365,11 +373,24 @@ pub fn get_detail(ctx: &CoreContext, id: i64) -> Result<VoucherDetail> {
         let row_meta = voucher_repo::row_meta(conn, &[id])?
             .remove(&id)
             .unwrap_or_default();
+        // 挂账 #92：OCR 自动填单时的「期间已锁」此前只进日志，界面看不到。
+        // 这里按同一判定函数现算一次（只读），查锁失败也不能拖垮详情。
+        let warnings = match crate::services::ocr_fields::period_lock_warnings_conn(
+            conn,
+            Some(voucher.voucher_date.as_str()),
+        ) {
+            Ok(warnings) => warnings,
+            Err(e) => {
+                log::warn!("检查期间锁失败（凭证 {id}），详情按无警示下发：{e}");
+                Vec::new()
+            }
+        };
         Ok(VoucherDetail {
             voucher,
             attachments,
             snapshots,
             row_meta,
+            warnings,
         })
     })?;
     // 增强版是"可重建缓存"、不入备份：恢复/清理后可能已不在磁盘上。

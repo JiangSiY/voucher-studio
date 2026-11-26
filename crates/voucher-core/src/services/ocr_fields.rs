@@ -139,6 +139,23 @@ pub fn annotate_period_lock(ctx: &CoreContext, fields: &mut ExtractedFields) -> 
         .with_conn(|conn| annotate_period_lock_conn(conn, fields))
 }
 
+/// 只读派生：给定凭证日期，返回「落在已锁期间」的警示列表（挂账 #92）。
+///
+/// 与预览路、自动填单路用的是**同一个判定函数** [`annotate_period_lock_conn`]，
+/// 所以 `code`（`period_locked`）与文案天然一致，不存在第二份判断。
+/// 只读：不写库、不改日期与金额；凭证详情每次读取时现算，改锁期间后无需回填。
+pub fn period_lock_warnings_conn(
+    conn: &rusqlite::Connection,
+    date: Option<&str>,
+) -> Result<Vec<FieldWarning>> {
+    let mut fields = ExtractedFields {
+        date: date.map(str::to_string),
+        ..Default::default()
+    };
+    annotate_period_lock_conn(conn, &mut fields)?;
+    Ok(fields.warnings)
+}
+
 /// 金额标签优先级：靠前的优先命中。注意「价税合计」必须排在「合计」之前——
 /// `find("合计")` 会命中「价税合计」内部，若顺序颠倒则更具体的标签永远轮不到。
 pub(crate) const AMOUNT_LABELS: [&str; 7] =

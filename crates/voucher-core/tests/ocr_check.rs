@@ -12,8 +12,10 @@ mod common;
 use common::*;
 use rusqlite::params;
 
+use voucher_core::models::NewVoucher;
 use voucher_core::services::documents::{self, DocumentInput};
 use voucher_core::services::ocr_check::{self, CheckState, OcrCheckInput, PRECEDENT_MIN_SAMPLES};
+use voucher_core::services::{ocr_fields, period, voucher_mgr};
 
 /// 建一张「工程款」应收单（先例样本用），返回单据 id。
 fn seed_doc(
@@ -358,4 +360,62 @@ fn report_combines_three_checks_without_writing_anything() {
     assert_eq!(report.master_data.project.state, CheckState::Warn); // 项目查无
     assert_eq!(report.precedent.state, CheckState::Unknown); // 2 笔不够
     assert!(report.has_warnings());
+}
+
+// ------------------------------------------------- 期间已锁的警示要能被详情读到（#92）
+
+fn new_voucher(ctx: &voucher_core::CoreContext, date: &str) -> i64 {
+    voucher_mgr::create_voucher(
+        ctx,
+        NewVoucher {
+            voucher_date: date.to_string(),
+            description: "OCR 自动填单".to_string(),
+            amount_cents: Some(120_000),
+            ..Default::default()
+        },
+    )
+    .expect("建凭证")
+    .id
+}
+
+#[test]
+fn detail_surfaces_period_lock_warning_and_stays_silent_when_open() {
+    let (_dir, ctx) = test_ctx();
+    let locked_id = new_voucher(&ctx, "2026-03-15");
+    let open_id = new_voucher(&ctx, "2026-04-15");
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+
+    let locked = voucher_mgr::get_detail(&ctx, locked_id).expect("详情");
+    // 只提示：日期与金额一个都没被改
+    assert_eq!(locked.voucher.voucher_date, "2026-03-15");
+    assert_eq!(locked.voucher.amount_cents, Some(120_000));
+    assert_eq!(locked.warnings.len(), 1, "{:?}", locked.warnings);
+    let w = &locked.warnings[0];
+    assert_eq!(w.field, "date");
+    assert_eq!(w.code, ocr_fields::WARNING_PERIOD_LOCKED);
+    assert_eq!(w.message, "期间已锁，请确认"); // 与预览路一字不差
+
+    // 未锁期间：不得有警示（防「永远有警告」）
+    let open = voucher_mgr::get_detail(&ctx, open_id).expect("详情");
+    assert!(open.warnings.is_empty(), "{:?}", open.warnings);
+
+    // 读时派生：解锁后警示自动消失，说明没有落库、没有第二份状态
+    period::unlock_period(&ctx, "2026-03").expect("解锁 2026-03");
+    let after = voucher_mgr::get_detail(&ctx, locked_id).expect("详情");
+    assert!(after.warnings.is_empty(), "{:?}", after.warnings);
+}
+
+#[test]
+fn detail_warning_is_identical_to_preview_path_for_same_date() {
+    let (_dir, ctx) = test_ctx();
+    let id = new_voucher(&ctx, "2026-03-20");
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+
+    let from_detail = voucher_mgr::get_detail(&ctx, id).expect("详情").warnings;
+    let from_preview = ctx
+        .db
+        .with_conn(|conn| ocr_fields::period_lock_warnings_conn(conn, Some("2026-03-20")))
+        .expect("预览路");
+    assert_eq!(from_detail, from_preview, "详情与预览必须同源同文案");
+    assert!(!from_detail.is_empty());
 }
