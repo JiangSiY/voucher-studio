@@ -84,11 +84,13 @@ fn seeds_are_imported_with_expected_counts_and_values() {
             assert_eq!(wang.name, "平泰用户王汗斌");
             assert_eq!(wang.legacy_kis_code.as_deref(), Some("10-001"));
 
-            // 项目抽查：附录 B 的口径（GY-2024-001 才是纤丝美，GY-2026-001 是津桓）
-            let fiber = projects::get_project(conn, "GY-2024-001")?;
+            // 项目抽查：附录 B 的口径（纤丝美 2026-11-26 由 2024 改判 2025，接 006；
+            // GY-2026-001 是津桓）
+            let fiber = projects::get_project(conn, "GY-2025-006")?;
             assert_eq!(fiber.name, "蠡县纤丝美针织毛巾厂");
             assert_eq!(fiber.type_code, "GY");
-            assert_eq!(fiber.year, 2024);
+            assert_eq!(fiber.year, 2025);
+            assert_eq!(fiber.legacy_kis_code.as_deref(), Some("GY-2024-001"));
 
             let jinhuan = projects::get_project(conn, "GY-2026-001")?;
             assert_eq!(jinhuan.name, "安国市津桓商贸有限公司");
@@ -102,8 +104,8 @@ fn seeds_are_imported_with_expected_counts_and_values() {
             let dl2 = projects::get_project(conn, "DL-2026-002")?;
             assert_eq!(dl2.parent_code.as_deref(), Some("DL-2026-001"));
 
-            // 项目类型分布以附录 B 逐行为准：GY 45 = 2024:3 + 2025:5 + 2026:37
-            // （方案 §1.2 的分布表写「2026: 29、共 37」，与附录 B 的 37 行及 63 条总数冲突，以附录为准）
+            // 项目类型分布以附录 B 逐行为准：GY 45 = 2024:2 + 2025:6 + 2026:37
+            // （2026-11-26 定稿：纤丝美 GY-2024-001 → GY-2025-006，2024 余 002/003 不顺移）
             let by_type = |type_code: &str| -> i64 {
                 conn.query_row(
                     "SELECT COUNT(*) FROM projects WHERE type = ?1",
@@ -127,8 +129,8 @@ fn seeds_are_imported_with_expected_counts_and_values() {
                 )
                 .unwrap()
             };
-            assert_eq!(gy_by_year(2024), 3);
-            assert_eq!(gy_by_year(2025), 5);
+            assert_eq!(gy_by_year(2024), 2);
+            assert_eq!(gy_by_year(2025), 6);
             assert_eq!(gy_by_year(2026), 37);
             let legacy_rows: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM projects WHERE code IS NULL",
@@ -259,9 +261,12 @@ fn project_codes_are_sequential_per_type_and_year() {
             assert_eq!(projects::next_code(conn, "GY", 2026)?, "GY-2026-038");
             assert_eq!(projects::next_code(conn, "ZC", 2026)?, "ZC-2026-012");
 
-            // 删中间号不回填：GY-2025 最大 005，删 002 后仍是 006
+            // 历史空号不复用：GY-2024 现只有 002/003（001 已改判 2025），取号仍按 max+1
+            assert_eq!(projects::next_code(conn, "GY", 2024)?, "GY-2024-004");
+
+            // 删中间号不回填：GY-2025 最大 006，删 002 后仍是 007
             conn.execute("DELETE FROM projects WHERE code = 'GY-2025-002'", [])?;
-            assert_eq!(projects::next_code(conn, "GY", 2025)?, "GY-2025-006");
+            assert_eq!(projects::next_code(conn, "GY", 2025)?, "GY-2025-007");
 
             let created = projects::create_project(
                 conn,

@@ -76,7 +76,6 @@ macro_rules! seed {
 
 /// 附录 B 全量 63 条，顺序与文档一致。
 pub const SEED_PROJECTS: &[SeedProject] = &[
-    seed!("GY-2024-001", "GY-2024-001", "蠡县纤丝美针织毛巾厂"),
     seed!("GY-2024-002", "GY-2024-002", "斯诺2期"),
     seed!("GY-2024-003", "GY-2024-003", "润通纺织"),
     seed!("GY-2025-001", "GY-2025-001", "三旭毛纺厂"),
@@ -84,6 +83,8 @@ pub const SEED_PROJECTS: &[SeedProject] = &[
     seed!("GY-2025-003", "GY-2025-003", "燕京化纤"),
     seed!("GY-2025-004", "GY-2025-004", "保定澳帛化纤"),
     seed!("GY-2025-005", "GY-2025-005", "李艳军-山西定襄"),
+    // 2026-11-26 定稿：纤丝美由 2024 改判 2025，接 006；旧码保留以便与 KIS 对照。
+    seed!("GY-2025-006", "GY-2024-001", "蠡县纤丝美针织毛巾厂"),
     seed!(
         "GY-2026-001",
         "GY-2026-001",
@@ -618,7 +619,7 @@ mod tests {
             let (type_code, _) = split_code(seed.code).unwrap();
             *dist.entry(type_code).or_default() += 1;
         }
-        // 附录 B 逐行：GY 45 = 2024:3 + 2025:5 + 2026:37（§1.2 分布表写 37，与附录冲突，以附录为准）
+        // 附录 B 逐行：GY 45 = 2024:2 + 2025:6 + 2026:37（纤丝美 2026-11-26 由 2024 改判 2025）
         assert_eq!(dist.get("GY"), Some(&45));
         assert_eq!(dist.get("ZC"), Some(&11));
         assert_eq!(dist.get("CQ"), Some(&1));
