@@ -1,0 +1,42 @@
+t36 / #110 同类残留 —— 核销台不再整表 500 条后本地 find（临时库，非生产）
+生成时间：2026-11-26 16:23–16:28（Asia/Shanghai）
+
+== 环境（禁碰生产库与 8787） ==
+二进制：/tmp/t34-target/debug/center-server（版本 0.25.0）
+数据目录：/tmp/t34-data（沿用 t34 的 520 张凭证库）
+端口：127.0.0.1:8798；密码：t34pass123；前端：本仓 dist（npm run build）
+health：{"ok":true,"version":"0.25.0"}；登录 {"ok":true}
+
+== 造数（让本凭证的单据落在 500 条窗口之外） ==
+既有：凭证 1/2 已建单并全额核销（settled），凭证 3 已建单未核销（open）
+本轮：document_create × 517（voucherId 4..520，docDate 2026-11-01，金额 100000，bizType 工程款）
+      → documents 共 520 行
+另建：create_memo_voucher × 1（T36-NODOC-01，id 521，无 documents 行）
+
+== 关键对照（同一份数据，两种取法） ==
+document_list {"limit":500} → 500 行；窗口内 voucherId 从 21 起（21..520），
+  **不含** voucher 3 的单据 doc-18eb897506432bd8-6（旧写法就在这里丢行 → 误报「本凭证还没建单据」）
+document_list {"voucherId":3} → 1 行：doc-18eb897506432bd8-6 ✅
+
+== 浏览器实测（playwright，http://127.0.0.1:8798/?v=t36#/data） ==
+1) 翻到第 11 页（共 520 条 · 每页 50），展开 PZ-500-0003：
+   .sd-own = 「单据 doc-18eb897506432bd8-6」，title「本凭证已建单据」
+   台面：可核销余额 ¥1,000.00；调整额「无」；单据 ¥1,000.00 · 已核销 ¥0.00 · 未结 ¥1,000.00
+   候选单据（518）；无「本凭证还没建单据」字样
+   截图：截图/13-t36-第11页-核销台认出本凭证单据.png
+2) 回到第 1 页展开 T36-NODOC-01（id 521，无单据）：
+   .sd-own = 「未建单据」；候选单据（518）；已核销明细区 .sd-empty = 「本凭证还没建单据，暂无核销记录」
+   截图：截图/14-t36-无单据-未建单据.png
+
+== 代码改动 ==
+src/components/voucher/SettlementDesk.vue：
+  load() 由 api.documentList({limit:500}) + api.paymentList({limit:500}) 整表 + 本地 find，
+  改为 Promise.all([
+    api.documentList({ voucherId: props.voucher.id }),   // 本凭证那张，最多一行
+    api.paymentList({ voucherId: props.voucher.id }),    // 本凭证那笔款，唯一索引保证最多一笔
+    api.documentList({ onlyOpen: true }),                // 候选池（未结清），不传 limit
+  ])
+  ownDoc = ownDocs[0]；ownPayment = payments[0]；docs = 候选池
+src/api/client.ts：PaymentFilter 补 voucherId（服务层 payments::list 的 ?4 早已支持）
+src/pages/AccountingViewsPage.vue：删掉三处 limit: 500（聚合行数不设静默上限，同一类缺陷不再留第三处）
+用例：settlementDesk.test.ts 22 → 25 例（>500 张仍认出本凭证单据 / 无单据仍「未建单据」/ 核销后仍按 voucherId 取）
