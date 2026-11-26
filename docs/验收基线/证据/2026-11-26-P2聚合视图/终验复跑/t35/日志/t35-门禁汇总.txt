@@ -1,0 +1,21 @@
+t35 门禁实跑 2026-11-26T16:07:34+0800
+HEAD: e457d990e4ec1391d26a3c14e0ac79b268052651 (docs: t34 前端批量取状态收口——520 张真翻页取证、计数同步与第一百七十七笔)
+工作树: 0 个改动
+
+frontend-typecheck         exit=0     4s  fe-typecheck.txt
+frontend-lint              exit=0     2s  fe-lint.txt
+frontend-format            exit=0    11s  fe-format.txt
+frontend-test              exit=0     5s  fe-test.txt
+frontend-build             exit=0     1s  fe-build.txt
+cargo-fmt                  exit=0     1s  fmt.txt
+cargo-clippy               exit=0    34s  clippy.txt
+cargo-test                 exit=0   275s  test-workspace.txt
+cargo-test-ci              exit=0    65s  test-workspace-ci.txt
+guards-selftest            exit=0     1s  guards-selftest.txt
+guards-layering            exit=0     0s  guards-layering.txt
+guards-platform            exit=0    11s  guards-platform.txt
+guards-web                 exit=0     1s  guards-web.txt
+audit-fast                 exit=0    19s  audit-fast.txt
+
+=== 汇总（exit 非 0 的门） ===
+（全部 exit 0）

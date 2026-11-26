@@ -1,0 +1,12 @@
+=== 徽标小库造数 ===
+     Running tests/t35_seed_badge.rs (/tmp/t35-target/debug/deps/t35_seed_badge-8265447b0b86634e)
+
+running 1 test
+数据目录 = /tmp/t35/ui-badge2
+凭证 id = [1, 2, 3]
+documents=2 settled=1（应为 2 / 1）
+document_status_bulk = {"missing":[3],"statuses":{"1":{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb8a3c9f6bf570-0","settledCents":0,"status":"未结清","statusCode":"open","unsettledCents":100000},"2":{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb8a3c9f7ad220-1","settledCents":100000,"status":"已结清","statusCode":"settled","unsettledCents":0}}}
+test t35_seed_badge ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+

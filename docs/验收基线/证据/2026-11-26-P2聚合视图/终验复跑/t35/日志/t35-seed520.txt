@@ -1,0 +1,12 @@
+=== 520 张造数（命令层 dispatch，逐条空行摘要） ===
+     Running tests/t35_seed520.rs (/tmp/t35-target/debug/deps/t35_seed520-81222d5774f807f9)
+
+running 1 test
+数据目录 = /tmp/t35/ui-520b
+凭证数 = 520
+documents=520 挂凭证=520 settled=8
+document_list(limit=500) 返回 500 行（真实 520 张单据）
+test t35_seed_520 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+

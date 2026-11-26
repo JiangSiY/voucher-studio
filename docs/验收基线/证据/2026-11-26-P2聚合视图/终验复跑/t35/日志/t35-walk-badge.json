@@ -1,0 +1,60 @@
+{
+  "base": "http://127.0.0.1:8826",
+  "before": [
+    {
+      "no": "BADGE-NODOC",
+      "code": "none",
+      "label": "—"
+    },
+    {
+      "no": "BADGE-SETTLED",
+      "code": "settled",
+      "label": "已结清"
+    },
+    {
+      "no": "BADGE-OPEN",
+      "code": "open",
+      "label": "未结清"
+    }
+  ],
+  "after": [
+    {
+      "no": "BADGE-NODOC",
+      "code": "none",
+      "label": "—"
+    },
+    {
+      "no": "BADGE-SETTLED",
+      "code": "settled",
+      "label": "已结清"
+    },
+    {
+      "no": "BADGE-OPEN",
+      "code": "settled",
+      "label": "已结清"
+    }
+  ],
+  "notice": "",
+  "error": "",
+  "calls": {
+    "get_voucher": 1,
+    "get_biz_fields": 2,
+    "gl_list_category_maps": 2,
+    "doc_kind_list": 2,
+    "biz_type_list": 1,
+    "document_list": 3,
+    "payment_list": 3,
+    "list_period_locks": 2,
+    "document_get": 3,
+    "payment_create": 1,
+    "list_vouchers": 1,
+    "document_status_bulk": 1
+  },
+  "bulkPayloads": [
+    [
+      1
+    ]
+  ],
+  "documentList500": 3,
+  "consoleErrors": []
+}

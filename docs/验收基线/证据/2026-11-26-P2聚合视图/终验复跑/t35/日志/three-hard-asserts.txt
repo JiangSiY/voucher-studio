@@ -1,0 +1,21 @@
+== v_biz_type_role（八值口径）==
+   ('工程款', 'revenue')
+   ('并网款', 'revenue')
+   ('材料', 'cost')
+   ('施工', 'cost')
+   ('运输', 'cost')
+   ('上料', 'cost')
+   ('业务', 'cost')
+   ('电费', 'electricity')
+
+== 硬断言②③：毛利率可复算（本库 GY-2026-002 两笔工程款 1000 元、无成本）==
+  GY-2026-002: revenue=200000 cost=0 gross=200000 margin_bp=10000
+    手算 gross=200000-0=200000 一致=True; margin_bp=10000 一致=True
+
+== 硬断言①：电费不进项目收入（口径：revenue 只认 role='revenue'）==
+  revenue 角色： ['工程款', '并网款']
+  cost 角色： ['材料', '施工', '运输', '上料', '业务']
+  electricity 角色： ['电费']
+
+== 本库 documents 方向/业务分布（无电费单据，电费专证见探针 A11）==
+   ('receivable', '工程款', 2)
