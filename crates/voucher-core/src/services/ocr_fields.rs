@@ -156,6 +156,68 @@ pub fn period_lock_warnings_conn(
     Ok(fields.warnings)
 }
 
+/// 只读判定：这张凭证的日期，**是不是 OCR 真的填过**（t63 收窄）。
+///
+/// 判定口径（拿什么和什么比，别改代码不改这句）：
+/// `snapshots` 里 `reason='ocr_fill'` 的快照，其 `payload` 是**填单前**状态，
+/// 所以「这次 OCR 是否改了日期」＝
+/// **该快照 payload 的 `voucherDate` ≠ 其后状态的 `voucherDate`**；
+/// 「其后状态」＝下一条快照（任意 reason）的 payload，若没有下一条则取当前 `vouchers.voucher_date`。
+///
+/// 依赖每次编辑都写快照（`voucher_mgr` 的 update / status / renumber / batch_*、
+/// `export`、`ingestion::replace_image`、本文件的 `apply_fields`）。
+/// **若将来给 snapshots 加清理/保留逻辑，本判据需同步退化**；退化方向固定为
+/// 「判不出来 ⇒ 不提示」（宁漏不误报）——历史手录单日期恒非空、`FillMode::Manual`
+/// 又只在日期为空时才填，按日期派生会给每张历史凭证挂一条无意义警示。
+///
+/// 为什么必须是这个口径：凭证没有 `source` / `created_by` 这类来源列，
+/// 附件上的 `ocr_status` 只能证明「跑过识别」（手录单后来补传图也会 done），
+/// 只有 OCR 填单写的那条 `ocr_fill` 快照能证明「这次写库是 OCR 干的」。
+///
+/// 只读：不写库、不加列、不改日期。
+pub fn date_came_from_ocr_conn(
+    conn: &rusqlite::Connection,
+    voucher_id: i64,
+    current_date: &str,
+) -> Result<bool> {
+    // 升序取全链：只有相邻两条才能构成「填单前 → 填单后」的对照。
+    let mut stmt = conn
+        .prepare("SELECT payload, reason FROM snapshots WHERE voucher_id = ?1 ORDER BY id ASC")?;
+    let mut rows = stmt.query(params![voucher_id])?;
+    // (该快照 payload 里的日期, reason)
+    let mut chain: Vec<(Option<String>, String)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(0)?;
+        let reason: String = row.get(1)?;
+        let date = serde_json::from_str::<serde_json::Value>(&payload)
+            .ok()
+            .and_then(|v| {
+                v.get("voucherDate")
+                    .and_then(|d| d.as_str())
+                    .map(str::to_string)
+            });
+        chain.push((date, reason));
+    }
+
+    for (i, (before, reason)) in chain.iter().enumerate() {
+        if reason != "ocr_fill" {
+            continue;
+        }
+        let after = match chain.get(i + 1) {
+            Some((date, _)) => date.as_deref(),
+            None => Some(current_date),
+        };
+        // 两侧日期都读到才比较；读不到（老数据/JSON 异常）按「判不出来」跳过。
+        let (Some(before), Some(after)) = (before.as_deref(), after) else {
+            continue;
+        };
+        if before != after {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 金额标签优先级：靠前的优先命中。注意「价税合计」必须排在「合计」之前——
 /// `find("合计")` 会命中「价税合计」内部，若顺序颠倒则更具体的标签永远轮不到。
 pub(crate) const AMOUNT_LABELS: [&str; 7] =

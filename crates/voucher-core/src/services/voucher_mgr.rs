@@ -374,16 +374,35 @@ pub fn get_detail(ctx: &CoreContext, id: i64) -> Result<VoucherDetail> {
             .remove(&id)
             .unwrap_or_default();
         // 挂账 #92：OCR 自动填单时的「期间已锁」此前只进日志，界面看不到。
-        // 这里按同一判定函数现算一次（只读），查锁失败也不能拖垮详情。
-        let warnings = match crate::services::ocr_fields::period_lock_warnings_conn(
+        // t63 收窄：只有「日期真的被 OCR 填过」的凭证才提示——历史手录单本来就躺在
+        // 已结账期间里，按日期派生会让几乎每张历史凭证都挂一条噪音（详见
+        // `ocr_fields::date_came_from_ocr_conn` 的口径注释）。
+        // 判不出来/查询失败一律按「不提示」退化（宁漏不误报），也绝不拖垮详情。
+        let date_came_from_ocr = match crate::services::ocr_fields::date_came_from_ocr_conn(
             conn,
-            Some(voucher.voucher_date.as_str()),
+            id,
+            voucher.voucher_date.as_str(),
         ) {
-            Ok(warnings) => warnings,
+            Ok(v) => v,
             Err(e) => {
-                log::warn!("检查期间锁失败（凭证 {id}），详情按无警示下发：{e}");
-                Vec::new()
+                log::warn!("判定日期是否来自 OCR 失败（凭证 {id}），按非 OCR 处理：{e}");
+                false
             }
+        };
+        // 单张凭证一次派生，不进列表路径（`list` 不产生 warnings）。
+        let warnings = if date_came_from_ocr {
+            match crate::services::ocr_fields::period_lock_warnings_conn(
+                conn,
+                Some(voucher.voucher_date.as_str()),
+            ) {
+                Ok(warnings) => warnings,
+                Err(e) => {
+                    log::warn!("检查期间锁失败（凭证 {id}），详情按无警示下发：{e}");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
         };
         Ok(VoucherDetail {
             voucher,

@@ -12,10 +12,11 @@ mod common;
 use common::*;
 use rusqlite::params;
 
-use voucher_core::models::NewVoucher;
+use voucher_core::db::repos::attachment_repo;
+use voucher_core::models::{NewVoucher, OcrStatus};
 use voucher_core::services::documents::{self, DocumentInput};
 use voucher_core::services::ocr_check::{self, CheckState, OcrCheckInput, PRECEDENT_MIN_SAMPLES};
-use voucher_core::services::{ocr_fields, period, voucher_mgr};
+use voucher_core::services::{ingestion, ocr_fields, period, voucher_mgr};
 
 /// 建一张「工程款」应收单（先例样本用），返回单据 id。
 fn seed_doc(
@@ -362,7 +363,7 @@ fn report_combines_three_checks_without_writing_anything() {
     assert!(report.has_warnings());
 }
 
-// ------------------------------------------------- 期间已锁的警示要能被详情读到（#92）
+// ----------------------------------- 期间已锁的警示只给「OCR 真填过的日期」（#92 / t63）
 
 fn new_voucher(ctx: &voucher_core::CoreContext, date: &str) -> i64 {
     voucher_mgr::create_voucher(
@@ -378,44 +379,167 @@ fn new_voucher(ctx: &voucher_core::CoreContext, date: &str) -> i64 {
     .id
 }
 
+/// 建一张「导入单 + OCR 真改过日期」的凭证，返回凭证 id。
+///
+/// 必须走真写路径（`import_images` → 附件写 OCR 文本 → `apply_for_attachment(Import)`）：
+/// 手写 `snapshots` 行证明不了写路径真的会写，而 t63 的判据正建立在
+/// 「`apply_fields` 会留下一条 `ocr_fill` 快照」之上。
+fn ocr_filled_voucher(
+    ctx: &voucher_core::CoreContext,
+    dir: &std::path::Path,
+    ocr_date: &str,
+    shade: u8,
+) -> i64 {
+    let img = dir.join(format!("ocr-date-{shade}.png"));
+    make_png_variant(&img, shade);
+    let imported =
+        ingestion::import_images(ctx, std::slice::from_ref(&img), None, false).expect("导入图片");
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    // 注意「开票日期」标签 + ISO 日期：走标签命中，置信度够 Import 门控。
+    let text = format!("增值税普通发票\n开票日期 {ocr_date}\n价税合计 1200.00");
+    ctx.db
+        .with_conn(|conn| attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some(&text)))
+        .expect("写 OCR 文本");
+    ocr_fields::apply_for_attachment(ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)
+        .expect("Import 回填");
+    let d = voucher_mgr::get_detail(ctx, v.voucher_id).expect("详情");
+    assert_eq!(
+        d.voucher.voucher_date, ocr_date,
+        "前置：日期必须真的被 OCR 改写（否则本用例没覆盖到判据）"
+    );
+    v.voucher_id
+}
+
+/// ①历史手录单：日期落在已锁期间 → **不提示**（t62 的满屏噪音就在这条）。
 #[test]
-fn detail_surfaces_period_lock_warning_and_stays_silent_when_open() {
+fn manual_voucher_in_locked_period_stays_silent() {
     let (_dir, ctx) = test_ctx();
-    let locked_id = new_voucher(&ctx, "2026-03-15");
-    let open_id = new_voucher(&ctx, "2026-04-15");
+    let id = new_voucher(&ctx, "2026-03-15");
     period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
 
-    let locked = voucher_mgr::get_detail(&ctx, locked_id).expect("详情");
-    // 只提示：日期与金额一个都没被改
-    assert_eq!(locked.voucher.voucher_date, "2026-03-15");
-    assert_eq!(locked.voucher.amount_cents, Some(120_000));
-    assert_eq!(locked.warnings.len(), 1, "{:?}", locked.warnings);
-    let w = &locked.warnings[0];
+    let detail = voucher_mgr::get_detail(&ctx, id).expect("详情");
+    assert_eq!(detail.voucher.voucher_date, "2026-03-15");
+    assert!(
+        detail.warnings.is_empty(),
+        "手录单不该挂期间锁警示：{:?}",
+        detail.warnings
+    );
+    // 手录单也不该因为「有无附件」被误判：这里没有快照，也就没有 ocr_fill。
+    let ocr_fill = ctx
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE voucher_id = ?1 AND reason = 'ocr_fill'",
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(Into::into)
+        })
+        .expect("数快照");
+    assert_eq!(ocr_fill, 0);
+}
+
+/// ②OCR 真改过日期 + 该期间已锁 → **恰好一条** `period_locked`。
+#[test]
+fn ocr_filled_date_in_locked_period_warns_exactly_once() {
+    let (dir, ctx) = test_ctx();
+    let id = ocr_filled_voucher(&ctx, dir.path(), "2026-03-15", 10);
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+
+    const WANT: &str = "期间已锁，请确认";
+    let detail = voucher_mgr::get_detail(&ctx, id).expect("详情");
+    assert_eq!(detail.warnings.len(), 1, "{:?}", detail.warnings);
+    let w = &detail.warnings[0];
     assert_eq!(w.field, "date");
     assert_eq!(w.code, ocr_fields::WARNING_PERIOD_LOCKED);
-    assert_eq!(w.message, "期间已锁，请确认"); // 与预览路一字不差
+    assert_eq!(w.message, WANT); // 与预览路一字不差
 
-    // 未锁期间：不得有警示（防「永远有警告」）
-    let open = voucher_mgr::get_detail(&ctx, open_id).expect("详情");
-    assert!(open.warnings.is_empty(), "{:?}", open.warnings);
+    // 详情与预览同源同文案（预览路按日期派生，详情路先判来源）。
+    let from_preview = ctx
+        .db
+        .with_conn(|conn| ocr_fields::period_lock_warnings_conn(conn, Some("2026-03-15")))
+        .expect("预览路");
+    assert_eq!(detail.warnings, from_preview);
 
-    // 读时派生：解锁后警示自动消失，说明没有落库、没有第二份状态
+    // 写路径证据：OCR 确实留下了 ocr_fill 快照（判据的数据来源）。
+    let ocr_fill = ctx
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE voucher_id = ?1 AND reason = 'ocr_fill'",
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(Into::into)
+        })
+        .expect("数快照");
+    assert_eq!(ocr_fill, 1, "Import 回填应恰好留一条 ocr_fill 快照");
+}
+
+/// ③OCR 单但日期在未锁期间 → 不提示（防「只要 OCR 过就永远有警告」）。
+#[test]
+fn ocr_filled_date_in_open_period_stays_silent() {
+    let (dir, ctx) = test_ctx();
+    let id = ocr_filled_voucher(&ctx, dir.path(), "2026-04-15", 20);
+    period::lock_period(&ctx, "2026-03").expect("只锁 2026-03");
+
+    let detail = voucher_mgr::get_detail(&ctx, id).expect("详情");
+    assert!(detail.warnings.is_empty(), "{:?}", detail.warnings);
+}
+
+/// ④读时派生：解锁后警示自动消失（没有落库、没有第二份状态）。
+#[test]
+fn warning_disappears_after_unlock_of_ocr_filled_date() {
+    let (dir, ctx) = test_ctx();
+    let id = ocr_filled_voucher(&ctx, dir.path(), "2026-03-15", 30);
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+    assert_eq!(
+        voucher_mgr::get_detail(&ctx, id)
+            .expect("详情")
+            .warnings
+            .len(),
+        1
+    );
+
     period::unlock_period(&ctx, "2026-03").expect("解锁 2026-03");
-    let after = voucher_mgr::get_detail(&ctx, locked_id).expect("详情");
+    let after = voucher_mgr::get_detail(&ctx, id).expect("详情");
     assert!(after.warnings.is_empty(), "{:?}", after.warnings);
 }
 
+/// ⑤OCR 只填了金额、没动日期 → 不提示（判据必须比「跑过 OCR」更窄）。
 #[test]
-fn detail_warning_is_identical_to_preview_path_for_same_date() {
-    let (_dir, ctx) = test_ctx();
-    let id = new_voucher(&ctx, "2026-03-20");
-    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+fn ocr_that_only_filled_amount_does_not_warn_for_locked_period() {
+    let (dir, ctx) = test_ctx();
+    let img = dir.path().join("ocr-amount-only.png");
+    make_png_variant(&img, 40);
+    let imported =
+        ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false).expect("导入图片");
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    // 正文没有可解析日期 → 只回填金额，日期保持建单默认值。
+    let text = "收款收据\n价税合计 1200.00";
+    ctx.db
+        .with_conn(|conn| attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some(text)))
+        .expect("写 OCR 文本");
+    let before = voucher_mgr::get_detail(&ctx, v.voucher_id)
+        .expect("详情")
+        .voucher
+        .voucher_date;
+    ocr_fields::apply_for_attachment(&ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)
+        .expect("Import 回填");
 
-    let from_detail = voucher_mgr::get_detail(&ctx, id).expect("详情").warnings;
-    let from_preview = ctx
-        .db
-        .with_conn(|conn| ocr_fields::period_lock_warnings_conn(conn, Some("2026-03-20")))
-        .expect("预览路");
-    assert_eq!(from_detail, from_preview, "详情与预览必须同源同文案");
-    assert!(!from_detail.is_empty());
+    let filled = voucher_mgr::get_detail(&ctx, v.voucher_id).expect("详情");
+    assert_eq!(filled.voucher.voucher_date, before, "日期不该被 OCR 改写");
+    assert!(filled.voucher.amount_cents.is_some(), "金额应已被回填");
+
+    // 锁住这张单自己的期间（建单默认日期所在月）。
+    let period_of_voucher: String = filled.voucher.voucher_date[..7].to_string();
+    period::lock_period(&ctx, &period_of_voucher).expect("锁该期间");
+    let after = voucher_mgr::get_detail(&ctx, v.voucher_id).expect("详情");
+    assert!(
+        after.warnings.is_empty(),
+        "OCR 只填金额不该挂期间锁警示：{:?}",
+        after.warnings
+    );
 }
