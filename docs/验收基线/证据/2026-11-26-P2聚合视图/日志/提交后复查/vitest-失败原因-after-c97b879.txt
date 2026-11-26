@@ -1,0 +1,25 @@
+- Expected
++ Received
+
+- []
++ [
++   "party_category_list",
++   "project_type_list",
++ ]
+
+ ❯ src/api/__tests__/invoke-contract.test.ts:87:42
+     85|     }
+     86|     expect(onlyClient, lines.join("\n")).toEqual([]);
+     87|     expect(onlyServer, lines.join("\n")).toEqual([]);
+       |                                          ^
+     88|   });
+     89| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 57 passed (58)
+      Tests  1 failed | 350 passed (351)
+   Start at  15:05:14
+   Duration  6.67s (transform 2.94s, setup 0ms, collect 11.07s, tests 4.64s, environment 10.13s, prepare 4.89s)
+

@@ -174,3 +174,18 @@ bash scripts/audit.sh --fast
 ```
 
 （本轮所有服务与临时 worktree 已清理；`/tmp/t27/*` 为一次性产物，仓库内只保留本目录的日志/截图/源码文本。）
+
+## 10. 提交后复查（`c97b879`）
+
+本目录提交为 `c97b879`（提交内容仅 `docs/`）。提交后在同一工作树重跑两道与文档相关的门，原始输出 `日志/提交后复查/`：
+
+| 门 | 结果 |
+|---|---|
+| `bash scripts/guards.sh web` | **exit 0**（`Web 四门 + 文档防回潮全部通过`） |
+| `bash scripts/audit.sh --fast` | **exit 0，FAIL 0 ｜ WARN 7** |
+
+比基线多出的第 7 条 WARN 是 `vitest 实测不可用，前端用例数退回静态计数`，原因**不是本次提交**：复查时工作树里有另一位成员未提交的 WIP（`crates/voucher-api/src/{aggregate,lib}.rs` 新增 `party_category_list` / `project_type_list` 两条命令、`tests/p2_commands.rs`、`crates/voucher-core/src/services/aggregate.rs`、`src/pages/DataPage.vue`），前端 `src/api/client.ts` 尚未跟上，导致
+`src/api/__tests__/invoke-contract.test.ts:87` 的「服务端有、客户端没有」断言失败 → `npx vitest run` 1 failed / 350 passed，audit 因此走静态计数分支并告警（`日志/提交后复查/vitest-失败原因-after-c97b879.txt`）。
+
+- 本文档 §5 的 14 项全绿是 **基线 `9c98fd5` 干净树**的实跑结果（前端 58 文件 351 例全绿），与上述 WIP 无关；本提交只动 `docs/`，不可能改变 vitest 结果。
+- 按纪律**未替他人修改**：没有 `stash`、没有改他人文件、没有改断言，只如实记录。等该 WIP 提交后，`audit.sh --fast` 的 WARN 应回到 6 条。
