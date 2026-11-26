@@ -1,0 +1,347 @@
+//! t32 终验复跑探针（临时文件，跑完即删，不入库）。
+//! 只做 t32 合同要求的三件事：
+//!  1) A11/A12 复跑（电站电费缺口、电表 not_implemented）；
+//!  2) 筛选正向：`project_pl_list`/`station_cash_list` 用 `typeCode`、`counterparty_arap_list` 用 `category`；
+//!  3) 筛选反向：故意传错键（`type`/`catgory`）→ 证明是「静默忽略、全量返回」，不是报错。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+use voucher_core::services::{parties, projects};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!(
+                "voucher-t32-probe-secrets-{}.json",
+                std::process::id()
+            )),
+        );
+    });
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t32-probe");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, voucher_api::ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    match call(ctx, cmd, args) {
+        Ok(v) => v,
+        Err(e) => panic!("命令 {cmd} 失败：{} {}", e.code, e.message),
+    }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+fn i(v: &Value) -> i64 {
+    v.as_i64().unwrap_or(-999_999)
+}
+
+fn q_i64(ctx: &CoreContext, sql: &str) -> i64 {
+    ctx.db
+        .with_conn(|c| {
+            c.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map_err(voucher_core::CoreError::from)
+        })
+        .unwrap()
+}
+
+fn arr(v: &Value) -> &Vec<Value> {
+    v.as_array().unwrap_or_else(|| panic!("不是数组：{v}"))
+}
+
+fn doc(
+    ctx: &CoreContext,
+    direction: &str,
+    biz: &str,
+    party: &str,
+    project: &str,
+    amount: i64,
+    date: &str,
+    sub: Option<&str>,
+) -> String {
+    let mut args = json!({
+        "direction": direction, "bizType": biz, "docDate": date,
+        "partyCode": party, "projectCode": project,
+        "amountCents": amount, "note": "t32 探针",
+    });
+    if let Some(st) = sub {
+        args["subType"] = json!(st);
+    }
+    let out = ok(ctx, "document_create", args);
+    let id = s(&out["document"]["id"]);
+    println!("  document_create → id={id} direction={direction} biz={biz} amount={amount} project={project}");
+    id
+}
+
+fn pay(ctx: &CoreContext, direction: &str, party: &str, project: &str, amount: i64, date: &str) -> String {
+    let out = ok(
+        ctx,
+        "payment_create",
+        json!({
+            "direction": direction, "payDate": date, "account": "农行",
+            "amountCents": amount, "partyCode": party, "projectCode": project, "note": "t32 探针",
+        }),
+    );
+    let id = s(&out["payment"]["id"]);
+    println!("  payment_create → id={id} direction={direction} amount={amount}");
+    id
+}
+
+fn settle(ctx: &CoreContext, doc_id: &str, pay_id: &str, amount: i64) -> Value {
+    let out = ok(
+        ctx,
+        "settlement_create",
+        json!({"documentId": doc_id, "paymentId": pay_id, "amountCents": amount, "note": "t32 核销"}),
+    );
+    println!("  settlement_create → id={} doc={doc_id} pay={pay_id} amount={amount}", s(&out["id"]));
+    out
+}
+
+fn main_probe() {
+    let (_dir, ctx) = ctx();
+
+    // ---------- 造数：一个 GY 项目（收入+成本）、一个 ZC 电站（电费+核销+现金流）、两类往来 ----------
+    println!("== 造数 ==");
+    let p_a1 = "01-001"; // 工商业客户-企业
+    let p_a2 = "02-001"; // 工商业客户-个人
+    let gy = "GY-2026-002";
+    let zc = "ZC-2026-001";
+    let _rev = doc(&ctx, "receivable", "工程款", p_a1, gy, 100_000, "2026-11-26", None);
+    let _cost = doc(&ctx, "payable", "材料", p_a1, gy, 60_000, "2026-11-26", None);
+    let elec = doc(&ctx, "receivable", "电费", p_a2, zc, 30_000, "2026-11-26", None);
+    let cash_in = pay(&ctx, "in", p_a2, zc, 50_000, "2026-11-26");
+    settle(&ctx, &elec, &cash_in, 10_000);
+    let _cash_out = pay(&ctx, "out", p_a2, zc, 20_000, "2026-11-26");
+
+    let pl_all = ok(&ctx, "project_pl_list", json!({"limit": 500}));
+    let pl_total = arr(&pl_all).len();
+    let st_all = ok(&ctx, "station_cash_list", json!({"limit": 500}));
+    let st_total = arr(&st_all).len();
+    let ar_all = ok(&ctx, "counterparty_arap_list", json!({"limit": 500}));
+    let ar_total = arr(&ar_all).len();
+    println!(
+        "  全量行数：project_pl={pl_total} station_cash={st_total} counterparty_arap={ar_total}"
+    );
+    assert_eq!(pl_total, 63, "项目 63 条种子");
+    assert_eq!(st_total, 63, "电站 63 条种子");
+    assert_eq!(ar_total, 74, "往来 74 条种子");
+
+    // ---------- A11 电站（数据层） ----------
+    println!("\n== A11 电站（{zc}）：电费应收 30000、核销 10000；进账 50000、出账 20000 ==");
+    let st_rows = arr(&ok(&ctx, "station_cash_list", json!({"typeCode": "ZC", "limit": 500}))).clone();
+    let sta = st_rows
+        .iter()
+        .find(|r| s(&r["projectCode"]) == zc)
+        .unwrap_or_else(|| panic!("{zc} 不在 station_cash_list(typeCode=ZC) 结果里"))
+        .clone();
+    println!(
+        "  elecRecv={} elecReceived={} elecUnsettled={} cashIn={} cashOut={} payback={:?} type={} typeLabel={}",
+        i(&sta["electricityReceivableCents"]),
+        i(&sta["electricityReceivedCents"]),
+        i(&sta["electricityUnsettledCents"]),
+        i(&sta["cashInCents"]),
+        i(&sta["cashOutCents"]),
+        sta["paybackBp"],
+        s(&sta["type"]),
+        s(&sta["typeLabel"])
+    );
+    assert_eq!(i(&sta["electricityReceivableCents"]), 30_000);
+    assert_eq!(i(&sta["electricityReceivedCents"]), 10_000);
+    assert_eq!(i(&sta["electricityUnsettledCents"]), 20_000, "A11 缺口 20000");
+    assert_eq!(i(&sta["cashInCents"]), 50_000);
+    assert_eq!(i(&sta["cashOutCents"]), 20_000);
+    assert!(sta["paybackBp"].is_null(), "Q4：paybackBp 在 P2 恒 NULL");
+    // 电费不进项目收入
+    let pl_zc = arr(&ok(&ctx, "project_pl_list", json!({"typeCode": "ZC", "limit": 500})))
+        .iter()
+        .find(|r| s(&r["projectCode"]) == zc)
+        .cloned()
+        .unwrap();
+    println!("  同项目 v_project_pl.revenue={}（电费不得进项目收入）", i(&pl_zc["revenueCents"]));
+    assert_eq!(i(&pl_zc["revenueCents"]), 0);
+
+    // ---------- A12 电表 NotImplemented ----------
+    println!("\n== A12 电表：meter_period_list ==");
+    let m_err = call(&ctx, "meter_period_list", json!({"period": "2026-11"})).unwrap_err();
+    println!("  错误码={} 原文=「{}」", m_err.code, m_err.message);
+    assert_eq!(m_err.code, "not_implemented");
+
+    // ---------- 正向筛选：typeCode / category ----------
+    println!("\n== 正向筛选 ==");
+    for tc in ["GY", "ZC", "CQ", "DQ", "DL", "HZ", "XM"] {
+        let rows = arr(&ok(&ctx, "project_pl_list", json!({"typeCode": tc, "limit": 500}))).clone();
+        let sql_n = q_i64(&ctx, &format!("SELECT COUNT(*) FROM v_project_pl WHERE type='{tc}'"));
+        let bad: Vec<String> = rows
+            .iter()
+            .filter(|r| s(&r["type"]) != tc)
+            .map(|r| format!("{}:{}", s(&r["projectCode"]), s(&r["type"])))
+            .collect();
+        println!(
+            "  project_pl_list(typeCode={tc}) → {} 行；视图 COUNT(type='{tc}')={} ；混入他型={:?}",
+            rows.len(),
+            sql_n,
+            bad
+        );
+        assert_eq!(rows.len() as i64, sql_n, "typeCode={tc} 行数必须等于视图过滤行数");
+        assert!(bad.is_empty(), "typeCode={tc} 结果混入他型：{bad:?}");
+        assert!(!rows.is_empty(), "typeCode={tc} 不该为空（种子含每类）");
+    }
+    for tc in ["GY", "ZC"] {
+        let rows = arr(&ok(&ctx, "station_cash_list", json!({"typeCode": tc, "limit": 500}))).clone();
+        let sql_n = q_i64(&ctx, &format!("SELECT COUNT(*) FROM v_station_cash WHERE type='{tc}'"));
+        let bad: Vec<String> = rows
+            .iter()
+            .filter(|r| s(&r["type"]) != tc)
+            .map(|r| s(&r["projectCode"]))
+            .collect();
+        println!("  station_cash_list(typeCode={tc}) → {} 行；视图 COUNT={} ；混入={:?}", rows.len(), sql_n, bad);
+        assert_eq!(rows.len() as i64, sql_n);
+        assert!(bad.is_empty());
+    }
+    // station 必须能按 typeCode 把非 GY 排除掉（B1 的反面）
+    let st_gy = arr(&ok(&ctx, "station_cash_list", json!({"typeCode": "GY", "limit": 500}))).clone();
+    println!("  station_cash_list(typeCode=GY) → {} 行；其中 ZC={} 行（应为 0）", st_gy.len(), st_gy.iter().filter(|r| s(&r["type"]) == "ZC").count());
+    assert_eq!(st_gy.iter().filter(|r| s(&r["type"]) == "ZC").count(), 0);
+
+    // 往来类别
+    for cat in ["01", "02", "05", "11"] {
+        let rows = arr(&ok(&ctx, "counterparty_arap_list", json!({"category": cat, "limit": 500}))).clone();
+        let sql_n = q_i64(&ctx, &format!("SELECT COUNT(*) FROM v_counterparty_arap WHERE category='{cat}'"));
+        let bad: Vec<String> = rows
+            .iter()
+            .filter(|r| s(&r["category"]) != cat)
+            .map(|r| format!("{}:{}", s(&r["partyCode"]), s(&r["category"])))
+            .collect();
+        println!("  counterparty_arap_list(category={cat}) → {} 行；视图 COUNT={} ；混入={:?}", rows.len(), sql_n, bad);
+        assert_eq!(rows.len() as i64, sql_n, "category={cat} 行数必须等于视图过滤行数");
+        assert!(bad.is_empty());
+    }
+    // category 过滤必须真的缩小结果
+    let cat02 = arr(&ok(&ctx, "counterparty_arap_list", json!({"category": "02", "limit": 500}))).len();
+    println!("  category=02 返回 {cat02} 行 < 全量 {ar_total} 行：{}", cat02 < ar_total);
+    assert!(cat02 < ar_total, "category 过滤没有缩小结果，B1 未修");
+
+    // categoryLabel 与 Rust 常量一致（B2 的数据面）
+    println!("\n== categoryLabel（数据面，B2）==");
+    let label_of = |c: &str| -> String {
+        parties::CATEGORIES
+            .iter()
+            .find(|(code, _)| *code == c)
+            .map(|(_, l)| (*l).to_string())
+            .unwrap_or_default()
+    };
+    let mut mismatched = Vec::new();
+    for r in arr(&ok(&ctx, "counterparty_arap_list", json!({"limit": 500}))) {
+        let cat = s(&r["category"]);
+        let expect = label_of(&cat);
+        if s(&r["categoryLabel"]) != expect {
+            mismatched.push(format!("{} cat={cat} got={} want={expect}", s(&r["partyCode"]), s(&r["categoryLabel"])));
+        }
+    }
+    println!("  74 行 categoryLabel 与 parties::CATEGORIES 不一致：{} 行 {:?}", mismatched.len(), mismatched);
+    assert!(mismatched.is_empty(), "categoryLabel 与 CATEGORIES 不一致：{mismatched:?}");
+    let row02 = arr(&ok(&ctx, "counterparty_arap_list", json!({"partyCode": p_a2})))
+        .first()
+        .cloned()
+        .unwrap();
+    println!("  抽查 {p_a2}：category={} categoryLabel={}", s(&row02["category"]), s(&row02["categoryLabel"]));
+    assert_eq!(s(&row02["categoryLabel"]), "工商业客户-个人");
+
+    // 字典命令与 Rust 常量逐项一致（B2 的字典面）
+    println!("\n== 字典命令（B2）==");
+    let cats = arr(&ok(&ctx, "party_category_list", json!({}))).clone();
+    println!("  party_category_list → {} 项", cats.len());
+    assert_eq!(cats.len(), 11);
+    for (idx, (code, label)) in parties::CATEGORIES.iter().enumerate() {
+        println!("    [{idx}] {} = {}（命令返回 {} = {}）", code, label, s(&cats[idx]["code"]), s(&cats[idx]["label"]));
+        assert_eq!(s(&cats[idx]["code"]), *code);
+        assert_eq!(s(&cats[idx]["label"]), *label);
+    }
+    let types = arr(&ok(&ctx, "project_type_list", json!({}))).clone();
+    println!("  project_type_list → {} 项", types.len());
+    assert_eq!(types.len(), 7);
+    for (idx, (code, label)) in projects::TYPES.iter().enumerate() {
+        println!("    [{idx}] {} = {}（命令返回 {} = {}）", code, label, s(&types[idx]["code"]), s(&types[idx]["label"]));
+        assert_eq!(s(&types[idx]["code"]), *code);
+        assert_eq!(s(&types[idx]["label"]), *label);
+    }
+
+    // ---------- 反向：故意传错键 ----------
+    println!("\n== 反向验证：故意传错键（B1 根因仍在 serde 层）==");
+    let pl_wrong = arr(&ok(&ctx, "project_pl_list", json!({"type": "GY", "limit": 500}))).clone();
+    let pl_wrong_non_gy = pl_wrong.iter().filter(|r| s(&r["type"]) != "GY").count();
+    println!(
+        "  project_pl_list({{type:GY}}) → {} 行（全量 {}），其中非 GY {} 行 → 错键被静默忽略、返回全量",
+        pl_wrong.len(),
+        pl_total,
+        pl_wrong_non_gy
+    );
+    assert_eq!(pl_wrong.len(), pl_total, "错键 type 应返回全量（不是报错、不是过滤）");
+    assert!(pl_wrong_non_gy > 0, "错键 type 结果里应含非 GY 行，否则无法区分「过滤生效」与「全量」");
+
+    let st_wrong = arr(&ok(&ctx, "station_cash_list", json!({"type": "ZC", "limit": 500}))).clone();
+    let st_wrong_gy = st_wrong.iter().filter(|r| s(&r["type"]) == "GY").count();
+    println!(
+        "  station_cash_list({{type:ZC}}) → {} 行（全量 {}），其中 GY {} 行 → 同样静默忽略",
+        st_wrong.len(),
+        st_total,
+        st_wrong_gy
+    );
+    assert_eq!(st_wrong.len(), st_total);
+    assert!(st_wrong_gy > 0);
+
+    let ar_typo = arr(&ok(&ctx, "counterparty_arap_list", json!({"catgory": "02", "limit": 500}))).clone();
+    println!("  counterparty_arap_list({{catgory:02}} 拼错键) → {} 行（全量 {}）→ 静默忽略", ar_typo.len(), ar_total);
+    assert_eq!(ar_typo.len(), ar_total);
+
+    // 未知取值：过滤到 0 行（不是报错）
+    let pl_unknown = arr(&ok(&ctx, "project_pl_list", json!({"typeCode": "XX", "limit": 500}))).clone();
+    let st_unknown = arr(&ok(&ctx, "station_cash_list", json!({"typeCode": "XX", "limit": 500}))).clone();
+    let ar_unknown = arr(&ok(&ctx, "counterparty_arap_list", json!({"category": "99", "limit": 500}))).clone();
+    println!("  已知键+未知取值：pl(typeCode=XX)={} 行、station(XX)={} 行、arap(category=99)={} 行（应为 0/0/0，且不报错）", pl_unknown.len(), st_unknown.len(), ar_unknown.len());
+    assert_eq!(pl_unknown.len(), 0);
+    assert_eq!(st_unknown.len(), 0);
+    assert_eq!(ar_unknown.len(), 0);
+
+    println!("\n== t32 探针全部断言通过 ==");
+}
+
+#[test]
+fn t32_filters_and_a11_a12() {
+    main_probe();
+}

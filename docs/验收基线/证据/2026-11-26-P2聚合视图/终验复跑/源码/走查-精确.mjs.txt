@@ -1,0 +1,50 @@
+import { chromium } from 'playwright';
+const BASE = 'http://127.0.0.1:8823';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 });
+const page = await ctx.newPage();
+await page.goto(`${BASE}/#/login?next=/accounting-views`, { waitUntil: 'networkidle' });
+if (await page.locator('input[type=password]').count()) {
+  await page.locator('input[type=password]').fill('t32-verify-2026');
+  await page.getByRole('button', { name: '登录' }).click();
+}
+await page.waitForSelector('.av-tabs', { timeout: 20000 });
+await page.waitForTimeout(800);
+await page.getByRole('tab', { name: /电站/ }).click();
+await page.waitForTimeout(700);
+const sel = page.locator('select[aria-label="项目类型"]');
+const rows = async () => page.locator('.av-panel table tbody tr').count();
+const codes = async () => page.locator('.av-panel table tbody tr .av-code').allTextContents();
+console.log('进入电站页时下拉值 =', JSON.stringify(await sel.inputValue()), '（沿用项目毛利页的筛选：共享 typeCode）');
+await sel.selectOption('');
+await page.waitForTimeout(800);
+console.log('清空类型 → 行数', await rows());
+await sel.selectOption('GY');
+await page.waitForTimeout(800);
+const gy = await codes();
+console.log('选 GY → 行数', gy.length, '非 GY 码', gy.filter(c=>!c.trim().startsWith('GY')).length);
+await page.screenshot({ path: '/tmp/t32/shots/07-station-GY.png', fullPage: false });
+await sel.selectOption('ZC');
+await page.waitForTimeout(800);
+const zc = await codes();
+console.log('选 ZC → 行数', zc.length, '非 ZC 码', zc.filter(c=>!c.trim().startsWith('ZC')).length);
+await page.screenshot({ path: '/tmp/t32/shots/07b-station-ZC.png', fullPage: false });
+// 电站抽屉 & 下钻（选 ZC 后第一行应为有电费数据的项目）
+const firstCode = zc[0];
+await page.locator('.av-panel table tbody tr').first().click();
+await page.waitForTimeout(500);
+const d = await page.evaluate(() => { const p=document.querySelector('.dd-panel[role=dialog]'); return p?{title:p.querySelector('.dd-title')?.textContent?.trim(),sub:p.querySelector('.dd-sub')?.textContent?.trim()}:null; });
+console.log('电站抽屉（首行', firstCode, '）=', JSON.stringify(d));
+await page.screenshot({ path: '/tmp/t32/shots/08-station-抽屉.png', fullPage: false });
+await page.getByRole('button', { name: /在数据页查看相关凭证/ }).click();
+await page.waitForTimeout(1500);
+const st = await page.evaluate(() => ({
+  url: location.hash,
+  filterFormPresent: !!document.querySelector('[data-filters]'),
+  expanded: document.querySelector('button[aria-label="筛选"]')?.getAttribute('aria-expanded'),
+  rows: document.querySelectorAll('table tbody tr').length,
+  keywordInput: [...document.querySelectorAll('[data-filters] input')].map(i=>i.value).filter(Boolean),
+}));
+console.log('下钻后数据页:', JSON.stringify(st));
+await page.screenshot({ path: '/tmp/t32/shots/09-数据页-下钻.png', fullPage: false });
+await browser.close();

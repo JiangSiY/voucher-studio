@@ -1,0 +1,130 @@
+//! t32 #110 造数：520 张凭证 + 520 张单据（每张凭证挂一张单据），临时文件跑完即删。
+//! 目的：验证 `DataPage.vue` 的 `documentList({limit:500})` 在单据 >500 时是否漏状态。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!("voucher-t32-seed500-secrets-{}.json", std::process::id())),
+        );
+    });
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    match dispatch(ctx, cmd, args) {
+        Ok(v) => v,
+        Err(e) => panic!("命令 {cmd} 失败：{} {}", e.code, e.message),
+    }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn t32_seed_500() {
+    force_secrets();
+    let dir = std::env::var("VOUCHER_T32_UI_DIR").expect("需要 VOUCHER_T32_UI_DIR");
+    let ctx = CoreContext::init(Some(std::path::PathBuf::from(&dir))).unwrap();
+    println!("数据目录 = {dir}");
+
+    let n = 520;
+    for i in 1..=n {
+        let no = format!("PZ-500-{i:04}");
+        ok(
+            &ctx,
+            "create_memo_voucher",
+            json!({
+                "newVoucher": {
+                    "voucherNo": no, "voucherDate": "2026-11-18",
+                    "description": format!("第 {i} 张凭证（#110 造数）"),
+                    "counterparty": "博野县云纤纺织有限公司",
+                    "amountCents": 100_000, "status": "draft",
+                    "tags": ["t32"], "note": "", "ledgerRef": no
+                }
+            }),
+        );
+    }
+    // 取回凭证 id（按创建顺序即 id 升序；这里直接查库更稳）
+    let ids: Vec<i64> = ctx
+        .db
+        .with_conn(|c| {
+            let mut st = c.prepare("SELECT id FROM vouchers ORDER BY id ASC")?;
+            let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+        .unwrap();
+    println!("凭证数 = {}", ids.len());
+    assert_eq!(ids.len(), n as usize);
+
+    for (idx, vid) in ids.iter().enumerate() {
+        let id = ok(
+            &ctx,
+            "document_create",
+            json!({
+                "direction": "receivable", "bizType": "工程款", "docDate": "2026-11-18",
+                "partyCode": "01-001", "projectCode": "GY-2026-002",
+                "amountCents": 100_000, "voucherId": vid,
+                "note": format!("#110 造数 第 {} 张", idx + 1),
+            }),
+        );
+        let doc_id = s(&id["document"]["id"]);
+        // 前 8 张结清（可区分的状态），其余保持未结清
+        if idx < 8 {
+            let pay = ok(
+                &ctx,
+                "payment_create",
+                json!({
+                    "direction": "in", "payDate": "2026-11-18", "account": "农行",
+                    "amountCents": 100_000, "partyCode": "01-001", "projectCode": "GY-2026-002",
+                    "note": "#110 造数",
+                }),
+            );
+            ok(
+                &ctx,
+                "settlement_create",
+                json!({"documentId": doc_id, "paymentId": s(&pay["payment"]["id"]), "amountCents": 100_000, "note": "#110"}),
+            );
+        }
+    }
+
+    let doc_n: i64 = ctx
+        .db
+        .with_conn(|c| {
+            c.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))
+                .map_err(voucher_core::CoreError::from)
+        })
+        .unwrap();
+    let linked: i64 = ctx
+        .db
+        .with_conn(|c| {
+            c.query_row("SELECT COUNT(*) FROM documents WHERE voucher_id IS NOT NULL", [], |r| r.get(0))
+                .map_err(voucher_core::CoreError::from)
+        })
+        .unwrap();
+    let settled: i64 = ctx
+        .db
+        .with_conn(|c| {
+            c.query_row("SELECT COUNT(*) FROM v_document_status WHERE status_code='settled'", [], |r| r.get(0))
+                .map_err(voucher_core::CoreError::from)
+        })
+        .unwrap();
+    println!("documents={doc_n} 挂凭证={linked} settled={settled}");
+    assert_eq!(doc_n, n as i64);
+    assert_eq!(linked, n as i64);
+    assert_eq!(settled, 8);
+
+    // 命令侧事实：document_list 一次最多 500 行
+    let listed = ok(&ctx, "document_list", json!({"limit": 500}));
+    println!("document_list(limit=500) 返回 {} 行（真实 {} 张单据）", listed.as_array().unwrap().len(), doc_n);
+}

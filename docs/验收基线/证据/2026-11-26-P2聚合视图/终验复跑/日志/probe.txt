@@ -1,0 +1,80 @@
+# t32 探针（A11/A12 + 筛选正反向 + 字典/categoryLabel）
+# HEAD: 35868bcc22fdafef45feebd641a486fb0abd7157
+# 运行: cargo test -p voucher-api --test t32_probe -- --nocapture
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/t32_probe.rs (/tmp/t32-target/debug/deps/t32_probe-a5373177de4b20ea)
+
+running 1 test
+== 造数 ==
+  document_create → id=doc-18eb87addedf7100-0 direction=receivable biz=工程款 amount=100000 project=GY-2026-002
+  document_create → id=doc-18eb87addee4cc18-1 direction=payable biz=材料 amount=60000 project=GY-2026-002
+  document_create → id=doc-18eb87addee87d68-2 direction=receivable biz=电费 amount=30000 project=ZC-2026-001
+  payment_create → id=pay-18eb87addeec7508-3 direction=in amount=50000
+  settlement_create → id=stl-18eb87addef00b00-4 doc=doc-18eb87addee87d68-2 pay=pay-18eb87addeec7508-3 amount=10000
+  payment_create → id=pay-18eb87addef21a58-5 direction=out amount=20000
+  全量行数：project_pl=63 station_cash=63 counterparty_arap=74
+
+== A11 电站（ZC-2026-001）：电费应收 30000、核销 10000；进账 50000、出账 20000 ==
+  elecRecv=30000 elecReceived=10000 elecUnsettled=20000 cashIn=50000 cashOut=20000 payback=Null type=ZC typeLabel=自持项目
+  同项目 v_project_pl.revenue=0（电费不得进项目收入）
+
+== A12 电表：meter_period_list ==
+  错误码=not_implemented 原文=「未实现: meter_period：P3 建表后开放」
+
+== 正向筛选 ==
+  project_pl_list(typeCode=GY) → 45 行；视图 COUNT(type='GY')=45 ；混入他型=[]
+  project_pl_list(typeCode=ZC) → 11 行；视图 COUNT(type='ZC')=11 ；混入他型=[]
+  project_pl_list(typeCode=CQ) → 1 行；视图 COUNT(type='CQ')=1 ；混入他型=[]
+  project_pl_list(typeCode=DQ) → 1 行；视图 COUNT(type='DQ')=1 ；混入他型=[]
+  project_pl_list(typeCode=DL) → 2 行；视图 COUNT(type='DL')=2 ；混入他型=[]
+  project_pl_list(typeCode=HZ) → 2 行；视图 COUNT(type='HZ')=2 ；混入他型=[]
+  project_pl_list(typeCode=XM) → 1 行；视图 COUNT(type='XM')=1 ；混入他型=[]
+  station_cash_list(typeCode=GY) → 45 行；视图 COUNT=45 ；混入=[]
+  station_cash_list(typeCode=ZC) → 11 行；视图 COUNT=11 ；混入=[]
+  station_cash_list(typeCode=GY) → 45 行；其中 ZC=0 行（应为 0）
+  counterparty_arap_list(category=01) → 21 行；视图 COUNT=21 ；混入=[]
+  counterparty_arap_list(category=02) → 9 行；视图 COUNT=9 ；混入=[]
+  counterparty_arap_list(category=05) → 10 行；视图 COUNT=10 ；混入=[]
+  counterparty_arap_list(category=11) → 5 行；视图 COUNT=5 ；混入=[]
+  category=02 返回 9 行 < 全量 74 行：true
+
+== categoryLabel（数据面，B2）==
+  74 行 categoryLabel 与 parties::CATEGORIES 不一致：0 行 []
+  抽查 02-001：category=02 categoryLabel=工商业客户-个人
+
+== 字典命令（B2）==
+  party_category_list → 11 项
+    [0] 01 = 工商业客户-企业（命令返回 01 = 工商业客户-企业）
+    [1] 02 = 工商业客户-个人（命令返回 02 = 工商业客户-个人）
+    [2] 03 = 施工（命令返回 03 = 施工）
+    [3] 04 = 业务（命令返回 04 = 业务）
+    [4] 05 = 供应商（命令返回 05 = 供应商）
+    [5] 06 = 资方/品牌方（命令返回 06 = 资方/品牌方）
+    [6] 07 = 电网公司（命令返回 07 = 电网公司）
+    [7] 08 = 职员（命令返回 08 = 职员）
+    [8] 09 = 户用EPC分包（命令返回 09 = 户用EPC分包）
+    [9] 10 = 其他（命令返回 10 = 其他）
+    [10] 11 = 银行/金融机构（命令返回 11 = 银行/金融机构）
+  project_type_list → 7 项
+    [0] GY = 工商业安装（命令返回 GY = 工商业安装）
+    [1] ZC = 自持项目（命令返回 ZC = 自持项目）
+    [2] CQ = 电站长期经营权（命令返回 CQ = 电站长期经营权）
+    [3] DQ = 电站短期经营权（命令返回 DQ = 电站短期经营权）
+    [4] DL = 户用代理（命令返回 DL = 户用代理）
+    [5] HZ = 合资项目（命令返回 HZ = 合资项目）
+    [6] XM = 项目公司（命令返回 XM = 项目公司）
+
+== 反向验证：故意传错键（B1 根因仍在 serde 层）==
+  project_pl_list({type:GY}) → 63 行（全量 63），其中非 GY 18 行 → 错键被静默忽略、返回全量
+  station_cash_list({type:ZC}) → 63 行（全量 63），其中 GY 45 行 → 同样静默忽略
+  counterparty_arap_list({catgory:02} 拼错键) → 74 行（全量 74）→ 静默忽略
+  已知键+未知取值：pl(typeCode=XX)=0 行、station(XX)=0 行、arap(category=99)=0 行（应为 0/0/0，且不报错）
+
+== t32 探针全部断言通过 ==
+test t32_filters_and_a11_a12 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

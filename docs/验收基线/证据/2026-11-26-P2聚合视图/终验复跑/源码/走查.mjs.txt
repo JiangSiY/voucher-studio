@@ -1,0 +1,140 @@
+// t32 真浏览器复跑（临时脚本，跑完即删）。
+// 目标：核对往来类别下拉 11 项、项目类型下拉 7 项、行内 categoryLabel、
+// 选 GY 后非 GY 消失、抽屉副标题、以及下钻到数据页后筛选面板是否展开。
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+
+const BASE = process.env.BASE || 'http://127.0.0.1:8823';
+const OUT = '/tmp/t32/shots';
+const log = (...a) => console.log(...a);
+fs.mkdirSync(OUT, { recursive: true });
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 });
+const page = await ctx.newPage();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 200)); });
+page.on('pageerror', (e) => errors.push('pageerror: ' + String(e).slice(0, 200)));
+
+await page.goto(`${BASE}/#/login?next=/accounting-views`, { waitUntil: 'networkidle' });
+if (await page.locator('input[type=password]').count()) {
+  await page.locator('input[type=password]').fill('t32-verify-2026');
+  await page.getByRole('button', { name: '登录' }).click();
+}
+await page.waitForSelector('.av-tabs', { timeout: 15000 });
+await page.waitForTimeout(800);
+
+const shot = async (tag) => { await page.screenshot({ path: `${OUT}/${tag}.png`, fullPage: false }); };
+
+// ---------- 1. 往来：类别下拉 11 项 ----------
+await page.getByRole('tab', { name: /往来/ }).click();
+await page.waitForTimeout(600);
+const catOptions = await page.locator('select[aria-label="类别"] option').allTextContents();
+const catDisabled = await page.locator('select[aria-label="类别"]').isDisabled();
+const arapRows0 = await page.locator('.av-panel table tbody tr').count();
+const firstRowCats = await page.locator('.av-panel table tbody tr .av-cat').allTextContents();
+log('\n===== 往来：类别下拉 =====');
+log('disabled:', catDisabled);
+catOptions.forEach((t, i) => log(`  [${i}] ${t}`));
+log(`  下拉条目数（含「全部类别」）= ${catOptions.length}；数据行 = ${arapRows0}`);
+log('  行内类别前 5 行:', firstRowCats.slice(0, 5));
+await shot('01-arap-类别下拉');
+
+// 行内 categoryLabel 与类别码一致性（抽查：每行显示值必须含「-」或属于词表，不是裸 01/02）
+const badCatDisplay = firstRowCats.filter((t) => /^\d{2}$/.test(t.trim()));
+log(`  行内仍是裸码的行数 = ${badCatDisplay.length}（应为 0）`);
+
+// 选 02 → 只回 02
+await page.selectOption('select[aria-label="类别"]', '02');
+await page.waitForTimeout(700);
+const rows02 = await page.locator('.av-panel table tbody tr').count();
+const cats02 = await page.locator('.av-panel table tbody tr .av-cat').allTextContents();
+log(`\n  选 category=02 → ${rows02} 行；类别显示集合=${JSON.stringify([...new Set(cats02)])}`);
+await shot('02-arap-类别02');
+
+// 抽屉：副标题应含「类别 工商业客户-个人」
+await page.locator('.av-panel table tbody tr').first().click();
+await page.waitForTimeout(500);
+const drawer = await page.evaluate(() => {
+  const d = document.querySelector('.dd-panel[role=dialog]');
+  if (!d) return null;
+  return {
+    title: d.querySelector('.dd-title')?.textContent?.trim(),
+    sub: d.querySelector('.dd-sub')?.textContent?.trim(),
+    body: d.querySelector('.dd-body')?.textContent?.replace(/\s+/g, ' ').trim().slice(0, 300),
+  };
+});
+log('  抽屉:', JSON.stringify(drawer));
+await shot('03-arap-抽屉');
+await page.locator('.dd-close[aria-label="关闭"]').click();
+await page.waitForTimeout(400);
+
+// ---------- 2. 项目毛利：类型下拉 7 项 ----------
+await page.selectOption('select[aria-label="类别"]', '');
+await page.waitForTimeout(500);
+await page.getByRole('tab', { name: /项目毛利/ }).click();
+await page.waitForTimeout(700);
+const typeOptions = await page.locator('select[aria-label="项目类型"] option').allTextContents();
+log('\n===== 项目毛利：类型下拉 =====');
+typeOptions.forEach((t, i) => log(`  [${i}] ${t}`));
+log(`  下拉条目数（含「全部类型」）= ${typeOptions.length}`);
+const plAll = await page.locator('.av-panel table tbody tr').count();
+log(`  全量行 = ${plAll}`);
+await shot('04-pl-全量');
+
+// 选 GY
+await page.selectOption('select[aria-label="项目类型"]', 'GY');
+await page.waitForTimeout(800);
+const plGY = await page.locator('.av-panel table tbody tr').count();
+const gyCodes = await page.locator('.av-panel table tbody tr .av-code').allTextContents();
+const nonGY = gyCodes.filter((c) => !c.trim().startsWith('GY'));
+log(`  选 typeCode=GY → ${plGY} 行；非 GY 码 = ${nonGY.length} 个 ${JSON.stringify(nonGY.slice(0, 5))}`);
+await shot('05-pl-GY');
+
+// 选 ZC 验证切换
+await page.selectOption('select[aria-label="项目类型"]', 'ZC');
+await page.waitForTimeout(800);
+const plZC = await page.locator('.av-panel table tbody tr').count();
+const zcCodes = await page.locator('.av-panel table tbody tr .av-code').allTextContents();
+log(`  选 typeCode=ZC → ${plZC} 行；非 ZC 码 = ${zcCodes.filter((c) => !c.trim().startsWith('ZC')).length}`);
+await shot('06-pl-ZC');
+
+// ---------- 3. 电站：类型下拉同源 + GY 过滤 ----------
+await page.getByRole('tab', { name: /电站/ }).click();
+await page.waitForTimeout(700);
+const stationAll = await page.locator('.av-panel table tbody tr').count();
+await page.selectOption('select[aria-label="项目类型"]', 'GY');
+await page.waitForTimeout(700);
+const stationGY = await page.locator('.av-panel table tbody tr').count();
+const stCodes = await page.locator('.av-panel table tbody tr .av-code').allTextContents();
+log('\n===== 电站电费 =====');
+log(`  全量 ${stationAll} 行；选 GY → ${stationGY} 行；非 GY 码 = ${stCodes.filter((c) => !c.trim().startsWith('GY')).length}`);
+await shot('07-station-GY');
+
+// ---------- 4. 下钻到数据页：筛选面板是否展开 ----------
+await page.locator('.av-panel table tbody tr').first().click();
+await page.waitForTimeout(500);
+const plDrawer = await page.evaluate(() => {
+  const d = document.querySelector('.dd-panel[role=dialog]');
+  return d ? { title: d.querySelector('.dd-title')?.textContent?.trim(), sub: d.querySelector('.dd-sub')?.textContent?.trim() } : null;
+});
+log('\n===== 下钻 =====');
+log('  电站抽屉:', JSON.stringify(plDrawer));
+await shot('08-station-抽屉');
+await page.getByRole('button', { name: /在数据页查看相关凭证/ }).click();
+await page.waitForTimeout(1500);
+const drillState = await page.evaluate(() => ({
+  url: location.hash,
+  filterFormPresent: !!document.querySelector('[data-filters]'),
+  filterButtonExpanded: document.querySelector('button[aria-label="筛选"]')?.getAttribute('aria-expanded'),
+  filterInputs: [...document.querySelectorAll('[data-filters] input, [data-filters] select')].map((el) => ({ name: el.getAttribute('name') || el.getAttribute('placeholder') || el.getAttribute('aria-label'), value: el.value })).slice(0, 8),
+  chips: [...document.querySelectorAll('.chip, .filter-chip, [data-filter-chip]')].map((c) => c.textContent.trim()).slice(0, 8),
+  rows: document.querySelectorAll('table tbody tr').length,
+  hasEmptyText: document.body.innerText.includes('暂无'),
+}));
+log('  数据页状态:', JSON.stringify(drillState, null, 1));
+await shot('09-数据页-下钻');
+
+fs.writeFileSync(`${OUT}/console-errors.json`, JSON.stringify(errors, null, 1));
+log('\nconsole errors:', JSON.stringify(errors));
+await browser.close();

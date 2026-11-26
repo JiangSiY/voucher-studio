@@ -1,0 +1,20 @@
+== 走查库 8823 ==
+  vouchers = 2
+  documents = 5
+  payments = 3
+  settlements = 2
+  parties = 74
+  projects = 63
+  状态分布: [('open', 5)]
+  挂凭证的单据: 0
+
+== #110 库 8824 ==
+  vouchers = 520
+  documents = 520
+  payments = 8
+  settlements = 8
+  parties = 74
+  projects = 63
+  状态分布: [('open', 512), ('settled', 8)]
+  挂凭证的单据: 520
+

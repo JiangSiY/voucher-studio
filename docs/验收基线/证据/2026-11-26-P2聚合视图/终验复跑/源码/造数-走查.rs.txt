@@ -1,0 +1,113 @@
+//! t32 界面走查造数（临时文件，跑完即删）。
+//! 目标目录由 VOUCHER_T32_UI_DIR 指定；只写该临时目录，绝不碰生产库。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!("voucher-t32-seed-secrets-{}.json", std::process::id())),
+        );
+    });
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    match dispatch(ctx, cmd, args) {
+        Ok(v) => v,
+        Err(e) => panic!("命令 {cmd} 失败：{} {}", e.code, e.message),
+    }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+fn doc(ctx: &CoreContext, direction: &str, biz: &str, party: &str, project: &str, amount: i64) -> String {
+    let out = ok(
+        ctx,
+        "document_create",
+        json!({
+            "direction": direction, "bizType": biz, "docDate": "2026-11-20",
+            "partyCode": party, "projectCode": project,
+            "amountCents": amount, "note": "t32 界面走查造数",
+        }),
+    );
+    s(&out["document"]["id"])
+}
+
+fn pay(ctx: &CoreContext, direction: &str, party: &str, project: &str, amount: i64) -> String {
+    let out = ok(
+        ctx,
+        "payment_create",
+        json!({
+            "direction": direction, "payDate": "2026-11-21", "account": "农行",
+            "amountCents": amount, "partyCode": party, "projectCode": project,
+            "note": "t32 界面走查造数",
+        }),
+    );
+    s(&out["payment"]["id"])
+}
+
+#[test]
+fn t32_seed_ui() {
+    force_secrets();
+    let dir = std::env::var("VOUCHER_T32_UI_DIR").expect("需要 VOUCHER_T32_UI_DIR");
+    let ctx = CoreContext::init(Some(std::path::PathBuf::from(&dir))).unwrap();
+    println!("数据目录 = {dir}");
+
+    // 应收：01-001 应收 2300.00，收 600.00 并核销
+    let d1 = doc(&ctx, "receivable", "工程款", "01-001", "GY-2026-002", 230_000);
+    let p1 = pay(&ctx, "in", "01-001", "GY-2026-002", 60_000);
+    ok(
+        &ctx,
+        "settlement_create",
+        json!({"documentId": d1, "paymentId": p1, "amountCents": 60_000, "note": "t32"}),
+    );
+    // 应付：02-001 应付 1300.00
+    let _ = doc(&ctx, "payable", "材料", "02-001", "GY-2026-002", 130_000);
+    // 项目毛利：GY-2026-002 收入 1000.00 / 成本 600.00
+    let _ = doc(&ctx, "receivable", "工程款", "01-001", "GY-2026-002", 100_000);
+    let _ = doc(&ctx, "payable", "材料", "01-001", "GY-2026-002", 60_000);
+    // 电站：ZC-2026-001 电费 300.00，核销 100.00，进账 500.00，出账 200.00
+    let d_e = doc(&ctx, "receivable", "电费", "01-001", "ZC-2026-001", 30_000);
+    let p_in = pay(&ctx, "in", "01-001", "ZC-2026-001", 50_000);
+    ok(
+        &ctx,
+        "settlement_create",
+        json!({"documentId": d_e, "paymentId": p_in, "amountCents": 10_000, "note": "t32"}),
+    );
+    let _ = pay(&ctx, "out", "01-001", "ZC-2026-001", 20_000);
+    // 凭证（供数据页下钻有内容）：描述里带项目名，关键字能搜到
+    for (no, desc, cp, proj) in [
+        ("PZ-2026-11-001", "博野县云纤纺织有限公司 工商业安装 工程款", "博野县云纤纺织有限公司", "GY-2026-002"),
+        ("PZ-2026-11-002", "蠡县纤丝美针织毛巾厂 电费结算", "蠡县纤丝美针织毛巾厂", "GY-2024-001"),
+    ] {
+        ok(
+            &ctx,
+            "create_memo_voucher",
+            json!({
+                "newVoucher": {
+                    "voucherNo": no, "voucherDate": "2026-11-20",
+                    "description": desc, "counterparty": cp,
+                    "amountCents": 100_000, "status": "draft",
+                    "tags": ["t32"], "note": proj, "ledgerRef": no
+                }
+            }),
+        );
+        println!("  凭证 {no} 已建（{proj}）");
+    }
+
+    let arap = ok(&ctx, "counterparty_arap_list", json!({"limit": 500}));
+    let pl = ok(&ctx, "project_pl_list", json!({"limit": 500}));
+    let st = ok(&ctx, "station_cash_list", json!({"limit": 500}));
+    let tot = ok(&ctx, "aggregate_totals", json!({}));
+    println!("ARAP 行数={}", arap.as_array().unwrap().len());
+    println!("PL 行数={}", pl.as_array().unwrap().len());
+    println!("STATION 行数={}", st.as_array().unwrap().len());
+    println!("TOTALS={tot}");
+}

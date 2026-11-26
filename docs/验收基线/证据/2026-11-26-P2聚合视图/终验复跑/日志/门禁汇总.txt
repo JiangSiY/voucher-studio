@@ -1,0 +1,21 @@
+t32 门禁实跑 2026-11-26T15:25:00+0800
+HEAD: 35868bcc22fdafef45feebd641a486fb0abd7157 (docs: t31 前端契约修复收口——字典上屏、typeCode 实点取证与第一百七十五笔)
+工作树: 0 个改动
+
+frontend-typecheck         exit=0     3s  fe-typecheck.txt
+frontend-lint              exit=0     3s  fe-lint.txt
+frontend-format            exit=0    10s  fe-format.txt
+frontend-test              exit=0     5s  fe-test.txt
+frontend-build             exit=0     2s  fe-build.txt
+cargo-fmt                  exit=0     1s  fmt.txt
+cargo-clippy               exit=0     1s  clippy.txt
+cargo-test                 exit=0    68s  test-workspace.txt
+cargo-test-ci              exit=0    81s  test-workspace-ci.txt
+guards-selftest            exit=0     1s  guards-selftest.txt
+guards-layering            exit=0     0s  guards-layering.txt
+guards-platform            exit=0    11s  guards-platform.txt
+guards-web                 exit=0     0s  guards-web.txt
+audit-fast                 exit=0    17s  audit-fast.txt
+
+=== 汇总（exit 非 0 的门） ===
+（全部 exit 0）
