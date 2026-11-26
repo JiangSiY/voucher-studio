@@ -1,0 +1,9 @@
+=== A12 生成生产库只读副本（sqlite3 .backup，未写生产库） ===
+2764800 bytes
+
+=== 副本初始状态（WAL 库副本改 delete 日志模式，不动数据） ===
+journal_mode 改前 = wal
+journal_mode 改后 = delete
+user_version = 4
+vouchers = 368
+meters? = 0

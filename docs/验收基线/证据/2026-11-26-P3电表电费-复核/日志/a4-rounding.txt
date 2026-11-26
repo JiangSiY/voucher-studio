@@ -1,0 +1,21 @@
+=== A4 组一：舍入边界 0.5 度 × 1.0 × 0.65 = 0.325 元 → 33 分（share_ratio=0）===
+== POST /api/cmd/meter_create
+   body: {"meterNo":"DB-A4","projectCode":"GY-2026-002","price":0.65,"ratio":1.0,"readCycle":"monthly","remark":"t49 复核 A4 舍入"}
+{"createdAt":"2026-11-26T12:42:52.417Z","id":"meter-18eb98e1e52a12f0-5","meterNo":"DB-A4","price":0.65,"projectCode":"GY-2026-002","ratio":1.0,"readCycle":"monthly","remark":"t49 复核 A4 舍入","status":"active","updatedAt":"2026-11-26T12:42:52.417Z"}
+=== A4 组一：录 2026-10（100→100.5），倍率 1，电价 0.65 ===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98e1e52a12f0-5","period":"2026-10","prevReading":100,"currReading":100.5,"partyCode":"02-001","note":"t49 复核 A4 舍入"}
+{"amountCents":33,"quantity":0.5,"reading":{"createdAt":"2026-11-26T12:42:58.595Z","currReading":100.5,"documentId":"doc-18eb98e3556e9fd0-7","id":"rdg-18eb98e3556c8c90-6","meterId":"meter-18eb98e1e52a12f0-5","note":"t49 复核 A4 舍入","period":"2026-10","prevReading":100.0,"priceSnapshot":0.65,"ratioSnapshot":1.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:42:58.595Z","voucherId":null},"shareCents":0}
+
+=== A4 手算（python Decimal ROUND_HALF_UP）===
+qty=0.5 ratio=1.0 price=0.65 raw_yuan=0.3250 raw_cents=32.5000 -> amount_cents=33
+share_cents= 0
+组二 hand: amount_cents=60000, share_cents= 30000
+=== A4 视图全量（期 / 电量 / 金额 / 分成）===
+2026-11|400.0|26000|0.0|0
+2026-12|600.0|60000|0.5|30000
+2026-10|0.5|33|0.0|0
+=== A4 命令层 meter_period_list ===
+== POST /api/cmd/meter_period_list
+   body: {}
+[{"amountCents":60000,"currReading":1400.0,"meterNo":"DB-A1","period":"2026-12","prevReading":1200.0,"price":1.0,"projectCode":"GY-2026-001","quantity":600.0,"ratio":3.0,"shareCents":30000,"shareRatio":0.5},{"amountCents":26000,"currReading":1200.0,"meterNo":"DB-A1","period":"2026-11","prevReading":1000.0,"price":0.65,"projectCode":"GY-2026-001","quantity":400.0,"ratio":2.0,"shareCents":0,"shareRatio":0.0},{"amountCents":33,"currReading":100.5,"meterNo":"DB-A4","period":"2026-10","prevReading":100.0,"price":0.65,"projectCode":"GY-2026-002","quantity":0.5,"ratio":1.0,"shareCents":0,"shareRatio":0.0}]

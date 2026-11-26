@@ -1,0 +1,15 @@
+=== A5 前计数（readings|documents）===
+3|3
+
+=== A5a 删除未核销读数 DB-A4/2026-10 ===
+== POST /api/cmd/meter_reading_delete
+   body: {"id":"rdg-18eb98e3556c8c90-6"}
+{"deleted":true,"id":"rdg-18eb98e3556c8c90-6"}
+
+=== A5a 原单应 not_found ===
+== POST /api/cmd/document_get
+   body: {"id":"doc-18eb98e3556e9fd0-7"}
+{"error":{"code":"not_found","message":"数据未找到: 单据 doc-18eb98e3556e9fd0-7 不存在"}}
+
+=== A5a 后计数 ===
+2|2

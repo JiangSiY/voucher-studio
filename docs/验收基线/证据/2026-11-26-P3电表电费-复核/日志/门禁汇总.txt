@@ -1,0 +1,15 @@
+fe-typecheck           exit=0   3s  log=/tmp/t49/logs-final/gate-fe-typecheck.txt
+fe-lint                exit=0   3s  log=/tmp/t49/logs-final/gate-fe-lint.txt
+fe-format              exit=0   20s  log=/tmp/t49/logs-final/gate-fe-format.txt
+fe-test                exit=0   11s  log=/tmp/t49/logs-final/gate-fe-test.txt
+fe-build               exit=0   2s  log=/tmp/t49/logs-final/gate-fe-build.txt
+cargo-fmt              exit=0   1s  log=/tmp/t49/logs-final/gate-cargo-fmt.txt
+cargo-clippy           exit=0   1s  log=/tmp/t49/logs-final/gate-cargo-clippy.txt
+cargo-test             exit=0   72s  log=/tmp/t49/logs-final/gate-cargo-test.txt
+cargo-test-ci          exit=0   73s  log=/tmp/t49/logs-final/gate-cargo-test-ci.txt
+guards-selftest        exit=0   1s  log=/tmp/t49/logs-final/gate-guards-selftest.txt
+guards-layering        exit=0   0s  log=/tmp/t49/logs-final/gate-guards-layering.txt
+guards-platform        exit=0   13s  log=/tmp/t49/logs-final/gate-guards-platform.txt
+guards-web             exit=0   1s  log=/tmp/t49/logs-final/gate-guards-web.txt
+audit-fast             exit=0   21s  log=/tmp/t49/logs-final/gate-audit-fast.txt
+--- 门禁汇总结束 ---

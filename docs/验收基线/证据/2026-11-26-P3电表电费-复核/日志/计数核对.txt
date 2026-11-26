@@ -1,0 +1,36 @@
+=== 静态 #[test] 计数（verifier 实跑 2026-11-26 20:58:31） ===
+crates/voucher-core/src   #[test] = 340
+crates/voucher-core/tests #[test] = 227
+合计 = 567
+前端测试文件数 =       59
+
+=== 文档三处声明（grep 原文） ===
+12:> **2026-11-26 P3-12 计数终局统一（t50，HEAD 
+46 段 726 passed / 0 failed / 2 ignored
+46 段 728 passed / 0 failed / 0 ignored
+静态 **340 + 227 = 567**
+前端 **59 文件 377 用例**
+
+=== 实测（见 日志/ 同名文件） ===
+test result: ok. 340 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.55s
+core 集成段数=25
+core 集成：passed=565 failed=0 ignored=2
+workspace 非 CI：段数=46 passed=726 failed=0 ignored=2
+CI 口径：段数=46 passed=728 failed=0 ignored=0
+ Test Files  59 passed (59)
+      Tests  377 passed (377)
+audit：  FAIL 0 ｜ WARN 6
+
+=== audit.sh --fast 第 3 节计数四项（原文） ===
+13:  [OK]   README 的 voucher-core 数与实测一致（567）
+14:  [OK]   清单1 与实测一致（567）
+15:  [OK]   开发日志 与实测一致（567）
+16:  [OK]   清单1 前端用例数与实测一致（59 文件 377 用例）
+
+=== audit WARN 六条原文（本批实测） ===
+3:  [WARN] 跳过门禁（--fast）
+20:  [WARN] panic! 共 2 处（应在测试或不可达分支）
+22:  [WARN] unwrap_or_default 共 40 处（静默容错：确认是「有意」还是「掩盖损坏」）
+23:  [WARN] SQL format! 拼接 27 处
+26:  [WARN] catch 块：完全空 0 处（应为 0）；静默 42 处——需逐个确认
+46:  [WARN] 有 11 处「待补/未实装」措辞，需确认是否已过期

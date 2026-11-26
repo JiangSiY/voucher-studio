@@ -1,0 +1,30 @@
+=== A3 改电表电价/倍率 ===
+== POST /api/cmd/meter_update
+   body: {"id":"meter-18eb98d3ea757be0-0","price":1.0,"ratio":3.0}
+{"createdAt":"2026-11-26T12:41:52.376Z","id":"meter-18eb98d3ea757be0-0","meterNo":"DB-A1","price":1.0,"projectCode":"GY-2026-001","ratio":3.0,"readCycle":"monthly","remark":"t49 复核 A1","status":"active","updatedAt":"2026-11-26T12:42:30.035Z"}
+
+=== A3 改后 2026-11 行（应仍 price=0.65 ratio=2.0 quantity=400 amount=26000 share=0）===
+Traceback (most recent call last):
+  File "/private/tmp/t49/counts.py", line 5, in <module>
+    for r in con.execute(q):
+             ~~~~~~~~~~~^^^
+sqlite3.OperationalError: no such column: amount_cents
+2026-11|0.65|2.0|200.0|0.0|26000|0
+=== A3 改电站分成比例（临时库 UPDATE projects SET share_ratio=0.5）===
+updated rows= 1
+projects: ('GY-2026-001', 0.5)
+
+=== A3 改分成后 2026-11 行（应仍 shareRatio=0.0 / shareCents=0）===
+2026-11|0.65|2.0|0.0
+2026-11|26000|0.0|0
+
+=== A3 反向对照：此时录 2026-12（电价 1.00 / 倍率 3.0 / 分成 0.5）===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98d3ea757be0-0","period":"2026-12","prevReading":1200,"currReading":1400,"partyCode":"01-001","note":"t49 复核 A3 反向"}
+{"amountCents":60000,"quantity":600.0,"reading":{"createdAt":"2026-11-26T12:42:45.444Z","currReading":1400.0,"documentId":"doc-18eb98e045992bc8-4","id":"rdg-18eb98e045978200-3","meterId":"meter-18eb98d3ea757be0-0","note":"t49 复核 A3 反向","period":"2026-12","prevReading":1200.0,"priceSnapshot":1.0,"ratioSnapshot":3.0,"shareRatio":0.5,"updatedAt":"2026-11-26T12:42:45.444Z","voucherId":null},"shareCents":30000}
+
+=== A3 两行最终 ===
+2026-11|0.65|2.0|0.0
+2026-12|1.0|3.0|0.5
+2026-11|400.0|26000|0.0|0
+2026-12|600.0|60000|0.5|30000

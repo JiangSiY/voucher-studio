@@ -1,0 +1,8 @@
+=== A12 生产库只读连接（query_only） ===
+user_version = 4
+journal_mode = wal
+vouchers = 368
+tables(v3+/): ['acct_account_maps', 'acct_category_maps', 'attachment_ext', 'attachments', 'auth_sessions', 'auth_users', 'config', 'counterparties', 'documents', 'dup_decisions', 'enhance_hits', 'export_batches', 'export_items', 'gl_entries', 'gl_periods', 'import_batches', 'jobs', 'ocr_cache', 'ocr_field_cache', 'ocr_layouts', 'parties', 'payments', 'period_locks', 'projects', 'settlements', 'snapshots', 'sqlite_sequence', 'v5_pushes', 'v_biz_type_role', 'v_counterparty_arap', 'v_document_status', 'v_project_pl', 'v_station_cash', 'voucher_ext', 'voucher_group_events', 'voucher_group_items', 'voucher_groups', 'voucher_link_events', 'voucher_links', 'vouchers', 'wps_conflicts', 'wps_idempotency_keys', 'wps_links', 'wps_master', 'wps_record_index', 'wps_run_changes', 'wps_run_created', 'wps_scans', 'wps_schema', 'wps_state', 'wps_sync_runs', 'wps_tombstones', 'wps_write_intents']
+meters 查询 -> no such table: meters
+meter_readings 查询 -> no such table: meter_readings
+share_ratio 查询 -> no such column: share_ratio

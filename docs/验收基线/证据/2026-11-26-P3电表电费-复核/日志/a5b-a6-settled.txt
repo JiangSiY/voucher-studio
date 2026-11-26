@@ -1,0 +1,14 @@
+=== A5b 先核销 2026-12 电费单 60000 分 ===
+== POST /api/cmd/payment_create
+   body: {"direction":"in","payDate":"2026-11-26","account":"t49 复核","amountCents":60000,"partyCode":"01-001","projectCode":"GY-2026-001","note":"t49 A5b","allocations":[{"documentId":"doc-18eb98e045992bc8-4","amountCents":60000,"note":"t49 A5b"}]}
+{"payment":{"account":"t49 复核","amountCents":60000,"createdAt":"2026-11-26T12:43:25.003Z","direction":"in","id":"pay-18eb98e97b755e70-8","note":"t49 A5b","partyCode":"01-001","payDate":"2026-11-26","projectCode":"GY-2026-001","updatedAt":"2026-11-26T12:43:25.003Z","voucherId":null},"settlements":[{"amountCents":60000,"documentId":"doc-18eb98e045992bc8-4","id":"stl-18eb98e97b7988d8-9","note":"t49 A5b","paymentId":"pay-18eb98e97b755e70-8","settledAt":"2026-11-26T12:43:25.003Z"}]}
+
+=== A5b 单据状态（应 settled）===
+== POST /api/cmd/document_get
+   body: {"id":"doc-18eb98e045992bc8-4"}
+{"document":{"adjCents":0,"adjReason":"","amountCents":60000,"archiveDate":null,"archiveLocation":"","archiveStatus":"","bizType":"电费","createdAt":"2026-11-26T12:42:45.445Z","direction":"receivable","docDate":"2026-12-31","dueDate":null,"glVoucherNo":"","id":"doc-18eb98e045992bc8-4","invoiceDate":null,"invoiceNo":"","materialName":"","note":"t49 复核 A3 反向","partyCode":"01-001","projectCode":"GY-2026-001","quantity":null,"sourceDocRef":"meter_reading:rdg-18eb98e045978200-3","subType":null,"ticketType":"","unit":"","updatedAt":"2026-11-26T12:42:45.445Z","voucherId":null},"settledCents":60000,"settlements":[{"amountCents":60000,"documentId":"doc-18eb98e045992bc8-4","id":"stl-18eb98e97b7988d8-9","note":"t49 A5b","paymentId":"pay-18eb98e97b755e70-8","settledAt":"2026-11-26T12:43:25.003Z"}],"status":"已结清","statusCode":"settled","unsettledCents":0}
+
+=== A5b 删除已核销读数（应拒绝，原文含「已核销」）===
+== POST /api/cmd/meter_reading_delete
+   body: {"id":"rdg-18eb98e045978200-3"}
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-12 读数已开的电费单已核销 60000 分（600.00 元），不能删读数；请先反核销，再删读数"}}

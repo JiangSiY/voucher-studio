@@ -1,0 +1,405 @@
+//! t49 独立复核探针（临时文件，未入库；跑完删除）。
+//!
+//! 目的：在最终 HEAD（`0314d5c`）上用**命令层**独立验证 P3 的 A6 / A7 / A8 / A9 / A10，
+//! 与 t47 的取证互不依赖（t47 由 api-dev 执行，本文件由 verifier 另写）。
+//!
+//! 覆盖：
+//! - A6 新口径三态：只传 note（未核销）成功且读数与金额不变；只传 note（已核销）成功；
+//!   note + 改 curr（已核销）拒绝且原文含「已核销」。
+//! - A7 UPSERT(meter_id, period) 唯一性：命令层 upsert 不新增行；直插同键报 UNIQUE。
+//! - A8 读数过滤真下推：2001 行超限报错（文案含 2000/from/to/静默截断）；加窗口成功回 2 行；
+//!   limit 下推；EXPLAIN QUERY PLAN 走索引。
+//! - A9 meter_list 的 readingCount / lastPeriod 与 SQL COUNT/MAX 一致。
+//! - A10 电费不进项目毛利：工程款 100000 分 + 电费 86000 分，project_pl revenue 只含工程款。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, ApiError, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!(
+                "voucher-t49-probe-secrets-{}.json",
+                std::process::id()
+            )),
+        );
+    });
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t49-probe");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+fn ok(ctx: &CoreContext, cmd: &str, args: Value) -> Value {
+    match call(ctx, cmd, args.clone()) {
+        Ok(v) => v,
+        Err(e) => panic!("{cmd} 期望成功，实际失败：{e:?}（入参 {args}）"),
+    }
+}
+
+fn err(ctx: &CoreContext, cmd: &str, args: Value) -> ApiError {
+    match call(ctx, cmd, args.clone()) {
+        Ok(v) => panic!("{cmd} 期望失败，实际成功：{v}（入参 {args}）"),
+        Err(e) => e,
+    }
+}
+
+fn sql_i64(ctx: &CoreContext, sql: &str) -> i64 {
+    ctx.db
+        .with_conn(|c| {
+            let v: i64 = c.query_row(sql, [], |r| r.get(0))?;
+            Ok(v)
+        })
+        .unwrap()
+}
+
+/// 造一只电表 + 一期读数，返回 (meter_id, document_id)。
+fn seed_meter(ctx: &CoreContext, no: &str, project: &str, price: f64, ratio: f64) -> String {
+    let m = ok(
+        ctx,
+        "meter_create",
+        json!({"meterNo": no, "projectCode": project, "price": price, "ratio": ratio}),
+    );
+    m["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a6_note_only_three_states() {
+    let (_dir, ctx) = ctx();
+    let mid = seed_meter(&ctx, "T49-A6", "GY-2026-001", 0.65, 2.0);
+
+    // 录第一期（未核销）：1000→1200 度 × 倍率 2 × 0.65 = 26000 分
+    let created = ok(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-11", "prevReading": 1000.0,
+               "currReading": 1200.0, "partyCode": "01-001", "note": "初录"}),
+    );
+    assert_eq!(created["amountCents"], 26000);
+    let doc_id = created["reading"]["documentId"].as_str().unwrap().to_string();
+
+    // 态 1：未核销，只传 note → 成功，prev/curr 与金额不变，note 改
+    let noted = ok(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-11", "note": "只改备注-未核销"}),
+    );
+    assert_eq!(noted["reading"]["prevReading"], 1000.0, "prev 不该被改成 0");
+    assert_eq!(noted["reading"]["currReading"], 1200.0, "curr 不该被改成 0");
+    assert_eq!(noted["reading"]["note"], "只改备注-未核销");
+    assert_eq!(noted["amountCents"], 26000, "金额不该变");
+    let doc = ok(&ctx, "document_get", json!({"id": doc_id}));
+    assert_eq!(doc["document"]["amountCents"], 26000, "单据金额不该变");
+
+    // 核销这张单 → 进入「已核销」
+    ok(
+        &ctx,
+        "payment_create",
+        json!({"direction": "in", "payDate": "2026-11-26", "account": "probe",
+               "amountCents": 26000, "partyCode": "01-001", "projectCode": "GY-2026-001",
+               "note": "probe", "allocations": [{"documentId": doc_id, "amountCents": 26000}]}),
+    );
+    let doc = ok(&ctx, "document_get", json!({"id": doc_id}));
+    assert_eq!(doc["statusCode"], "settled");
+
+    // 态 2：已核销，只传 note → 成功
+    let noted2 = ok(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-11", "note": "只改备注-已核销"}),
+    );
+    assert_eq!(noted2["reading"]["note"], "只改备注-已核销");
+    assert_eq!(noted2["reading"]["prevReading"], 1000.0);
+    assert_eq!(noted2["reading"]["currReading"], 1200.0);
+    assert_eq!(noted2["amountCents"], 26000);
+    let doc_after = ok(&ctx, "document_get", json!({"id": doc_id}));
+    assert_eq!(doc_after["statusCode"], "settled", "改备注不该动单据状态");
+    assert_eq!(doc_after["settledCents"], 26000);
+
+    // 态 3：已核销，note + 改 curr → 拒绝，原文含「已核销」
+    let e = err(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-11", "currReading": 1500.0, "note": "试图改金额"}),
+    );
+    let msg = format!("{e:?}");
+    assert!(msg.contains("已核销"), "拒绝文案应含「已核销」，实际：{msg}");
+    assert_eq!(e.code, "invalid_args", "错误码应为 invalid_args");
+    // 且真的没改：读数与金额仍原值
+    let row = ctx
+        .db
+        .with_conn(|c| {
+            let v: (f64, f64, String) = c.query_row(
+                "SELECT prev_reading, curr_reading, note FROM meter_readings \
+                  WHERE meter_id = ?1 AND period = '2026-11'",
+                [&mid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            Ok(v)
+        })
+        .unwrap();
+    assert_eq!(row.0, 1000.0);
+    assert_eq!(row.1, 1200.0);
+    assert_eq!(row.2, "只改备注-已核销");
+
+    println!("A6 三态通过：金额/读数不变、note 可改、改金额被拒（含「已核销」）");
+}
+
+#[test]
+fn a7_unique_and_upsert_semantics() {
+    let (_dir, ctx) = ctx();
+    let mid = seed_meter(&ctx, "T49-A7", "GY-2026-002", 0.65, 1.0);
+    let first = ok(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-10", "prevReading": 100.0,
+               "currReading": 200.0, "partyCode": "02-001"}),
+    );
+    let id1 = first["reading"]["id"].as_str().unwrap().to_string();
+    // 同表同期再录 → upsert 原地更新，不新增行
+    let second = ok(
+        &ctx,
+        "meter_reading_upsert",
+        json!({"meterId": mid, "period": "2026-10", "prevReading": 100.0,
+               "currReading": 250.0, "partyCode": "02-001"}),
+    );
+    assert_eq!(second["reading"]["id"], id1, "upsert 应原地更新同一行");
+    assert_eq!(sql_i64(&ctx, "SELECT COUNT(*) FROM meter_readings"), 1);
+    // 库层约束仍在：直插同 (meter_id, period) 必须报 UNIQUE
+    let dup: Option<String> = ctx
+        .db
+        .with_conn(|c| {
+            let r = c.execute(
+                &format!(
+                    "INSERT INTO meter_readings (id, meter_id, period, prev_reading, curr_reading, \
+                     price_snapshot, ratio_snapshot, share_ratio, note, created_at, updated_at) \
+                     VALUES ('t49-dup', '{mid}', '2026-10', 1, 2, 0.65, 1, 0, 'x', \
+                             '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z')"
+                ),
+                [],
+            );
+            Ok(r.err().map(|e| e.to_string()))
+        })
+        .unwrap();
+    let msg = dup.expect("直插同键必须失败");
+    assert!(msg.contains("UNIQUE"), "应报 UNIQUE 约束，实际：{msg}");
+    println!("A7 通过：upsert 原地更新（行数 1）+ 直插同键报 UNIQUE");
+}
+
+#[test]
+fn a8_paging_filters_are_pushed_down() {
+    let (_dir, ctx) = ctx();
+    let mid = seed_meter(&ctx, "T49-A8", "GY-2026-003", 0.65, 1.0);
+    // 造 2001 条：1900-01 起逐月
+    ctx.db
+        .with_conn(|c| {
+            for i in 0..2001i64 {
+                let y = 1900 + i / 12;
+                let m = i % 12 + 1;
+                c.execute(
+                    &format!(
+                        "INSERT INTO meter_readings (id, meter_id, period, prev_reading, \
+                         curr_reading, price_snapshot, ratio_snapshot, share_ratio, note, \
+                         created_at, updated_at) \
+                         VALUES ('bulk-{i}', '{mid}', '{y:04}-{m:02}', {i}, {}, 0.65, 1, 0, 'bulk', \
+                                 '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z')",
+                        i + 1
+                    ),
+                    [],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(sql_i64(&ctx, "SELECT COUNT(*) FROM meter_readings"), 2001);
+
+    // 不带条件 → 超限报错，文案必须带 2000 / from / to / 静默截断
+    let e = err(&ctx, "meter_reading_list", json!({"meterId": mid}));
+    let msg = format!("{e:?}");
+    for needle in ["2000", "from", "to", "静默截断"] {
+        assert!(msg.contains(needle), "超限文案缺「{needle}」：{msg}");
+    }
+
+    // 反向断言：窗口查询成功且恰好 2 行 —— 若过滤在内存，取全量那一步必然先撞 2000 上限
+    let win = ok(
+        &ctx,
+        "meter_reading_list",
+        json!({"meterId": mid, "from": "1900-02", "to": "1900-03"}),
+    );
+    let rows = win["readings"].as_array().expect("meter_reading_list 应返回 {readings:[...]}");
+    assert_eq!(rows.len(), 2, "窗口 1900-02..1900-03 应回 2 行，实际 {rows:?}");
+    assert_eq!(rows[0]["period"], "1900-03");
+    assert_eq!(rows[1]["period"], "1900-02");
+
+    // limit 下推
+    let lim = ok(
+        &ctx,
+        "meter_reading_list",
+        json!({"meterId": mid, "from": "1900-02", "to": "1900-06", "limit": 2}),
+    );
+    assert_eq!(
+        lim["readings"].as_array().unwrap().len(),
+        2,
+        "limit 应下推，返回 2 行"
+    );
+
+    // 查询计划：必须走 (meter_id, period) 索引，不是全表扫
+    let plan: Vec<String> = ctx
+        .db
+        .with_conn(|c| {
+            let mut stmt = c.prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM meter_readings \
+                  WHERE meter_id = ?1 AND period >= ?2 AND period <= ?3 \
+                  ORDER BY period DESC LIMIT 10",
+            )?;
+            let rows = stmt
+                .query_map(["x", "1900-02", "1900-03"], |r| {
+                    let d: String = r.get(3)?;
+                    Ok(d)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    println!("A8 EXPLAIN QUERY PLAN: {plan:?}");
+    let joined = plan.join(" | ");
+    assert!(
+        joined.contains("USING INDEX"),
+        "计划应走索引，实际：{joined}"
+    );
+    assert!(
+        joined.contains("meter_id") && joined.contains("period"),
+        "索引应同时用于 meter_id 与 period 区间，实际：{joined}"
+    );
+    println!("A8 通过：超限报错含四要素、窗口查询成功回 2 行、limit 下推、计划走索引");
+}
+
+#[test]
+fn a9_meter_stats_match_sql() {
+    let (_dir, ctx) = ctx();
+    let mid = seed_meter(&ctx, "T49-A9", "GY-2026-002", 0.65, 1.0);
+    for (period, prev, curr) in [("2026-10", 100.0, 120.0), ("2026-11", 120.0, 150.0)] {
+        ok(
+            &ctx,
+            "meter_reading_upsert",
+            json!({"meterId": mid, "period": period, "prevReading": prev,
+                   "currReading": curr, "partyCode": "02-001"}),
+        );
+    }
+    let list = ok(&ctx, "meter_list", json!({}));
+    let row = list["meters"]
+        .as_array()
+        .expect("meter_list 应返回 {meters:[...]}")
+        .iter()
+        .find(|r| r["meterNo"] == "T49-A9")
+        .expect("meter_list 应含 T49-A9");
+    assert_eq!(row["readingCount"], 2);
+    assert_eq!(row["lastPeriod"], "2026-11");
+    assert_eq!(sql_i64(&ctx, "SELECT COUNT(*) FROM meter_readings"), 2);
+    let max: String = ctx
+        .db
+        .with_conn(|c| {
+            let v: String = c.query_row("SELECT MAX(period) FROM meter_readings", [], |r| r.get(0))?;
+            Ok(v)
+        })
+        .unwrap();
+    assert_eq!(max, "2026-11");
+    println!("A9 通过：readingCount=2 / lastPeriod=2026-11，与 SQL COUNT/MAX 一致");
+}
+
+#[test]
+fn a10_electricity_fee_is_not_project_revenue() {
+    let (_dir, ctx) = ctx();
+    // 电费：一只表一期 → 86000 分的构图用两条单据更直观：直接建 100000 工程款 + 电费 86000
+    ok(
+        &ctx,
+        "document_create",
+        json!({"direction": "receivable", "bizType": "工程款", "docDate": "2026-11-20",
+               "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": 100000,
+               "note": "t49 A10 工程款"}),
+    );
+    ok(
+        &ctx,
+        "document_create",
+        json!({"direction": "receivable", "bizType": "电费", "docDate": "2026-11-21",
+               "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": 86000,
+               "note": "t49 A10 电费"}),
+    );
+    // 后端对照：工程款 100000 分、电费 86000 分
+    let sums: Vec<(String, i64)> = ctx
+        .db
+        .with_conn(|c| {
+            let mut stmt = c.prepare(
+                "SELECT biz_type, SUM(amount_cents) FROM documents \
+                  WHERE project_code = 'GY-2026-001' AND direction = 'receivable' \
+                  GROUP BY biz_type ORDER BY biz_type",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    println!("A10 单据分组：{sums:?}");
+    assert!(sums.contains(&("工程款".to_string(), 100000)));
+    assert!(sums.contains(&("电费".to_string(), 86000)));
+
+    // 项目毛利：收入只含工程款 → revenueCents = 100000，电费不进
+    let pl = ok(&ctx, "project_pl_list", json!({}));
+    let row = pl
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["projectCode"] == "GY-2026-001")
+        .expect("项目毛利应有 GY-2026-001");
+    assert_eq!(row["revenueCents"], 100000, "收入只该含工程款 100000");
+    assert_eq!(row["costCents"], 0);
+    assert_eq!(row["grossProfitCents"], 100000);
+    assert_eq!(row["marginBp"], 10000);
+
+    // 电站电费段：电费应收 86000 出现在这里（同一笔钱只在一处）
+    let st = ok(&ctx, "station_cash_list", json!({}));
+    let srow = st
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["projectCode"] == "GY-2026-001")
+        .expect("电站电费应有 GY-2026-001");
+    assert_eq!(srow["electricityReceivableCents"], 86000);
+    println!("A10 通过：project_pl.revenueCents=100000（未含电费 86000），station_cash.elec=86000");
+}

@@ -1,0 +1,4 @@
+=== A1 录读数（电表 id=��2026-11，1000→1200 度，倍率 2，电价 0.65）===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98d3ea757be0-0","period":"2026-11","prevReading":1000,"currReading":1200,"partyCode":"01-001","note":"t49 复核 A1"}
+{"amountCents":26000,"quantity":400.0,"reading":{"createdAt":"2026-11-26T12:42:11.040Z","currReading":1200.0,"documentId":"doc-18eb98d842f49630-2","id":"rdg-18eb98d842f23ca0-1","meterId":"meter-18eb98d3ea757be0-0","note":"t49 复核 A1","period":"2026-11","prevReading":1000.0,"priceSnapshot":0.65,"ratioSnapshot":2.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:42:11.040Z","voucherId":null},"shareCents":0}

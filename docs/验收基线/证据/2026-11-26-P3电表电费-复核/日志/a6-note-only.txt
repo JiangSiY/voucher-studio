@@ -1,0 +1,32 @@
+=== A6 前：两期读数现状 ===
+2026-11|1000.0|1200.0|0.65|2.0|t49 复核 A1|26000
+2026-12|1200.0|1400.0|1.0|3.0|t49 复核 A3 反向|60000
+
+=== A6-态1 未核销读数只传 note（2026-11，命令层只发 meterId/period/note）===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98d3ea757be0-0","period":"2026-11","note":"t49 状态1 只改备注"}
+{"amountCents":26000,"quantity":400.0,"reading":{"createdAt":"2026-11-26T12:42:11.040Z","currReading":1200.0,"documentId":"doc-18eb98d842f49630-2","id":"rdg-18eb98d842f23ca0-1","meterId":"meter-18eb98d3ea757be0-0","note":"t49 状态1 只改备注","period":"2026-11","prevReading":1000.0,"priceSnapshot":0.65,"ratioSnapshot":2.0,"shareRatio":0.0,"updatedAt":"2026-11-26T12:43:32.547Z","voucherId":null},"shareCents":0}
+
+=== A6-态1 后：prev/curr/金额应不变，note 已改 ===
+2026-11|1000.0|1200.0|t49 状态1 只改备注
+2026-12|1200.0|1400.0|t49 复核 A3 反向
+2026-11|26000|0
+2026-12|60000|30000
+=== A6-态2 已核销读数只传 note（2026-12，已结清 60000）===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98d3ea757be0-0","period":"2026-12","note":"t49 状态2 已核销只改备注"}
+{"amountCents":60000,"quantity":600.0,"reading":{"createdAt":"2026-11-26T12:42:45.444Z","currReading":1400.0,"documentId":"doc-18eb98e045992bc8-4","id":"rdg-18eb98e045978200-3","meterId":"meter-18eb98d3ea757be0-0","note":"t49 状态2 已核销只改备注","period":"2026-12","prevReading":1200.0,"priceSnapshot":1.0,"ratioSnapshot":3.0,"shareRatio":0.5,"updatedAt":"2026-11-26T12:43:38.562Z","voucherId":null},"shareCents":30000}
+
+=== A6-态2 后：note 改、prev/curr 与金额、单据状态不变 ===
+2026-11|1000.0|1200.0|t49 状态1 只改备注
+2026-12|1200.0|1400.0|t49 状态2 已核销只改备注
+2026-11|26000|0
+2026-12|60000|30000
+== POST /api/cmd/document_get
+   body: {"id":"doc-18eb98e045992bc8-4"}
+{"document":{"adjCents":0,"adjReason":"","amountCents":60000,"archiveDate":null,"archiveLocation":"","archiveStatus":"","bizType":"电费","createdAt":"2026-11-26T12:42:45.445Z","direction":"receivable","docDate":"2026-12-31","dueDate":null,"glVoucherNo":"","id":"doc-18eb98e045992bc8-4","invoiceDate":null,"invoiceNo":"","materialName":"","note":"t49 复核 A3 反向","partyCode":"01-001","projectCode":"GY-2026-001","quantity":null,"sourceDocRef":"meter_reading:rdg-18eb98e045978200-3","subType":null,"ticketType":"","unit":"","updatedAt":"2026-11-26T12:42:45.445Z","voucherId":null},"settledCents":60000,"settlements":[{"amountCents":60000,"documentId":"doc-18eb98e045992bc8-4","id":"stl-18eb98e97b7988d8-9","note":"t49 A5b","paymentId":"pay-18eb98e97b755e70-8","settledAt":"2026-11-26T12:43:25.003Z"}],"status":"已结清","statusCode":"settled","unsettledCents":0}
+
+=== A6-态3 已核销读数 note + 改 curr（应拒绝且原文含「已核销」）===
+== POST /api/cmd/meter_reading_upsert
+   body: {"meterId":"meter-18eb98d3ea757be0-0","period":"2026-12","currReading":1500,"note":"t49 状态3 试图改金额"}
+{"error":{"code":"invalid_args","message":"无效操作: 电表 DB-A1 的 2026-12 读数已开的电费单已核销 60000 分（600.00 元），不能改上月/本月读数；只能改备注，金额要变请先反核销"}}

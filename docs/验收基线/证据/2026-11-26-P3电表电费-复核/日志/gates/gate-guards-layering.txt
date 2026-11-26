@@ -1,0 +1,1 @@
+OK：越层门禁通过（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）；已豁免 1 文件 / 12 行（auth.rs：会话存储，非命令层；批二评估下沉 core）
