@@ -15,14 +15,18 @@
 pub mod accounting;
 pub mod backup;
 pub mod biz;
+pub mod documents;
 pub mod export;
 pub mod ingest;
 pub mod ledger_check;
 pub mod links;
 pub mod master_data;
 pub mod pack;
+pub mod parties;
+pub mod payments;
 pub mod progress;
 pub mod settings;
+pub mod settlements;
 pub mod vouchers;
 pub mod wps_p2_web;
 pub mod wps_status;
@@ -96,6 +100,15 @@ pub type ApiResult<T> = std::result::Result<T, ApiError>;
 /// `voucher-core::Result<T>` → `ApiResult<T>`
 pub fn core<T>(r: voucher_core::Result<T>) -> ApiResult<T> {
     r.map_err(ApiError::from_core)
+}
+
+/// 命令层参数解析 helper：把 args 整体反序列化为输入结构（未知字段忽略）。
+///
+/// P1 起收到本模块：单据 / 收付款 / 主数据的入参都是整对象（字段多），
+/// 各命令层模块统一用它，不再各自实现一份。
+pub fn input<T: serde::de::DeserializeOwned>(args: &Value) -> ApiResult<T> {
+    serde_json::from_value(args.clone())
+        .map_err(|e| ApiError::plain("invalid_args", format!("参数解析失败：{e}")))
 }
 
 /// 从命令参数对象里取一个 camelCase 字段。
@@ -432,9 +445,9 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             get(&args, "kind")?,
             get::<Option<bool>>(&args, "includeInactive")?.unwrap_or(false),
         )?,
-        "counterparty_create" => master_data::create_counterparty(ctx, master_data::input(&args)?)?,
+        "counterparty_create" => master_data::create_counterparty(ctx, input(&args)?)?,
         "counterparty_update" => {
-            master_data::update_counterparty(ctx, get(&args, "id")?, master_data::input(&args)?)?
+            master_data::update_counterparty(ctx, get(&args, "id")?, input(&args)?)?
         }
         "counterparty_deactivate" => master_data::deactivate_counterparty(ctx, get(&args, "id")?)?,
         "counterparty_activate" => master_data::activate_counterparty(ctx, get(&args, "id")?)?,
@@ -442,13 +455,54 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
             ctx,
             get::<Option<bool>>(&args, "includeInactive")?.unwrap_or(false),
         )?,
-        "project_create" => master_data::create_project(ctx, master_data::input(&args)?)?,
-        "project_update" => {
-            master_data::update_project(ctx, get(&args, "id")?, master_data::input(&args)?)?
-        }
+        "project_create" => master_data::create_project(ctx, input(&args)?)?,
+        "project_update" => master_data::update_project(ctx, get(&args, "id")?, input(&args)?)?,
         "project_deactivate" => master_data::deactivate_project(ctx, get(&args, "id")?)?,
         "project_activate" => master_data::activate_project(ctx, get(&args, "id")?)?,
         "archive_rename_preview" => master_data::archive_rename_preview(ctx)?,
+
+        // ---------- P1：核销三表（单据 / 收付款 / 核销）与主数据 ----------
+        "document_list" => documents::list(ctx, input(&args)?)?,
+        "document_get" => documents::get(ctx, get(&args, "id")?)?,
+        "document_create" => documents::create(ctx, input(&args)?)?,
+        "document_update" => documents::update(ctx, get(&args, "id")?, input(&args)?)?,
+        "document_status" => documents::status(ctx, get(&args, "id")?)?,
+        "payment_list" => payments::list(ctx, input(&args)?)?,
+        "payment_create" => payments::create(
+            ctx,
+            input(&args)?,
+            get::<Option<Vec<voucher_core::services::payments::AllocationInput>>>(
+                &args,
+                "allocations",
+            )?
+            .unwrap_or_default(),
+        )?,
+        "settlement_create" => settlements::create(
+            ctx,
+            get(&args, "document_id")?,
+            get(&args, "payment_id")?,
+            get(&args, "amount_cents")?,
+            get::<Option<String>>(&args, "note")?.unwrap_or_default(),
+        )?,
+        "settlement_delete" => settlements::delete(
+            ctx,
+            get(&args, "id")?,
+            get::<Option<String>>(&args, "reason")?.unwrap_or_default(),
+        )?,
+        "party_list" => parties::list(
+            ctx,
+            get(&args, "category")?,
+            get::<Option<bool>>(&args, "include_inactive")?.unwrap_or(false),
+        )?,
+        "party_create" => parties::create(ctx, input(&args)?)?,
+        "party_next_code" => parties::next_code(ctx, get(&args, "category")?)?,
+        "project_master_list" => parties::list_projects(
+            ctx,
+            get(&args, "type")?,
+            get::<Option<bool>>(&args, "include_inactive")?.unwrap_or(false),
+        )?,
+        "project_master_create" => parties::create_project(ctx, input(&args)?)?,
+        "party_seed_apply" => parties::seed_apply(ctx)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 

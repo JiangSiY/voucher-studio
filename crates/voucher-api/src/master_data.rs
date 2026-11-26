@@ -114,9 +114,3 @@ pub fn archive_rename_preview(ctx: &CoreContext) -> ApiResult<Value> {
     let preview = core(archive_migration::preview(ctx))?;
     to_value(preview)
 }
-
-/// 命令层参数解析 helper：把 args 整体反序列化为输入结构（未知字段忽略）。
-pub fn input<T: serde::de::DeserializeOwned>(args: &Value) -> ApiResult<T> {
-    serde_json::from_value(args.clone())
-        .map_err(|e| crate::ApiError::plain("invalid_args", format!("参数解析失败：{e}")))
-}
