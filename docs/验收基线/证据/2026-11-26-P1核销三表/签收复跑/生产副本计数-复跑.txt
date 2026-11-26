@@ -1,0 +1,18 @@
+HEAD 基线复跑：生产库只读副本 /tmp/t19/prod-copy.db（sqlite3 .backup，来源 ~/Library/Application Support/VoucherStudio/voucher.db）
+vouchers = 368
+documents = 0
+payments = 0
+settlements = 0
+parties = 74
+projects = 63
+projects.code NOT NULL = 63
+有 documents 行的凭证 = 0
+无 documents 行的凭证 = 368
+v_document_status 行数 = 0
+GY-2024 段 = [('GY-2024-001', '蠡县纤丝美针织毛巾厂'), ('GY-2024-002', '斯诺2期'), ('GY-2024-003', '润通纺织')]
+GY-2024 条数 = 3
+GY-2025-006 条数 = 0
+纤丝美 = [('GY-2024-001', '蠡县纤丝美针织毛巾厂')]
+GY-2026-001 = [('GY-2026-001', '安国市津桓商贸有限公司')]
+GY-2026 最大 = ('GY-2026-037',)
+08-001 = [('08-001', '蒋永辉')]

@@ -1,0 +1,24 @@
+
+> voucher-studio@0.25.0 build
+> vite build
+
+vite v6.4.3 building for production...
+transforming...
+✓ 173 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                            0.90 kB │ gzip:  0.45 kB
+dist/assets/ReconcilePage-B_GFkQ_6.css     1.66 kB │ gzip:  0.56 kB
+dist/assets/LoginPage-D0TxMSfH.css         1.78 kB │ gzip:  0.59 kB
+dist/assets/MasterDataPage-DnEQRkz-.css    2.07 kB │ gzip:  0.61 kB
+dist/assets/AccountingPage-DavcyvFd.css    2.58 kB │ gzip:  0.78 kB
+dist/assets/DataPage-A_xbzQWN.css         21.35 kB │ gzip:  4.11 kB
+dist/assets/index-gfx89mfY.css            64.02 kB │ gzip: 11.92 kB
+dist/assets/LoginPage-DSWGCmZD.js          2.41 kB │ gzip:  1.40 kB
+dist/assets/ReconcilePage-BEBPSFeo.js      5.23 kB │ gzip:  2.36 kB
+dist/assets/AccountingPage-B_ZPr6-L.js     8.55 kB │ gzip:  3.06 kB
+dist/assets/WorkbenchPage-D4on8cne.js      9.22 kB │ gzip:  3.68 kB
+dist/assets/MasterDataPage-BepWVKlp.js    11.86 kB │ gzip:  3.57 kB
+dist/assets/DataPage-bx9cHlCM.js          92.33 kB │ gzip: 30.81 kB
+dist/assets/index-DhinG0hl.js            225.18 kB │ gzip: 80.65 kB
+✓ built in 2.32s

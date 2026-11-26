@@ -1,0 +1,25 @@
+P1 核销三表 基线前移后复跑（t19）——门禁原样记录
+基线 HEAD：56b4b5d（签收后基线前移；t5 原基线 a2d3366 / 提交 1d262ae）
+运行环境：/tmp/t19-wt = git worktree --detach 56b4b5d（主工作树含他人未提交改动，故用纯净 worktree）；CARGO_TARGET_DIR=/tmp/t19-target
+
+| # | 命令 | exit | 关键输出（原样） | 日志 |
+| --- | --- | --- | --- | --- |
+| 1 | `cargo fmt --all --check` | 0 | 无输出（全部已格式化） | 日志/fmt.txt |
+| 2 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 仅 proc-macro-error2 future-incompat 提示，无 warning/error | 日志/clippy.txt |
+| 3 | `cargo test --workspace --no-fail-fast` | 0 | 39 组 629 passed / 0 failed / 2 ignored | 日志/test-workspace-clean.txt |
+| 4 | `cargo test --workspace --no-fail-fast -- --include-ignored` | 0 | 39 组 631 passed / 0 failed / 0 ignored（与 CI 同口径） | 日志/test-workspace-ci.txt |
+| 5 | `bash scripts/guards.sh --selftest` | 0 | 全绿 | 日志/guards-selftest.txt |
+| 6 | `bash scripts/guards.sh layering` | 0 | 全绿 | 日志/guards-layering.txt |
+| 7 | `bash scripts/guards.sh platform` | 0 | 全绿 | 日志/guards-platform.txt |
+| 8 | `bash scripts/guards.sh web` | 0 | 全绿 | 日志/guards-web.txt |
+| 9 | `bash scripts/audit.sh --fast` | 0 | FAIL 0 ｜ WARN 7（比 t5 多 1 条：worktree 无 node_modules → 「vitest 实测不可用，前端用例数退回静态计数」；其余 6 条与 t5 同） | 日志/audit-fast.txt |
+| 10 | `npm run typecheck` | 0 | vue-tsc --noEmit 无错 | 日志/fe-typecheck.txt |
+| 11 | `npm run lint` | 0 | eslint 无输出 | 日志/fe-lint.txt |
+| 12 | `npm run format:check` | 0 | All matched files use Prettier code style! | 日志/fe-format:check.txt |
+| 13 | `npm run test` | 0 | 56 文件 / 335 例 全通过 | 日志/fe-test.txt |
+| 14 | `npm run build` | 0 | ✓ built in 2.32s（供验收⑦真机页面使用） | 日志/fe-build.txt |
+| 15 | `npx vitest run docStatus + dataPageDocStatus（定向）` | 0 | 2 文件 16 例（docStatus 9 + dataPageDocStatus 7） | 日志/fe-docstatus-targeted.txt |
+| 16 | `cargo build -p center-server` | 0 | 供验收⑦真机页面使用的服务端二进制 | 日志/build-server.txt |
+
+计数口径：Rust 非 CI 执行 629 + 2 ignored = 631 个 #[test]；CI 口径 631 全跑。前端 56 文件 335 例（实测）。
+提交后复跑（主工作树，提交 1d262ae 之后的新提交上）：bash scripts/audit.sh --fast 与 bash scripts/guards.sh web 仍 exit 0，见日志/audit-after-commit.txt、日志/guards-web-after-commit.txt。

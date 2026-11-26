@@ -1,0 +1,13 @@
+验收⑦ 复跑：存量 368 张在数据页显示「单据状态 —」且不报错
+基线：HEAD 56b4b5d；服务端 /tmp/t19-wt/target/debug/center-server（0.25.0），数据目录 /tmp/t19/ui-data（生产库 .backup 只读副本），
+      地址 127.0.0.1:8812，浏览器 Playwright（真实页面，非单测）。
+表头（browser_evaluate 读 table thead th）：
+  ["选择","编号","日期","客户","摘要","类别","金额","凭证","状态","单据状态","入账"]  ← 「单据状态」紧跟「状态」之后
+分页统计（逐页点「下一页」8 页，读 [data-doc-status] 与文本）：
+  第1页 50 行 allDash=true / 第2页 50 / 第3页 50 / 第4页 50 / 第5页 50 / 第6页 50 / 第7页 50 / 第8页 18
+  合计 368 行，distAcrossPages = {"none": 368}（368 格全部 data-doc-status=none、文本「—」）
+  「共 368 条」；首行 title="该凭证还没建单据（P1 核销台账），暂无单据状态"
+命令侧对照：document_list → HTTP 200，data=[]（368 张存量凭证确实没有任何 P1 单据行）
+console：186 条 error 全部是 /api/asset?path=…/attachments/… 404 —— 临时目录只拷了 voucher.db，没拷附件，与「单据状态」列无关（页面无 JS 异常）。
+前端单测：src/composables/__tests__/docStatus.test.ts 9 passed；src/pages/__tests__/dataPageDocStatus.test.ts 7 passed。
+截图：数据页-单据状态-368张-复跑.png（第 1 页表头 + 50 行「—」）

@@ -255,3 +255,65 @@ CENTER_DATA_DIR=/tmp/t5/ui-data CENTER_ADDR=127.0.0.1:8811 CENTER_WEB_DIR=$PWD/d
 CENTER_SECRETS_FILE=/tmp/t5/secrets.json ./target/debug/center-server
 # 浏览器打开 http://127.0.0.1:8811/#/data → 登录 → 检查「单据状态」列
 ```
+
+## 七、签收（2026-11-26）
+
+> **用户签收原话（2026-11-26 13:14 CST）**：「**乙；纤丝美以 GY-2024-001 为准；签收**」
+>
+> 三句话分别对应：①第五节 R1 的选择项「乙」——不改 2026 年项目名，纤丝美仍以 2024 年那条码为准；
+> ②纤丝美项目的正式编码是 `GY-2024-001`（`蠡县纤丝美针织毛巾厂`），t12 曾改判 2025（`GY-2025-006`）、
+> t17 已回滚；③P1 核销三表验收通过、签收。
+>
+> **签收时基线（基线已前移）**：`main` @ `56b4b5d`（`docs: 纤丝美以 GY-2024-001 为准——v2/交接文档恢复与第一百六十五笔（#104 关闭）》）。
+> 本文件前六节记录的是首轮取证基线 `a2d3366`／提交 `1d262ae`；签收后按新 HEAD **重新跑了一遍八条**，
+> 原始输出在 `签收复跑/` 目录（第八节），不复用首轮输出。
+
+### 7.1 八条验收（基线 `56b4b5d` 复跑结论）
+
+| # | 验收项 | 结论 | 证据（`签收复跑/` 内，除注明外） |
+| --- | --- | --- | --- |
+| ① | 应收 1000 + 收款 600/400 → 未结 0、已结清 | **passed** | `八条-复跑.txt` 第 1 节；原始 stdout `探针输出-复跑.txt`（`[①]` 四行、视图同值） |
+| ② | 超额核销 1200 → 拒绝并报可核销余额 | **passed** | `八条-复跑.txt` 第 2 节；拒绝串「可核销余额 100000 分（1000.00 元），本次 120000 分」，拒绝后 `settlements` 行数 0 |
+| ③ | 撤销一笔核销 → 回未结清 | **passed** | `八条-复跑.txt` 第 3 节；`settlement_delete` 返回 `open`/`unsettledCents=100000`，视图同值 |
+| ④ | `v_document_status` 与手算一致（含调整额、2 元抹零容差） | **passed** | `八条-复跑.txt` 第 4 节 7 例（40000/80000/120000/200→rounding/201→open/1→settled/直写 120000→−20000 overpaid），逐例「手算＝服务层＝视图」 |
+| ⑤ | `parties=74`、`projects=63`，08-001=蒋永辉、GY-2026-001=安国市津桓；纤丝美=GY-2024-001 | **passed** | `八条-复跑.txt` 第 5 节 + `生产副本计数-复跑.txt`；含回滚三项：GY-2024 段 3 条、GY-2024-001=蠡县纤丝美针织毛巾厂、GY-2025-006=0 |
+| ⑥ | 新增实体取下一序号、同类型同年份连续、不复用空号 | **passed** | `八条-复跑.txt` 第 6 节；01-022 预览＝落号、再预览 01-023；GY-2026 末号 037→038→039；GY-2027→001 |
+| ⑦ | 存量 368 张列表状态显示「—」不报错 | **passed** | `⑦数据页-368张-复跑.txt` + `数据页-单据状态-368张-复跑.png`（真机页面 8 页共 368 格全 `data-doc-status=none`）；`生产副本计数-复跑.txt`（vouchers 368 / documents 0） |
+| ⑧ | 硬删/改历史凭证不因新表缺行而失败 | **passed** | `八条-复跑.txt` 第 8 节；无 documents 行的存量凭证 `update_voucher` / `delete_vouchers` 均成功，删后行数 0 |
+
+门禁（同基线复跑，14 项全 exit 0，逐条命令与原始日志见 `签收复跑/门禁汇总-复跑.txt` 与 `签收复跑/日志/`）：
+`cargo fmt --all --check`；`cargo clippy --workspace --all-targets -- -D warnings`；
+`cargo test --workspace --no-fail-fast` → 39 组 **629 passed / 0 failed / 2 ignored**；
+CI 口径 `-- --include-ignored` → 39 组 **631 passed / 0 failed / 0 ignored**；
+`guards.sh --selftest/layering/platform/web` 四门；`audit.sh --fast` → **FAIL 0 ｜ WARN 7**；
+前端 `typecheck / lint / format:check / test（56 文件 335 例）/ build` 五门。
+（`audit --fast` 比首轮多 1 条 WARN：复跑在无 `node_modules` 的 worktree 里进行，审计脚本报「vitest 实测不可用，前端用例数退回静态计数」；其余 6 条与首轮同。）
+
+### 7.2 签收时一并说明的三条附注
+
+1. **本轮真实 WPS 只读扫描未成功（不影响 P1 结论）**：一次性授权单 `A2-LEDGER-20261126-01`
+   （窗口 `2026-11-26T05:00:00Z`–`05:10:00Z`，签批与第 14 格构建锁定见 `docs/授权-真实台账只读-20261126.md` §9）
+   在 `2026-11-26T05:00:05Z` 被消费后，执行返回 `P2_E_MALFORMED`，**原因待查**。
+   授权已消费、不可重放；按用户选择走「乙」，改用 **2026-11-25 已签的长期只读单**（`5edc9bc`，`P2Gate=Open`）验证。
+   本轮未读 P2 状态库（`~/Library/Application Support/VoucherStudio/config/p2_scan_state.db`，读取被 auto review 拒绝），
+   该条以授权单 §9 与当轮执行记录为准；与八条验收无关（P1 全程零发网）。
+2. **纤丝美以回滚后的码为准**：`GY-2024-001`＝`蠡县纤丝美针织毛巾厂`；`GY-2025-006` 不存在；
+   GY-2024 段仍是 3 条。首轮 README 第五节 R1 的「2026 年名称与口述不符」按此结案（用户选「乙」）。
+3. **P1 命令尚未装到生产二进制**：本轮验收跑的是 worktree 构建（`/tmp/t19-wt/target/debug/center-server`，版本 0.25.0），
+   生产 `launchd` 实例（`~/Library/Application Support/Center/bin/center-server`）仍是旧构建；上线需重装：
+   `cargo build -p center-server --release` 后替换二进制并重启服务（生产数据目录 / 数据库本轮全程未写）。
+
+## 八、签收后复跑（`签收复跑/` 目录清单）
+
+| 文件 | 内容 |
+| --- | --- |
+| `八条-复跑.txt` | 八条验收在 `56b4b5d` 上的逐条原文输出摘要（从 `探针输出-复跑.txt` 摘取） |
+| `探针输出-复跑.txt` | 探针全量原始 stdout（`cargo test -p voucher-api --test t5_probe -- --nocapture`，exit 0） |
+| `探针源码-复跑.rs.txt` | 本轮探针源码（比首轮多 4 条回滚断言；跑完已删，复现时复制回 `crates/voucher-api/tests/` 去掉 `.txt`） |
+| `生产副本计数-复跑.txt` | 生产库 `.backup` 只读副本的行数与关键行（vouchers 368 / documents 0 / parties 74 / projects 63 / GY-2024 段 3 条 / GY-2025-006 0） |
+| `门禁汇总-复跑.txt` | 14 项门禁命令、exit 码、关键输出与日志文件名 |
+| `日志/` | 16 份原始日志（fmt、clippy、test 非 CI/CI、guards×4、audit --fast、前端五门、定向 vitest、center-server 构建） |
+| `⑦数据页-368张-复跑.txt`、`数据页-单据状态-368张-复跑.png` | 验收⑦真机页面：表头顺序、8 页 368 格全「—」、console 仅附件 404 |
+
+复跑环境与隔离：`git worktree add --detach /tmp/t19-wt 56b4b5d`（主工作树当时含他人未提交改动，不复用）；
+`CARGO_TARGET_DIR=/tmp/t19-target`；⑦用 `/tmp/t19/ui-data`（生产副本 + 清空 `auth_users`/`auth_sessions`）与端口 8812。

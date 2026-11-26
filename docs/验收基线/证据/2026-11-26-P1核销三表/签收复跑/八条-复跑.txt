@@ -1,0 +1,61 @@
+验收①（应收 1000 + 收款 600/400 → 未结 0、已结清）
+  [①] 建单后 unsettledCents=100000
+  [①] 核销 600 后状态：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb81126af9a658-0","settledCents":60000,"status":"未结清","statusCode":"open","unsettledCents":40000}
+  [①] 两笔核销后 shipped: settledCents=100000 unsettledCents=0 status="已结清" statusCode="settled"
+  [①] v_document_status: amount=100000 adj=0 settled=100000 unsettled=0 status=已结清 status_code=settled
+
+验收②（超额核销 1200 → 拒绝并报可核销余额）
+  [②] 被拒：code=invalid message=无效操作: 超额核销：单据 doc-18eb81126b33e098-5 可核销余额 100000 分（1000.00 元），本次 120000 分
+  [②] 拒绝后该单据的核销行数=0（应为 0）
+  拒绝后 SQL：SELECT COUNT(*) FROM settlements WHERE document_id=? → 0（原样行见 探针输出-复跑.txt :188-190）
+
+验收③（撤销一笔核销 → 回未结清）
+  [③] 撤销前：status="已结清" statusCode="settled" settled=100000 unsettled=0
+  [③] settlement_delete 返回：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb81126b33e098-5","settledCents":0,"status":"未结清","statusCode":"open","unsettledCents":100000}
+  [③] 撤销后视图：unsettled=100000 status=未结清 status_code=open
+
+验收④（v_document_status 与手算一致：调整额 + 200 分抹零容差，7 例）
+  [④-A adj=0 收 600/1000] 手算 unsettled=40000 | 服务层 unsettled=40000 status="未结清" status_code="open" | 视图 unsettled=40000 status=未结清 status_code=open
+  [④-B adj=+200 收 0/1000] 手算 unsettled=80000 | 服务层 unsettled=80000 status="未结清" status_code="open" | 视图 unsettled=80000 status=未结清 status_code=open
+  [④-C adj=-200 收 0/1000] 手算 unsettled=120000 | 服务层 unsettled=120000 status="未结清" status_code="open" | 视图 unsettled=120000 status=未结清 status_code=open
+  [④-D 差 200 分（2 元）→ 抹零] 手算 unsettled=200 | 服务层 unsettled=200 status="待抹零" status_code="rounding" | 视图 unsettled=200 status=待抹零 status_code=rounding
+  [④-E 差 201 分 → 不抹零] 手算 unsettled=201 | 服务层 unsettled=201 status="未结清" status_code="open" | 视图 unsettled=201 status=未结清 status_code=open
+  [④-F 差 1 分 → 已结清] 手算 unsettled=1 | 服务层 unsettled=1 status="已结清" status_code="settled" | 视图 unsettled=1 status=已结清 status_code=settled
+  [④-G 全额核销后调增 adj 200 → 多收待处理] 手算 unsettled=0 | 服务层 unsettled=0 status="已结清" status_code="settled" | 视图 unsettled=0 status=已结清 status_code=settled
+  [④-G1] 全额核销后：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb81126be4c1d8-19","settledCents":100000,"status":"已结清","statusCode":"settled","unsettledCents":0}
+  [④-G2a] 试图把上限调到已核销以下（document_update adjCents=20000）：
+  [④-G2a] 被拒：code=invalid message=无效操作: 改后上限（金额 100000 分 − 调整 20000 分）低于已核销 100000 分，请先反核销
+  [④-G2b] 视图：amount=100000 adj=0 settled=120000 unsettled=-20000 status=多收待处理 status_code=overpaid
+  注：G 例的实际路径是「G1 全额核销 → G2a 调增 adj 被服务层拒绝（改后上限低于已核销）→ 仍 0/已结清」，overpaid 由 G2b 直写一条 120000 分核销行触发（模拟历史脏数据），视图与服务层同判 −20000/多收待处理。
+  [④-G2b] 服务层 document_status：{"adjCents":0,"amountCents":100000,"documentId":"doc-18eb81126bf8d290-1c","settledCents":120000,"status":"多收待处理","statusCode":"overpaid","unsettledCents":-20000}
+
+验收⑤（parties=74 / projects=63；08-001 / GY-2026-001；t17 回滚）
+  [⑤] party_list 条数=74
+  [⑤] project_master_list 条数=63
+  [⑤] SELECT COUNT(*) FROM parties = 74
+  [⑤] SELECT COUNT(*) FROM projects = 63
+  [⑤] 08-001 = 08-001 | 蒋永辉
+  [⑤] GY-2026-001 = GY-2026-001 | 安国市津桓商贸有限公司
+  [⑤] GY-2024-001 = GY-2024-001 | 蠡县纤丝美针织毛巾厂
+  [⑤-回滚] GY-2024 段条数=3（应为 3）
+  [⑤-回滚] GY-2024-001 = GY-2024-001 | 蠡县纤丝美针织毛巾厂
+  [⑤-回滚] GY-2025-006 条数=0（应为 0，t12 的改码已撤销）
+  [⑤-回滚] 纤丝美项目 = GY-2024-001 | 蠡县纤丝美针织毛巾厂
+
+验收⑥（新增实体取下一序号、同类型同年份连续、不复用空号）
+  [⑥] party_next_code 01 预览：{"code":"01-022"}
+  [⑥] party_create 落号："01-022"
+  [⑥] 建后下一次预览（应继续 +1，不复用）："01-023"
+  [⑥] GY-2026 种子里的最大序号：GY-2026-037
+  [⑥] 新建 GY 2026 → "GY-2026-038"
+  [⑥] 再建 GY 2026 → "GY-2026-039"（连续，不复用）
+  [⑥] 新建 GY 2027 → "GY-2027-001"（新年份从 001 起）
+
+验收⑦（存量 368 张显示「—」不报错）→ 见 ⑦数据页-368张-复跑.txt 与 数据页-单据状态-368张-复跑.png（真机页面），命令侧 python3 读副本：vouchers=368 / documents=0
+
+验收⑧（硬删/改历史凭证不因新表缺行而失败）
+  [⑧] 建存量凭证 id=1 no="2026-11-20-01"
+  [⑧] 该凭证在 documents 的行数=0（历史凭证没有 P1 单据行）
+  [⑧] update_voucher 成功：description="t5-验收-存量凭证（已改）"
+  [⑧] delete_vouchers 成功：1
+  [⑧] 删后 vouchers 行数=0（应为 0）

@@ -1,0 +1,11 @@
+
+ RUN  v3.2.7 /Users/apple/Downloads/开发/voucher-studio
+
+ ✓ src/composables/__tests__/docStatus.test.ts (9 tests) 25ms
+ ✓ src/pages/__tests__/dataPageDocStatus.test.ts (7 tests) 267ms
+
+ Test Files  2 passed (2)
+      Tests  16 passed (16)
+   Start at  13:28:20
+   Duration  2.69s (transform 1.29s, setup 0ms, collect 1.61s, tests 291ms, environment 424ms, prepare 151ms)
+
