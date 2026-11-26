@@ -1,0 +1,164 @@
+{
+  "_说明": "A2-LEDGER-20261126-01 扫描规格（2026-11-26 由 api-dev 生成，供 wps-p2-scan 一次性只读执行）。字段键与 crates/voucher-cli/src/main.rs p2_scan_spec_from_value 逐字对齐；表/列/页数照抄 docs/授权-真实台账只读-20261126.md §2/§3/§4.1；签批值照抄 §9。transport 写 https 而非授权单 §9 的 mcp-https：CLI 的 p2_declared_transport 只接受 offline/loopback-tls/https，mcp-https 会在消费授权前被拒（见 t11 报告）。",
+  "grant_id": "A2-LEDGER-20261126-01",
+  "approved_by": "本人签署（唯一责任人）",
+  "approved_at_utc": "2026-11-26T04:47:00Z",
+  "endpoint": "https://mcp-center.wps.cn/skill_hub/mcp",
+  "transport": "https",
+  "file_id": "Egynh1PRpxMFFnV5FZ1vxxAyznRrPuVmh",
+  "approved_file_id": "Egynh1PRpxMFFnV5FZ1vxxAyznRrPuVmh",
+  "approved_subject": "jsy22356@gmail.com",
+  "file_label": "项目管理台账系统v5.dbt（生产台账，只读）",
+  "sheets": [
+    {
+      "sheet_id": 1,
+      "fields": [
+        "名称",
+        "类型",
+        "关联公司"
+      ],
+      "pages": 2
+    },
+    {
+      "sheet_id": 2,
+      "fields": [
+        "业务类型",
+        "签约日期",
+        "客户",
+        "合同编号",
+        "合同名称",
+        "附件名称",
+        "附件名称唯一性检查"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 3,
+      "fields": [
+        "单据号",
+        "日期",
+        "类型",
+        "分类",
+        "单据金额",
+        "摘要",
+        "物料名称",
+        "票据类型",
+        "发票号",
+        "开票日期",
+        "调整额",
+        "项目",
+        "对方",
+        "已收金额",
+        "已付金额",
+        "未结",
+        "状态",
+        "附件名称",
+        "凭证号",
+        "凭证批次"
+      ],
+      "pages": 8
+    },
+    {
+      "sheet_id": 4,
+      "fields": [
+        "流水序号",
+        "日期",
+        "方向",
+        "金额",
+        "账户",
+        "对方",
+        "项目",
+        "对应单据",
+        "附件名称",
+        "挂单检查"
+      ],
+      "pages": 8
+    },
+    {
+      "sheet_id": 5,
+      "fields": [
+        "表号",
+        "电价",
+        "倍率",
+        "项目"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 6,
+      "fields": [
+        "日期",
+        "电表",
+        "电费月度",
+        "电量",
+        "电费",
+        "电费分成",
+        "附件名称"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 14,
+      "fields": [
+        "明细",
+        "项目",
+        "组件规格",
+        "组件数量",
+        "装机容量kW"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 19,
+      "fields": [
+        "期间",
+        "凭证日期",
+        "凭证字号",
+        "摘要",
+        "科目代码",
+        "科目名称",
+        "借方",
+        "贷方",
+        "项目",
+        "来源类型",
+        "来源编号",
+        "状态"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 18,
+      "fields": [
+        "分类",
+        "业务域",
+        "科目代码",
+        "科目名称",
+        "借贷方向"
+      ],
+      "pages": 1
+    },
+    {
+      "sheet_id": 20,
+      "fields": [
+        "期间",
+        "起始日期",
+        "结束日期",
+        "状态",
+        "凭证张数",
+        "借方合计",
+        "贷方合计",
+        "勾稽结果"
+      ],
+      "pages": 1
+    }
+  ],
+  "page_size": 50,
+  "max_reads": 54,
+  "max_total_requests": 60,
+  "terminate_allowed": true,
+  "window_start": "2026-11-26T05:00:00Z",
+  "window_end": "2026-11-26T05:10:00Z",
+  "build_commit": "b36057c",
+  "evidence_dir": "docs/验收基线/证据/2026-11-26-P1核销三表/",
+  "required_reads": 50
+}
