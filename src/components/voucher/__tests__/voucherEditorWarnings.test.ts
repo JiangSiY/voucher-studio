@@ -171,16 +171,17 @@ describe("凭证详情右栏的 warnings（P4-g）", () => {
 });
 
 /**
- * P4-h：**同一件事只说一遍**。
+ * P4-k：**合并**而不是二选一（终验 F2 的修正）。
  *
- * 凭证落在已封账期间时，顶部的封账 callout 已经在说「不可修改」且保存按钮已禁用；
- * 下面再挂一条「期间已锁，请确认」既重复、又暗示「确认后还能继续」。所以封账时
- * `period_locked` 这条不再渲染，其余 code 的警告照常显示。
- * 去重判据必须是封账 callout 用的**同一个** `lockedPeriod`，不能另写日期比较。
+ * 背景：`period_locked` 与封账 callout 同源（同一张 `period_locks` 表、同一个
+ * `lockedPeriod`）。P4-h 曾改成「已封账时把它滤掉」，结果它成了永远看不见的死角。
+ * 现在的口径：已封账时**并进封账那一条**（追加「该日期由 OCR 识读填入…」），
+ * 页面上仍然只有一条提示；未封账时它照旧独立显示在警示区；其它 code 不受影响。
+ * 判据同样只用封账 callout 的 `lockedPeriod`，不另写日期比较。
  */
 const LOCKED_MONTH = { period: "2026-11", lockedAt: "2026-11-30T00:00:00.000Z" };
 
-// 后端目前只发 `period_locked`；这条用另一个 code 验「只滤掉该条、不一刀切」。
+// 后端目前只发 `period_locked`；这条用另一个 code 验「只合并该条、不一刀切」。
 const OTHER_CODE_WARNING: FieldWarning = {
   field: "amount",
   code: "amount_outlier",
@@ -191,25 +192,35 @@ function lockNovember() {
   mockApi.listPeriodLocks.mockResolvedValue([LOCKED_MONTH]);
 }
 
-describe("已封账时不重复提示「期间已锁」（P4-h）", () => {
-  it("封账 + period_locked：该条不渲染，封账 callout 仍在且只剩它一条", async () => {
+describe("已封账时把「期间已锁」并进封账一条（P4-k）", () => {
+  it("封账 + period_locked：只有一条提示，含「OCR 识读填入」，不出现第二块", async () => {
     lockNovember();
     const wrapper = mountEditor(detailOf([PERIOD_LOCKED]));
     await flushPromises();
 
     // 顶部封账 callout 照旧（判据没动）
     expect(wrapper.text()).toContain("2026-11 已封账，该凭证不可修改。");
-    expect(wrapper.find(".callout.warning .ci").exists()).toBe(true);
-    // warnings 区整块不渲染（唯一一条被去重掉了，不留空壳）
+    // 合并：说明并进封账那一条，警示区不再来第二块
+    const merged = wrapper.find("[data-lock-ocr]");
+    expect(merged.exists()).toBe(true);
+    expect(merged.text()).toContain("OCR 识读填入");
+    expect(merged.text()).toContain("请核对是否应落在已封账期间");
+    // 后端原文只出现一次，且同一条里
+    expect(merged.text().split(PERIOD_LOCKED.message)).toHaveLength(2);
+    expect(wrapper.findAll(".callout.warning")).toHaveLength(1);
     expect(warnRegion(wrapper).exists()).toBe(false);
     expect(wrapper.text()).not.toContain("条提示");
+    // 界面上不出现代码字样
+    expect(wrapper.text()).not.toContain("period_locked");
   });
 
-  it("封账 + 其它 code 的警告：那条仍渲染，且提示语不再说「不影响保存」", async () => {
+  it("封账 + 其它 code 的警告：封账一条 + 该条一条，共两条", async () => {
     lockNovember();
     const wrapper = mountEditor(detailOf([PERIOD_LOCKED, OTHER_CODE_WARNING]));
     await flushPromises();
 
+    expect(wrapper.findAll(".callout.warning")).toHaveLength(2);
+    expect(wrapper.find("[data-lock-ocr]").text()).toContain("OCR 识读填入");
     const lines = warnLines(wrapper);
     expect(lines).toHaveLength(1);
     expect(lines[0].attributes("data-warn-code")).toBe("amount_outlier");
@@ -220,13 +231,25 @@ describe("已封账时不重复提示「期间已锁」（P4-h）", () => {
     expect(warnRegion(wrapper).text()).not.toContain("不影响保存");
   });
 
-  it("未封账 + period_locked：照旧渲染（此时它才真正有用）", async () => {
+  it("未封账 + period_locked：独立警示区一条，不并进任何封账文案", async () => {
     const wrapper = mountEditor(detailOf([PERIOD_LOCKED]));
     await flushPromises();
 
     expect(wrapper.text()).not.toContain("已封账，该凭证不可修改。");
+    expect(wrapper.find("[data-lock-ocr]").exists()).toBe(false);
     expect(warnLines(wrapper)).toHaveLength(1);
     expect(warnLines(wrapper)[0].attributes("data-warn-code")).toBe("period_locked");
+    expect(warnLines(wrapper)[0].text()).toBe(PERIOD_LOCKED.message);
     expect(warnRegion(wrapper).text()).toContain("不影响保存，请自行确认。");
+  });
+
+  it("封账但没有任何警告：不占位（没有那句 OCR 说明，也没有警示区）", async () => {
+    lockNovember();
+    const wrapper = mountEditor(detailOf([]));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("2026-11 已封账，该凭证不可修改。");
+    expect(wrapper.find("[data-lock-ocr]").exists()).toBe(false);
+    expect(warnRegion(wrapper).exists()).toBe(false);
   });
 });

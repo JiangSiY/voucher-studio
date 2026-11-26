@@ -474,22 +474,39 @@ const dateEl = ref<HTMLInputElement | null>(null);
 /** 供宿主在"展开编辑区"后把焦点送进第一个可编辑字段 */
 /** 暴露给宿主：① 聚焦首个字段；② 上报未保存修改（资料库据此在切换凭证/离开页面前弹确认，v0.19） */
 /** 未保存状态广播给宿主（右栏头部的小圆点） */
-/** 与后端 `ocr_fields::WARNING_PERIOD_LOCKED` 同值；只用来去重，文案仍取后端 `message`。 */
+/** 与后端 `ocr_fields::WARNING_PERIOD_LOCKED` 同值；只做归类，文案仍取后端 `message`。 */
 const PERIOD_LOCKED_CODE = "period_locked";
 /**
- * P4-g：详情里的机器可读警示（当前只有「期间已锁」）。
+ * P4-g/P4-k：详情里的机器可读警示（当前只有「期间已锁」）。
  *
- * 四条口径：①**只提示不阻断**——保存按钮的 `disabled` 与它无关（封账是另一套
- * `lockedPeriod` 判定）；②文案**原文照用**后端 `message`，前端不拼第二句；
- * ③0 条时整块不渲染（不留空白占位）；④**同一件事只说一遍**——已封账时顶部封账
- * callout 已说明「不可修改」，`period_locked` 这条不再重复，其它 code 照常显示。
+ * 口径：①**只提示不阻断**——保存按钮的 `disabled` 与它无关（封账是另一套
+ * `lockedPeriod` 判定）；②文案**原文照用**后端 `message`，前端不另拼一套；
+ * ③0 条时整块不渲染（不留空白占位）；④已封账时**合并进封账那条 callout**，
+ * 不新增第二块——两者同源（同一张 `period_locks` 表、同一个 `lockedPeriod`），
+ * 分开写会让用户读两遍同一件事。
  *
- * 去重判据复用 `lockedPeriod`（封账 callout 用的同一个变量），不另写日期比较：
- * 两套判据一旦漂移，就会出现「封账提示在、警告也在」或反过来的错位。
+ * 注意：P4-h 一度改成「已封账时把这条滤掉」，结果它成了永远看不见的死角
+ * （API 有、页面没有）。所以这里是**合并**，不是**丢弃**：封账 callout 里会追加
+ * 一句说明（见下方 `ocrLockNote`），未封账时它仍独立显示在警示区。
  */
-const visibleWarnings = computed<FieldWarning[]>(() => {
-  const list = props.detail?.warnings ?? [];
-  return lockedPeriod.value ? list.filter((w) => w.code !== PERIOD_LOCKED_CODE) : list;
+const allWarnings = computed<FieldWarning[]>(() => props.detail?.warnings ?? []);
+/** 已封账时这条并进封账 callout，警示区不再重复。 */
+const lockedByWarning = computed<FieldWarning | null>(() => {
+  const hit = allWarnings.value.find((w) => w.code === PERIOD_LOCKED_CODE);
+  return lockedPeriod.value && hit ? hit : null;
+});
+const visibleWarnings = computed<FieldWarning[]>(() =>
+  lockedByWarning.value
+    ? allWarnings.value.filter((w) => w !== lockedByWarning.value)
+    : allWarnings.value,
+);
+/**
+ * 封账 callout 里追加的说明：把后端那句（原文，只有一次）和「这是 OCR 识读填的日期」
+ * 拼成一句人话。界面文案不出现 `period_locked` 这类代码字样。
+ */
+const ocrLockNote = computed<string>(() => {
+  const hit = lockedByWarning.value;
+  return hit ? `${hit.message}（该日期由 OCR 识读填入，请核对是否应落在已封账期间）` : "";
 });
 /** 提示语跟着封账态走：封账时保存本来就被拦，不能再写「不影响保存」自相矛盾。 */
 const warnNote = computed<string>(() =>
@@ -525,6 +542,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
       <div class="ct">
         <strong>{{ lockedPeriod }} 已封账，该凭证不可修改。</strong>
         如确需调整，请先到「设置 → 凭证参数 → 期间管理」解锁（解锁意味着该月数据可能需要重新导出）。
+        <p v-if="ocrLockNote" class="ed-lock-ocr" data-lock-ocr>{{ ocrLockNote }}</p>
       </div>
     </div>
 
@@ -751,6 +769,12 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* 封账 callout 里的第二句：说明这条日期是 OCR 识读填进来的（P4-k 合并口径）。 */
+.ed-lock-ocr {
+  margin: var(--s-1) 0 0;
+  color: var(--text-2);
 }
 
 /* 操作条吸底（B 批，用户选择「吸底」）：字段改完不用再往下滚去找「保存」。
