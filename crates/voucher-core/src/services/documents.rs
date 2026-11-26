@@ -443,7 +443,7 @@ fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> Cor
 
 /// 改单（整体替换）。两条完整性约束：
 /// - 已有核销记录时不允许改方向（核销的收/付语义会错位）；
-/// - 改后的「金额 + 调整」不得低于已核销金额（否则存量核销变成超额）。
+/// - 改后的「金额 − 调整」（核销上限）不得低于已核销金额（否则存量核销变成超额）。
 pub fn update(conn: &Connection, id: &str, input: &DocumentInput) -> Result<Document> {
     let old = get(conn, id)?;
     let mut doc = validate(input)?;
@@ -454,9 +454,9 @@ pub fn update(conn: &Connection, id: &str, input: &DocumentInput) -> Result<Docu
             old.direction, doc.direction
         )));
     }
-    if settled > doc.amount_cents + doc.adj_cents {
+    if settled > doc.amount_cents - doc.adj_cents {
         return Err(CoreError::Invalid(format!(
-            "改后金额 {} 分 + 调整 {} 分低于已核销 {} 分，请先反核销",
+            "改后上限（金额 {} 分 − 调整 {} 分）低于已核销 {} 分，请先反核销",
             doc.amount_cents, doc.adj_cents, settled
         )));
     }

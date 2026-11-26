@@ -9,6 +9,8 @@
 //! 5. 白名单在服务层就拦住（方向 / 业务类型 / 库存子类型），不靠表上 CHECK；
 //! 6. 「核销前必须有单据」与候选集方向映射；待抹零单据仍算未结清候选；
 //! 7. 已有核销的单据改方向 / 把金额改到低于已核销都被拒。
+//! 8. `adj_cents != 0` 时核销上限取「金额 − 调整」（与未结余额同向，挂账 #98）；
+//!    折让（adj>0）压低下限、加价（adj<0）抬高上限，拒绝信息里的余额同口径。
 
 mod common;
 
@@ -562,4 +564,130 @@ fn settled_document_cannot_change_direction_or_shrink_below_settled() {
     assert_eq!(status.adj_cents, -20_000);
     assert_eq!(status.unsettled_cents, 120_000 + 20_000 - 60_000);
     assert_eq!(status.status_code, "open");
+}
+
+#[test]
+fn adj_discount_lowers_ceiling_and_rejection_reports_zero_balance() {
+    let (_dir, ctx) = test_ctx();
+    // 金额 1000 元、折让 50 元 → 可核销上限 950 元；若按「金额 + 调整」会错成 1050 元。
+    let mut input = receivable(100_000);
+    input.adj_cents = 5_000;
+    input.adj_reason = "折让".to_string();
+    let doc = ctx
+        .db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("doc");
+    let first = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 100_000)))
+        .expect("pay 1000");
+
+    let settleable = ctx
+        .db
+        .with_conn(|c| settlements::settleable_cents(c, &doc.id))
+        .expect("settleable");
+    assert_eq!(settleable, 95_000);
+
+    // 950 元刚好用完上限 → 已结清；再核销 1 分必须被拒，且余额报 0。
+    ctx.db
+        .with_conn(|c| settlements::settle(c, &doc.id, &first.id, 95_000, "折让后全额"))
+        .expect("settle 950");
+    let status = status_of(&ctx, &doc.id);
+    assert_eq!(status.status_code, "settled");
+    assert_eq!(status.settled_cents, 95_000);
+    assert_eq!(status.unsettled_cents, 0);
+    assert_eq!(
+        ctx.db
+            .with_conn(|c| settlements::settleable_cents(c, &doc.id))
+            .expect("settleable after"),
+        0
+    );
+
+    let second = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 1_000)))
+        .expect("pay 10");
+    let err = ctx
+        .db
+        .with_conn(|c| settlements::settle(c, &doc.id, &second.id, 1, "多收 1 分"))
+        .expect_err("上限已用完，1 分也不能再核销");
+    let text = error_text(&err);
+    assert!(text.contains("超额核销"), "{text}");
+    assert!(text.contains("可核销余额 0 分（0.00 元）"), "{text}");
+    assert_eq!(count(&ctx, "settlements"), 1);
+    assert_eq!(status_of(&ctx, &doc.id).unsettled_cents, 0);
+}
+
+#[test]
+fn adj_surcharge_raises_ceiling_to_amount_plus_adjustment() {
+    let (_dir, ctx) = test_ctx();
+    // 金额 1000 元、加价 50 元 → 可核销上限 1050 元，未结 = 金额 − 调整 − 已核销。
+    let mut input = receivable(100_000);
+    input.adj_cents = -5_000;
+    input.adj_reason = "加价".to_string();
+    let doc = ctx
+        .db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("doc");
+    assert_eq!(
+        ctx.db
+            .with_conn(|c| settlements::settleable_cents(c, &doc.id))
+            .expect("settleable"),
+        105_000
+    );
+
+    let first = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 200_000)))
+        .expect("pay");
+    ctx.db
+        .with_conn(|c| settlements::settle(c, &doc.id, &first.id, 100_000, "本金"))
+        .expect("settle 1000");
+    let status = status_of(&ctx, &doc.id);
+    assert_eq!(status.unsettled_cents, 5_000);
+    assert_eq!(status.status_code, "open");
+
+    // 余下 50 元仍可核销（另一笔收付款），用完才结清。
+    let second = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 5_000)))
+        .expect("pay surcharge");
+    ctx.db
+        .with_conn(|c| settlements::settle(c, &doc.id, &second.id, 5_000, "加价"))
+        .expect("settle 50");
+    assert_eq!(status_of(&ctx, &doc.id).status_code, "settled");
+    assert_eq!(status_of(&ctx, &doc.id).unsettled_cents, 0);
+
+    // 反向确认：另一张同金额加价单据可以一次核销 1050 元，但 1051 元会被上限拦住。
+    let other = ctx
+        .db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("doc2");
+    let third = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 105_100)))
+        .expect("pay 1051");
+    ctx.db
+        .with_conn(|c| settlements::settle(c, &other.id, &third.id, 105_000, "全额"))
+        .expect("settle 1050");
+    assert_eq!(status_of(&ctx, &other.id).unsettled_cents, 0);
+
+    let over = ctx
+        .db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("doc3");
+    let fourth = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 105_100)))
+        .expect("pay again");
+    let err = ctx
+        .db
+        .with_conn(|c| settlements::settle(c, &over.id, &fourth.id, 105_100, "越界 1 分"))
+        .expect_err("超过 1050 元上限");
+    let text = error_text(&err);
+    assert!(text.contains("超额核销"), "{text}");
+    assert!(
+        text.contains("可核销余额 105000 分（1050.00 元）"),
+        "{text}"
+    );
 }

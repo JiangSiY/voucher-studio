@@ -2,14 +2,16 @@
 //!
 //! P1 口径（2026-11-26 已拍板）：
 //! - 核销金额恒正（整数分）；`UNIQUE(document_id, payment_id)` 防重复分配；
-//! - 超额校验：`SUM(本期之前已核销) + 本次 ≤ amount_cents + adj_cents`，
-//!   拒绝时必须**报出可核销余额**，让人知道还差多少；
+//! - 超额校验：`SUM(本期之前已核销) + 本次 ≤ amount_cents - adj_cents`，
+//!   拒绝时必须**报出可核销余额**（＝上限 − 已核销，下限 0），让人知道还差多少；
 //! - 反核销 = **硬删** `settlements` 行 + `logbook` 记一条审计（谁/哪张单据/哪笔收付款/多少分/原因），
 //!   删完返回单据的最新派生状态（部分撤销后应回到「未结清」）；
 //! - 状态与未结余额一律由 [`super::documents`] 现算，本模块不另建口径。
 //!
-//! 注：`adj_cents` 在状态口径里是减项（`未结 = 金额 - 调整 - 已核销`），
-//! 超额门槛按契约取 `金额 + 调整`；两者在 `adj_cents = 0` 时一致。
+//! 注：`adj_cents` 在状态口径里是减项（`未结 = 金额 - 调整 - 已核销`），核销上限
+//! 必须与同一口径同向，取 `金额 - 调整`；否则 `adj_cents > 0`（折让）时会放过超额
+//! 核销，把单据推成「多收待处理」，与「已核销不得使未结为负」自相矛盾。
+//! `adj_cents = 0` 时两种写法完全一致。
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -57,11 +59,11 @@ fn row_settlement(r: &rusqlite::Row<'_>) -> rusqlite::Result<Settlement> {
 
 /// 一张单据当前还能核销多少（整数分，下限 0）。
 ///
-/// 上限按契约取 `amount_cents + adj_cents`（见模块注释）。
+/// 上限取 `amount_cents - adj_cents`（与未结余额同向，见模块注释）。
 pub fn settleable_cents(conn: &Connection, document_id: &str) -> Result<i64> {
     let doc = documents::get(conn, document_id)?;
     let settled = documents::settled_cents(conn, document_id)?;
-    Ok((doc.amount_cents + doc.adj_cents - settled).max(0))
+    Ok((doc.amount_cents - doc.adj_cents - settled).max(0))
 }
 
 pub fn find(conn: &Connection, id: &str) -> Result<Option<Settlement>> {
@@ -123,7 +125,7 @@ pub fn settle(
     }
 
     let settled = documents::settled_cents(conn, document_id)?;
-    let ceiling = doc.amount_cents + doc.adj_cents;
+    let ceiling = doc.amount_cents - doc.adj_cents;
     let balance = (ceiling - settled).max(0);
     if settled + amount_cents > ceiling {
         return Err(CoreError::Invalid(format!(
