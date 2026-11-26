@@ -198,10 +198,9 @@ describe("核算页：取数与三段式结构", () => {
     expect(wrapper.find(".av-table").exists()).toBe(true);
 
     // 期间默认「全部」：不下发 period（只看余额）
-    expect(mocks.counterpartyArapList.mock.calls[0][0]).toMatchObject({
-      period: undefined,
-      limit: 500,
-    });
+    expect(mocks.counterpartyArapList.mock.calls[0][0]).toMatchObject({ period: undefined });
+    // 不下发 limit：聚合行数不设静默上限（同类「500 条截断」缺陷不再留第三处）
+    expect(mocks.counterpartyArapList.mock.calls[0][0].limit).toBeUndefined();
   });
 
   it("切到「项目毛利」只渲染 projectPlList 的行，电费金额一个都不出现", async () => {

@@ -187,17 +187,14 @@ async function load(): Promise<void> {
         period: p,
         category: category.value || undefined,
         onlyUnsettled: onlyUnsettled.value,
-        limit: 500,
       }),
       api.projectPlList({
         typeCode: typeCode.value || undefined,
         onlyWithActivity: onlyWithActivity.value,
-        limit: 500,
       }),
       api.stationCashList({
         typeCode: typeCode.value || undefined,
         onlyWithActivity: onlyWithActivity.value,
-        limit: 500,
       }),
       api.aggregateTotals(),
     ]);

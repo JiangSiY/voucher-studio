@@ -13,7 +13,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 
-import type { DocumentDetail, DocumentView, PaymentView, Voucher } from "../../../api/client";
+import type {
+  DocumentDetail,
+  DocumentFilter,
+  DocumentView,
+  PaymentView,
+  Voucher,
+} from "../../../api/client";
 import { api } from "../../../api/client";
 import SettlementDesk from "../SettlementDesk.vue";
 
@@ -128,6 +134,24 @@ async function mountDesk(v: Voucher = voucher()) {
   return wrapper;
 }
 
+/**
+ * 装一个按入参分流的 `document_list` 假实现（与真实服务端一致）：
+ * 带 `voucherId` 的只回本凭证那张；不带的回「未结清」候选池。
+ * 这样「本凭证」永远来自 voucherId 过滤，而不是整表里碰运气找到的那一行。
+ */
+function mockDocs(rows: DocumentView[]): void {
+  mockApi.documentList.mockImplementation((filter?: DocumentFilter) => {
+    if (filter?.voucherId != null) {
+      return Promise.resolve(
+        rows.filter((d) => d.document.voucherId === filter.voucherId) as never,
+      );
+    }
+    return Promise.resolve(
+      rows.filter((d) => d.statusCode === "open" || d.statusCode === "rounding") as never,
+    );
+  });
+}
+
 function button(wrapper: Awaited<ReturnType<typeof mountDesk>>, text: string) {
   const hit = wrapper.findAll("button").find((b) => b.text() === text);
   expect(hit, `缺少按钮「${text}」`).toBeTruthy();
@@ -136,7 +160,7 @@ function button(wrapper: Awaited<ReturnType<typeof mountDesk>>, text: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockApi.documentList.mockResolvedValue([] as never);
+  mockDocs([]);
   mockApi.documentGet.mockResolvedValue(null as never);
   mockApi.documentUpdate.mockResolvedValue(null as never);
   mockApi.paymentList.mockResolvedValue([] as never);
@@ -149,7 +173,7 @@ beforeEach(() => {
 
 describe("候选单据", () => {
   it("只列同方向、未结清/待抹零的单据，带未结金额与状态文案", async () => {
-    mockApi.documentList.mockResolvedValue([
+    mockDocs([
       docView({ id: "RECV-1" }),
       docView(
         { id: "RECV-SETTLED" },
@@ -157,7 +181,7 @@ describe("候选单据", () => {
       ),
       docView({ id: "PAY-1", direction: "payable" }),
       docView({ id: "RECV-ROUND" }, { statusCode: "rounding", status: "待抹零" }),
-    ] as never);
+    ]);
 
     const wrapper = await mountDesk();
     const text = wrapper.text();
@@ -171,7 +195,7 @@ describe("候选单据", () => {
   });
 
   it("本凭证没建单据时显示「未建单据」，没有核销记录也不报错", async () => {
-    mockApi.documentList.mockResolvedValue([docView()] as never);
+    mockDocs([docView()]);
     const wrapper = await mountDesk();
     expect(wrapper.find(".sd-own").text()).toContain("未建单据");
     expect(wrapper.text()).toContain("本凭证还没建单据，暂无核销记录");
@@ -180,7 +204,7 @@ describe("候选单据", () => {
 
   it("本凭证已有单据时取详情并标「本凭证」，按钮改为不可再建单", async () => {
     const own = docView({ id: "OWN-1", voucherId: 1, amountCents: 100_000 });
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
 
     const wrapper = await mountDesk();
@@ -191,10 +215,7 @@ describe("候选单据", () => {
   });
 
   it("付款方向（tags 含「支出」）默认只列应付单", async () => {
-    mockApi.documentList.mockResolvedValue([
-      docView({ id: "RECV-1" }),
-      docView({ id: "PAY-1", direction: "payable" }),
-    ] as never);
+    mockDocs([docView({ id: "RECV-1" }), docView({ id: "PAY-1", direction: "payable" })]);
     const wrapper = await mountDesk(voucher({ tags: ["支出"] }));
     expect(wrapper.text()).toContain("PAY-1");
     expect(wrapper.text()).not.toContain("RECV-1");
@@ -203,10 +224,10 @@ describe("候选单据", () => {
 
 describe("自动匹配与超额", () => {
   it("按单据日期从早到晚填计划，余额归零", async () => {
-    mockApi.documentList.mockResolvedValue([
+    mockDocs([
       docView({ id: "LATE", docDate: "2026-11-20" }, { unsettledCents: 100_000 }),
       docView({ id: "EARLY", docDate: "2026-11-02" }, { unsettledCents: 60_000 }),
-    ] as never);
+    ]);
 
     const wrapper = await mountDesk(); // 本次收款 1000 元
     await button(wrapper, "自动匹配").trigger("click");
@@ -219,18 +240,14 @@ describe("自动匹配与超额", () => {
   });
 
   it("候选未结合计不够时提示还差多少", async () => {
-    mockApi.documentList.mockResolvedValue([
-      docView({ id: "ONLY" }, { unsettledCents: 30_000 }),
-    ] as never);
+    mockDocs([docView({ id: "ONLY" }, { unsettledCents: 30_000 })]);
     const wrapper = await mountDesk();
     await button(wrapper, "自动匹配").trigger("click");
     expect(wrapper.find(".sd-msg").text()).toContain("还有 ¥700.00 没匹配到");
   });
 
   it("分配超额即红字，并显示可核销余额为负", async () => {
-    mockApi.documentList.mockResolvedValue([
-      docView({ id: "BIG" }, { unsettledCents: 200_000 }),
-    ] as never);
+    mockDocs([docView({ id: "BIG" }, { unsettledCents: 200_000 })]);
     const wrapper = await mountDesk();
     await wrapper.find(".sd-alloc").setValue("1200");
 
@@ -240,9 +257,7 @@ describe("自动匹配与超额", () => {
   });
 
   it("超额时「确认核销」不发请求（先拦在前端，服务端仍会兜底）", async () => {
-    mockApi.documentList.mockResolvedValue([
-      docView({ id: "BIG" }, { unsettledCents: 200_000 }),
-    ] as never);
+    mockDocs([docView({ id: "BIG" }, { unsettledCents: 200_000 })]);
     const wrapper = await mountDesk();
     await wrapper.find(".sd-alloc").setValue("1200");
     await button(wrapper, "确认核销").trigger("click");
@@ -254,10 +269,10 @@ describe("自动匹配与超额", () => {
 
 describe("落库与撤销", () => {
   it("确认核销：收款方向传 in + 分配明细，落库后重取并通知宿主", async () => {
-    mockApi.documentList.mockResolvedValue([
+    mockDocs([
       docView({ id: "DOC-A" }, { unsettledCents: 60_000 }),
       docView({ id: "DOC-B" }, { unsettledCents: 40_000 }),
-    ] as never);
+    ]);
 
     const wrapper = await mountDesk();
     await button(wrapper, "自动匹配").trigger("click");
@@ -310,7 +325,7 @@ describe("落库与撤销", () => {
       { id: "OWN-2", voucherId: 1 },
       { statusCode: "settled", status: "已结清", unsettledCents: 0 },
     );
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(
       detailOf(own, [
         {
@@ -350,7 +365,7 @@ describe("落库与撤销", () => {
   });
 
   it("后端报错原文透出（不吞错、不改写文案）", async () => {
-    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-X" })] as never);
+    mockDocs([docView({ id: "DOC-X" })]);
     mockApi.paymentCreate.mockRejectedValue({
       code: "invalid",
       message: "核销金额超过收付款可用余额",
@@ -367,17 +382,17 @@ describe("落库与撤销", () => {
 
 describe("一凭证一笔收付款（唯一索引 idx_payments_voucher）", () => {
   it("本凭证已挂收付款时列出那笔款，金额输入禁用，预算取可用余额", async () => {
+    // 服务端已按 voucherId 过滤，回来最多一笔（不再整表取回后本地 find）
     mockApi.paymentList.mockResolvedValue([
       paymentView({ id: "PAY-OWN", amountCents: 100_000 }),
-      paymentView({ id: "PAY-OTHER", voucherId: 2 }),
     ] as never);
-    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-A" })] as never);
+    mockDocs([docView({ id: "DOC-A" })]);
 
     const wrapper = await mountDesk();
+    expect(mockApi.paymentList).toHaveBeenCalledWith({ voucherId: 1 });
     const note = wrapper.find(".sd-own-pay");
     expect(note.exists()).toBe(true);
     expect(note.text()).toContain("PAY-OWN");
-    expect(note.text()).not.toContain("PAY-OTHER");
     expect(note.text()).toContain("可用 ¥1,000.00");
     // 金额输入框禁用（款已存在，本次金额不再是新建款的金额）
     expect(wrapper.find('input[placeholder="0.00"]').attributes("disabled")).toBeDefined();
@@ -386,10 +401,10 @@ describe("一凭证一笔收付款（唯一索引 idx_payments_voucher）", () =
 
   it("已挂款时确认核销走 settlement_create（不新建 payment_create），逐条分配", async () => {
     mockApi.paymentList.mockResolvedValue([paymentView({ id: "PAY-OWN" })] as never);
-    mockApi.documentList.mockResolvedValue([
+    mockDocs([
       docView({ id: "DOC-A" }, { unsettledCents: 60_000 }),
       docView({ id: "DOC-B" }, { unsettledCents: 40_000 }),
-    ] as never);
+    ]);
 
     const wrapper = await mountDesk();
     await button(wrapper, "自动匹配").trigger("click");
@@ -419,7 +434,7 @@ describe("一凭证一笔收付款（唯一索引 idx_payments_voucher）", () =
     mockApi.paymentList.mockResolvedValue([
       paymentView({ id: "PAY-OWN", amountCents: 100_000 }),
     ] as never);
-    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-A" })] as never);
+    mockDocs([docView({ id: "DOC-A" })]);
     // 先渲染，再把可用余额置 0（模拟那笔款已核销完）
     const wrapper = await mountDesk();
     await button(wrapper, "自动匹配").trigger("click");
@@ -487,7 +502,7 @@ describe("调整额（adj）", () => {
 
   it("折叠态显示当前调整额与原因（0 显示「无」）", async () => {
     const own = ownAdj();
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
 
     const wrapper = await mountDesk();
@@ -497,7 +512,7 @@ describe("调整额（adj）", () => {
     expect(wrapper.find(".sd-adj-form").exists()).toBe(false);
 
     const zero = docView({ id: "OWN-0", voucherId: 1 }, { unsettledCents: 100_000 });
-    mockApi.documentList.mockResolvedValue([zero] as never);
+    mockDocs([zero]);
     mockApi.documentGet.mockResolvedValue(detailOf(zero) as never);
     const w2 = await mountDesk();
     expect(w2.find(".sd-adj-value").text()).toBe("无");
@@ -506,7 +521,7 @@ describe("调整额（adj）", () => {
 
   it("点「修改」展开两个输入，带当前值与两位小数", async () => {
     const own = ownAdj();
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
 
     const wrapper = await mountDesk();
@@ -521,7 +536,7 @@ describe("调整额（adj）", () => {
 
   it("调整额非 0 且原因为空：禁用保存并提示", async () => {
     const own = ownAdj();
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
 
     const wrapper = await mountDesk();
@@ -536,7 +551,7 @@ describe("调整额（adj）", () => {
 
   it("保存走 document_update：整份字段回传，只换调整额与原因，并刷新未结", async () => {
     const own = ownAdj();
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
     const updated = {
       ...ownAdj(),
@@ -591,7 +606,7 @@ describe("调整额（adj）", () => {
 
   it("服务层拒绝时原文透出（不吞错）", async () => {
     const own = ownAdj();
-    mockApi.documentList.mockResolvedValue([own] as never);
+    mockDocs([own]);
     mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
     mockApi.documentUpdate.mockRejectedValue({
       code: "invalid",
@@ -621,7 +636,7 @@ describe("调整额（adj）", () => {
       { id: "OWN-3", voucherId: 1, amountCents: 100_000 },
       { statusCode: "open", status: "未结清", settledCents: 0, unsettledCents: 100_000 },
     );
-    mockApi.documentList.mockResolvedValue([settledRow] as never);
+    mockDocs([settledRow]);
     mockApi.documentGet
       .mockResolvedValueOnce(
         detailOf(settledRow, [
@@ -636,7 +651,7 @@ describe("调整额（adj）", () => {
         ]) as never,
       )
       .mockResolvedValue(detailOf(reopened) as never);
-    mockApi.documentList.mockResolvedValue([reopened] as never);
+    mockDocs([reopened]);
     mockApi.settlementDelete.mockResolvedValue({
       documentId: "OWN-3",
       amountCents: 100_000,
@@ -652,5 +667,62 @@ describe("调整额（adj）", () => {
     await button(wrapper, "撤销核销").trigger("click");
     await flushPromises();
     expect(wrapper.find(".sd-adj-cap").text()).toContain("未结 ¥1,000.00");
+  });
+});
+
+describe("按凭证取行（#110 同类残留：全表 500 条截断会误报「本凭证还没建单据」）", () => {
+  it("单据超过 500 条、本凭证的行落在窗口外时，仍认出本凭证的单据", async () => {
+    // 候选池 520 张，里面没有本凭证那张（模拟它被截在 500 条窗口之外）
+    const pool = Array.from({ length: 520 }, (_, i) =>
+      docView({ id: `BULK-${i + 1}`, docDate: "2026-11-01" }, { unsettledCents: 100_000 }),
+    );
+    const own = docView(
+      { id: "DOC-OWN", voucherId: 1, amountCents: 100_000 },
+      { unsettledCents: 20_000 },
+    );
+    mockApi.documentList.mockImplementation((filter?: DocumentFilter) =>
+      Promise.resolve((filter?.voucherId != null ? [own] : pool) as never),
+    );
+    mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
+
+    const wrapper = await mountDesk();
+
+    // 本凭证的行来自 `voucherId` 过滤，不受候选池行数影响
+    expect(mockApi.documentList).toHaveBeenCalledWith({ voucherId: 1 });
+    expect(wrapper.find(".sd-own").text()).toContain("单据 DOC-OWN");
+    expect(wrapper.text()).not.toContain("本凭证还没建单据");
+    expect(wrapper.find(".sd-adj-cap").text()).toContain("未结 ¥200.00");
+    // 也没有任何一次全表截断写法（limit 不是我们下发的参数）
+    for (const [filter] of mockApi.documentList.mock.calls) {
+      expect(filter?.limit).toBeUndefined();
+    }
+  });
+
+  it("本凭证确实没建单据时仍显示「本凭证还没建单据」", async () => {
+    mockDocs([docView({ id: "OTHER" })]);
+    const wrapper = await mountDesk();
+
+    expect(mockApi.documentList).toHaveBeenCalledWith({ voucherId: 1 });
+    expect(wrapper.find(".sd-own").text()).toContain("未建单据");
+    expect(wrapper.text()).toContain("本凭证还没建单据，暂无核销记录");
+    expect(mockApi.documentGet).not.toHaveBeenCalled();
+  });
+
+  it("核销后刷新：再次按 voucherId 取本凭证的行，不退回整表", async () => {
+    const own = docView({ id: "DOC-R", voucherId: 1 }, { unsettledCents: 100_000 });
+    mockApi.documentList.mockImplementation((filter?: DocumentFilter) =>
+      Promise.resolve((filter?.voucherId != null ? [own] : [own]) as never),
+    );
+    mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+
+    const voucherCalls = mockApi.documentList.mock.calls.filter(
+      ([filter]) => filter?.voucherId === 1,
+    );
+    expect(voucherCalls.length).toBeGreaterThanOrEqual(2); // 初次 + 落库后刷新
   });
 });

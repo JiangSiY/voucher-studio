@@ -1410,6 +1410,8 @@ export interface PaymentFilter {
   direction?: string;
   partyCode?: string;
   projectCode?: string;
+  /** 按凭证过滤（服务层 `payments::list` 的 `?4`；一张凭证最多挂一笔） */
+  voucherId?: number;
   limit?: number;
 }
 

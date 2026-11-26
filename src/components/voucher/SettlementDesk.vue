@@ -58,9 +58,11 @@ const loading = ref(false);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
-/** 全部单据（含已结清，用于找到本凭证那张） */
+/** 本凭证的单据（`document_list` 的 `voucherId` 过滤，最多一张；不再整表取回后本地 find） */
+const ownDocs = ref<DocumentView[]>([]);
+/** 候选池：未结清单据（含本凭证那张），按 `onlyOpen` 取回，不传 limit */
 const docs = ref<DocumentView[]>([]);
-/** 全部收付款（`payment_list` 同样没有按凭证过滤的入参，只能整表取后自建索引） */
+/** 本凭证已挂的收付款（`payment_list` 的 `voucherId` 过滤，唯一索引保证最多一笔） */
 const payments = ref<PaymentView[]>([]);
 /** 本凭证对应单据的详情（含核销明细，撤销核销要行 id） */
 const ownDetail = ref<DocumentDetail | null>(null);
@@ -85,9 +87,7 @@ const isPayable = computed(() => direction.value === "payable");
  * 本凭证已挂的收付款。一张凭证最多挂一笔（唯一索引），二次核销只能在它上面追加核销，
  * 不能再 `payment_create`。
  */
-const ownPayment = computed(
-  () => payments.value.find((p) => p.payment.voucherId === props.voucher.id) ?? null,
-);
+const ownPayment = computed<PaymentView | null>(() => payments.value[0] ?? null);
 
 const parsedAmount = computed(() => {
   const r = parseYuanToCents(amountText.value);
@@ -108,9 +108,7 @@ const amountError = computed(() => {
   return "";
 });
 
-const ownDoc = computed(
-  () => docs.value.find((d) => d.document.voucherId === props.voucher.id) ?? null,
-);
+const ownDoc = computed<DocumentView | null>(() => ownDocs.value[0] ?? null);
 
 /** 候选：同方向、还没结清（待抹零也要列，抹零结清得有它） */
 const candidates = computed(() =>
@@ -261,18 +259,22 @@ function paymentInput(cents: number): PaymentInput {
 async function load(): Promise<void> {
   loading.value = true;
   try {
-    const [rows, pays] = await Promise.all([
-      api.documentList({ limit: 500 }),
-      api.paymentList({ limit: 500 }),
+    // 本凭证的行按 voucherId 直接问服务端：不再整表取回后本地 find，
+    // 否则单据超过一页上限时本凭证行会被截在窗口外 → 误报「本凭证还没建单据」。
+    const [ownRows, pays, openRows] = await Promise.all([
+      api.documentList({ voucherId: props.voucher.id }),
+      api.paymentList({ voucherId: props.voucher.id }),
+      api.documentList({ onlyOpen: true }),
     ]);
-    docs.value = rows;
+    ownDocs.value = ownRows;
     payments.value = pays;
-    const pay = pays.find((p) => p.payment.voucherId === props.voucher.id) ?? null;
+    docs.value = openRows;
+    const pay = pays[0] ?? null;
     if (pay) {
       direction.value = pay.payment.direction === "out" ? "payable" : "receivable";
       amountText.value = centsToYuanInput(pay.availableCents);
     }
-    const own = rows.find((d) => d.document.voucherId === props.voucher.id);
+    const own = ownRows[0] ?? null;
     ownDetail.value = own ? await api.documentGet(own.document.id) : null;
   } catch (e) {
     error.value = message(e);
