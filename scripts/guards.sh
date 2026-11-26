@@ -286,14 +286,14 @@ docs_guard() {
     n=$(grep -cE '^[[:space:]]*#\[test\]' "${f}" || true)
     total=$((total + n))
   done
-  [ "${total}" -eq 131 ] \
-    || { gate_err "文档防回潮：WPS 用例实测 ${total}，口径应为 131（9 文件）"; bad=1; }
-  grep -q '9 文件 131 例' "${root}/docs/验收基线/清单1-非GUI测试映射.md" \
-    || { gate_err "文档防回潮：清单1 未写「9 文件 131 例」"; bad=1; }
+  [ "${total}" -eq 134 ] \
+    || { gate_err "文档防回潮：WPS 用例实测 ${total}，口径应为 134（9 文件）"; bad=1; }
+  grep -q '9 文件 134 例' "${root}/docs/验收基线/清单1-非GUI测试映射.md" \
+    || { gate_err "文档防回潮：清单1 未写「9 文件 134 例」"; bad=1; }
   grep -q '裁剪版优先' "${root}/docs/开发方案-Web版.md" \
     || { gate_err "文档防回潮：方案正文未写「裁剪版优先」"; bad=1; }
   [ "${bad}" -eq 0 ] || return 1
-  printf 'OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 131 例）\n'
+  printf 'OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 134 例）\n'
 }
 
 # ---------- 自测：守卫自身可证 ----------
