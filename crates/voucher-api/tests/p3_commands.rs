@@ -387,14 +387,27 @@ fn reading_list_filters_by_meter_project_and_period() {
         "{by_meter}"
     );
 
+    // 区间语义与 meter_period_list 统一：`from`/`to` 两端都含该月
     let by_range = call(
         &ctx,
         "meter_reading_list",
-        json!({ "meterNo": "DB-0012", "from": "2026-11", "to": "2026-12" }),
+        json!({ "meterNo": "DB-0012", "from": "2026-10", "to": "2026-11" }),
     )
     .unwrap();
-    let list = by_range["readings"].as_array().unwrap();
-    assert_eq!(list.len(), 1, "左闭右开只留 11 月：{by_range}");
+    assert_eq!(
+        by_range["readings"].as_array().unwrap().len(),
+        2,
+        "两端都含该月的区间应留 10/11 两个月：{by_range}"
+    );
+
+    let one_month = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterNo": "DB-0012", "from": "2026-11", "to": "2026-11" }),
+    )
+    .unwrap();
+    let list = one_month["readings"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "from=to 就是单月：{one_month}");
     assert_eq!(list[0]["period"], "2026-11");
 
     let by_single = call(
@@ -451,4 +464,194 @@ fn snapshot_override_keys_are_rejected() {
     assert!(err.message.contains("快照"), "{err:?}");
     assert_eq!(count_rows(&ctx, "meter_readings"), 0);
     assert_eq!(count_rows(&ctx, "documents"), 0);
+}
+
+// 12. meter_list 带读数统计：有读数 → N 期 + 最近账期；没读数 → 0 / null
+#[test]
+fn meter_list_exposes_reading_count_and_last_period() {
+    let (_dir, ctx) = ctx();
+    let used = create_meter(&ctx, "DB-0014", Some(0.65), Some(1.0), PROJECT);
+    create_meter(&ctx, "DB-0015", Some(0.65), Some(1.0), PROJECT);
+
+    upsert_reading(&ctx, &used, "2026-10", 900.0, 1000.0);
+    upsert_reading(&ctx, &used, "2026-11", 1000.0, 1100.0);
+
+    let rows = call(&ctx, "meter_list", json!({ "projectCode": PROJECT })).unwrap();
+    let list = rows["meters"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{rows}");
+
+    let with_readings = list
+        .iter()
+        .find(|m| m["meterNo"] == "DB-0014")
+        .expect("缺 DB-0014");
+    assert_eq!(
+        with_readings["readingCount"].as_i64(),
+        Some(2),
+        "{with_readings}"
+    );
+    assert_eq!(with_readings["lastPeriod"], "2026-11", "{with_readings}");
+    // 服务层聚合出的统计与直接查视图/表一致（反向核对，不是命令层算的）
+    let (count, last) = ctx
+        .db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*), MAX(period) FROM meter_readings WHERE meter_id = ?1",
+                [used.as_str()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+            )?)
+        })
+        .expect("查读数统计失败");
+    assert_eq!(count, 2);
+    assert_eq!(last.as_deref(), Some("2026-11"));
+
+    let untouched = list
+        .iter()
+        .find(|m| m["meterNo"] == "DB-0015")
+        .expect("缺 DB-0015");
+    assert_eq!(untouched["readingCount"].as_i64(), Some(0), "{untouched}");
+    assert!(
+        untouched["lastPeriod"].is_null(),
+        "无读数应为 null：{untouched}"
+    );
+}
+
+// 13. 区间下推：窗口外的行必须一行都不出现（反向断言），且 limit 不再靠内存截断
+#[test]
+fn reading_list_window_excludes_rows_outside_range() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0016", Some(0.65), Some(1.0), PROJECT);
+    for (period, prev, curr) in [
+        ("2026-09", 700.0, 800.0),
+        ("2026-10", 800.0, 900.0),
+        ("2026-11", 900.0, 1000.0),
+        ("2026-12", 1000.0, 1100.0),
+    ] {
+        upsert_reading(&ctx, &meter, period, prev, curr);
+    }
+
+    let window = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterNo": "DB-0016", "from": "2026-10", "to": "2026-11" }),
+    )
+    .unwrap();
+    let list = window["readings"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "窗口内应恰 2 行：{window}");
+    for row in list {
+        let period = row["period"].as_str().unwrap();
+        assert!(
+            ("2026-10"..="2026-11").contains(&period),
+            "区间外行漏出来了：{period}"
+        );
+    }
+    // 反向断言：把窗口挪到只有 12 月，前面三个月一行都不许出现
+    let december_only = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterNo": "DB-0016", "from": "2026-12", "to": "2026-12" }),
+    )
+    .unwrap();
+    let list = december_only["readings"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "只该剩 12 月：{december_only}");
+    assert_eq!(list[0]["period"], "2026-12");
+    assert!(
+        !december_only["readings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["period"] == "2026-11"),
+        "11 月的行不该在这个窗口里出现"
+    );
+
+    let limit_one = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterNo": "DB-0016", "limit": 1 }),
+    )
+    .unwrap();
+    assert_eq!(
+        limit_one["readings"].as_array().unwrap().len(),
+        1,
+        "limit 应下推到服务层：{limit_one}"
+    );
+}
+
+// 14. 电站过滤下推：两只表分属两个电站，按电站查互不串行
+#[test]
+fn reading_list_does_not_leak_across_projects() {
+    let (_dir, ctx) = ctx();
+    let a = create_meter(&ctx, "DB-0017", Some(0.65), Some(1.0), PROJECT);
+    let b = create_meter(&ctx, "DB-0018", Some(0.65), Some(1.0), "GY-2026-002");
+    upsert_reading(&ctx, &a, "2026-11", 1000.0, 1200.0);
+    upsert_reading(&ctx, &b, "2026-11", 1000.0, 1200.0);
+
+    let mine = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "projectCode": PROJECT }),
+    )
+    .unwrap();
+    let list = mine["readings"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "只该有本项目一只表的读数：{mine}");
+    assert_eq!(list[0]["meterId"], a.as_str());
+
+    let other = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "projectCode": "GY-2026-002" }),
+    )
+    .unwrap();
+    let list = other["readings"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{other}");
+    assert_eq!(list[0]["meterId"], b.as_str());
+
+    let both = call(&ctx, "meter_reading_list", json!({})).unwrap();
+    assert_eq!(both["readings"].as_array().unwrap().len(), 2, "{both}");
+}
+
+// 15. 超上限：服务层直接报错，命令层只改错误码、文案原样带出（不静默截断）
+#[test]
+fn reading_list_over_limit_reports_service_message_verbatim() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0019", Some(0.65), Some(1.0), PROJECT);
+
+    // 直接灌 2001 条读数（只为压上限；周期跨 166 年保证 UNIQUE(meter_id, period) 不冲突）
+    let inserted = ctx
+        .db
+        .with_conn(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO meter_readings
+                   (id, meter_id, period, prev_reading, curr_reading,
+                    price_snapshot, ratio_snapshot, share_ratio, note, created_at, updated_at)
+                 WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 2001)
+                 SELECT 'rdg-bulk-' || i, ?1,
+                        printf('%04d-%02d', 1900 + (i / 12), (i % 12) + 1),
+                        0, 1, 0.65, 1.0, 0.0, '', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z'
+                   FROM seq",
+                [meter.as_str()],
+            )?)
+        })
+        .expect("灌读数失败");
+    assert_eq!(inserted, 2001);
+
+    let err = call(&ctx, "meter_reading_list", json!({})).expect_err("应超上限报错");
+    assert_eq!(err.code, "invalid_args", "{err:?}");
+    assert!(err.message.contains("2000"), "文案应带上限值：{err:?}");
+    assert!(
+        err.message.contains("from/to") && err.message.contains("静默截断"),
+        "文案应原样带出服务层指路：{err:?}"
+    );
+
+    // 缩小窗口后不再超限（下推生效），且只回窗口内那一行
+    let narrowed = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterNo": "DB-0019", "from": "1900-02", "to": "1900-03" }),
+    )
+    .expect("窄窗口应能查");
+    assert_eq!(
+        narrowed["readings"].as_array().unwrap().len(),
+        2,
+        "{narrowed}"
+    );
 }

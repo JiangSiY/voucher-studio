@@ -11,14 +11,15 @@
 //! 其余沿用 `ApiError::from_core` 的全局映射——不新造错误码、不改全局映射表
 //! （全局映射保持 P1/P2 命令的既有口径，前端既有分支不受影响）。
 //!
-//! 两处「服务层没提供、本层也不许越界」的取舍，均写在这里备查：
-//! - `meter_list` 的 `readingCount` / `lastPeriod`：服务层 `list_meters` 不返回读数统计，
-//!   本层不拼 SQL 补，故省掉这两个字段（契约允许）；
+//! 两条「本层不做、服务层已经做了」的边界，写在这里备查：
+//! - `meter_list` 的 `readingCount` / `lastPeriod` 取自服务层 `list_meters_with_stats`
+//!   （一条 `LEFT JOIN` + `GROUP BY` 聚合），本层不拼 SQL、不做 N+1；
+//! - 读数的电表 / 电站 / 账期 / 账期区间过滤**全部下推到服务层 `ReadingFilter`**，
+//!   本层不再拿全量行做内存过滤（`#111` 的成因就是后者：先按 500 条截断再过滤，
+//!   区间窄时会少行）。超上限由服务层直接报错，本层原样透传文案。
 //! - 读数的电价 / 倍率 / 分成是**快照**，服务层只从 `meters` 与 `projects` 取，
 //!   不接受逐条覆盖；`meter_reading_upsert` 收到 `price` / `ratio` / `shareRatio`
 //!   非空时直接报 `invalid_args` 并指路，不静默丢参数。
-
-use std::collections::HashSet;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -90,16 +91,19 @@ pub struct MeterUpdate {
     pub remark: Option<String>,
 }
 
-/// 电表列表（可按电站 / 状态过滤；服务层只管电站，状态与条数在本层收口）。
+/// 电表列表（可按电站 / 状态过滤）。
+///
+/// 电站过滤、以及每只表的 `readingCount` / `lastPeriod` 都由服务层
+/// `list_meters_with_stats` 一次聚合给出（无 N+1）；状态与条数属列表语义，在本层收口。
 pub fn list(ctx: &CoreContext, query: MeterQuery) -> ApiResult<Value> {
     let project = trimmed(query.project_code);
     let status = trimmed(query.status);
     let mut meters = ctx
         .db
-        .with_conn(|conn| svc::list_meters(conn, project.as_deref()))
+        .with_conn(|conn| svc::list_meters_with_stats(conn, project.as_deref()))
         .map_err(map_core)?;
     if let Some(want) = &status {
-        meters.retain(|m| &m.status == want);
+        meters.retain(|item| &item.meter.status == want);
     }
     if let Some(limit) = query.limit {
         meters.truncate(limit.clamp(1, 2000));
@@ -192,7 +196,7 @@ pub struct ReadingQuery {
     pub project_code: Option<String>,
     /// 账期区间左端（`YYYY-MM`，含）
     pub from: Option<String>,
-    /// 账期区间右端（`YYYY-MM`，不含）
+    /// 账期区间右端（`YYYY-MM`，**含该月**，与 `meter_period_list` 的 `to` 同语义）
     pub to: Option<String>,
     /// 单个账期（`YYYY-MM`，精确）
     pub period: Option<String>,
@@ -216,11 +220,11 @@ pub struct ReadingUpsert {
     pub ratio: Option<f64>,
 }
 
-/// 读数列表。
+/// 读数列表：电表 / 电站 / 精确账期 / 账期区间**四个条件全部下推到服务层**
+/// `ReadingFilter`，本层不做任何内存过滤、不截断、不拼 SQL。
 ///
-/// 服务层 `list_readings` 只支持「电表 id + 单个账期」两个条件，电站与区间过滤
-/// 在拿到行之后于内存里做（不拼 SQL、不碰金额）。因为服务层先把上限截到 500 条，
-/// 电站/区间条件很窄时可能少显示——P3 的电表规模（几十只表）碰不到这个边界。
+/// 超出行数上限由服务层直接 `Invalid`，文案原样带出（`map_core` 只改错误码，
+/// 不改 message）——静默截断会让区间少算几期，看起来像「那几期没录」。
 pub fn reading_list(ctx: &CoreContext, query: ReadingQuery) -> ApiResult<Value> {
     let rows = ctx
         .db
@@ -233,54 +237,17 @@ pub fn reading_list(ctx: &CoreContext, query: ReadingQuery) -> ApiResult<Value> 
                 },
                 None => trimmed(query.meter_id.clone()),
             };
-            let project_ids: Option<HashSet<String>> = match trimmed(query.project_code.clone()) {
-                Some(code) => Some(
-                    svc::list_meters(conn, Some(&code))?
-                        .into_iter()
-                        .map(|m| m.id)
-                        .collect(),
-                ),
-                None => None,
-            };
-            let readings = svc::list_readings(
+            svc::list_readings(
                 conn,
                 &svc::ReadingFilter {
                     meter_id,
-                    period: None,
-                    ..Default::default()
+                    period: trimmed(query.period.clone()),
+                    project_code: trimmed(query.project_code.clone()),
+                    period_from: trimmed(query.from.clone()),
+                    period_to: trimmed(query.to.clone()),
+                    limit: query.limit,
                 },
-            )?;
-            let from = trimmed(query.from.clone());
-            let to = trimmed(query.to.clone());
-            let single = trimmed(query.period.clone());
-            let mut out: Vec<svc::Reading> = readings
-                .into_iter()
-                .filter(|r| {
-                    if let Some(p) = &single {
-                        if &r.period != p {
-                            return false;
-                        }
-                    }
-                    if let Some(f) = &from {
-                        if r.period.as_str() < f.as_str() {
-                            return false;
-                        }
-                    }
-                    if let Some(t) = &to {
-                        if r.period.as_str() >= t.as_str() {
-                            return false;
-                        }
-                    }
-                    match &project_ids {
-                        Some(ids) => ids.contains(&r.meter_id),
-                        None => true,
-                    }
-                })
-                .collect();
-            if let Some(limit) = query.limit {
-                out.truncate(limit.clamp(1, 2000));
-            }
-            Ok(out)
+            )
         })
         .map_err(map_core)?;
     Ok(json!({ "readings": rows }))
