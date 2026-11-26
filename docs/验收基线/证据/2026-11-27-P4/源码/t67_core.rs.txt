@@ -1,0 +1,582 @@
+//! t67 验收取证临时探针（verifier 自跑，跑完删除，不入库）。
+//!
+//! 覆盖 A1 / A2 / A5 / A6 / A7 / A8：每条都打印原始读数，供证据目录直接引用。
+//! 只建临时库（`test_ctx()`），不碰生产库。
+
+mod common;
+
+use common::*;
+use rusqlite::params;
+
+use voucher_core::db::repos::attachment_repo;
+use voucher_core::models::{NewVoucher, OcrStatus};
+use voucher_core::services::documents::{self, DocumentInput};
+use voucher_core::services::ocr_check::{self, CheckState, OcrCheckInput};
+use voucher_core::services::projects::{self, ProjectInput};
+use voucher_core::services::{ingestion, ocr_fields, period, voucher_mgr};
+
+const NINE: [&str; 9] = [
+    "contract_no",
+    "payment_terms",
+    "invest_ratio",
+    "grid_date",
+    "salesperson",
+    "build_team",
+    "archive_contract",
+    "archive_acceptance",
+    "archive_invoice",
+];
+
+fn project_columns(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut stmt = conn.prepare("PRAGMA table_info(projects)").unwrap();
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    rows
+}
+
+/// 逐列指纹：`PRAGMA table_info` 列序 + `quote()` 取值（NULL 与 '' 可区分）。
+fn fingerprint(conn: &rusqlite::Connection, code: &str) -> Vec<(String, String)> {
+    let cols = project_columns(conn);
+    let exprs = cols
+        .iter()
+        .map(|c| format!("quote({c})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT {exprs} FROM projects WHERE code = ?1");
+    conn.query_row(&sql, params![code], |row| {
+        let mut out = Vec::with_capacity(cols.len());
+        for (i, c) in cols.iter().enumerate() {
+            out.push((c.clone(), row.get::<_, Option<String>>(i)?.unwrap_or_default()));
+        }
+        Ok(out)
+    })
+    .unwrap()
+}
+
+fn quiet(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .filter(|(c, _)| c != "updated_at")
+        .map(|(c, v)| format!("{c}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---------------------------------------------------------------- A1
+
+#[test]
+fn a1_projects_nine_columns_restored_by_reinit_and_idempotent() {
+    let (dir, ctx) = test_ctx();
+    let root = dir.path().to_path_buf();
+    let db_file = ctx.paths.db_file();
+    println!("A1 数据目录 {} / 库文件 {}", root.display(), db_file.display());
+
+    let input = ProjectInput {
+        name: "A1探针项目".into(),
+        type_code: "GY".into(),
+        sign_date: Some("2024-05-01".into()),
+        contract_no: Some("HT-A1".into()),
+        payment_terms: Some("3/7".into()),
+        invest_ratio: Some(55.0),
+        grid_date: Some("2020-01-01".into()),
+        salesperson: Some("张三".into()),
+        build_team: Some("李四队".into()),
+        archive_contract: Some(1),
+        archive_acceptance: Some(1),
+        archive_invoice: Some(1),
+        ..Default::default()
+    };
+    let created = ctx
+        .db
+        .with_conn(|c| projects::create_project(c, &input))
+        .expect("建项目");
+    let code = created.code.clone();
+    println!("A1 建项目 {} → {}", created.name, code);
+
+    let cols_before = ctx.db.with_conn(|c| Ok(project_columns(c))).unwrap();
+    println!("A1 初始共 {} 列；九列在列：", cols_before.len());
+    for c in NINE {
+        println!(
+            "   {c}: present={}",
+            cols_before.iter().any(|x| x == c)
+        );
+    }
+    let fp_before = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!("A1 建后指纹 {}", quiet(&fp_before));
+
+    drop(ctx);
+
+    // 模拟「老库」：把这九列 DROP 掉（SQLite 3.46 支持 DROP COLUMN）
+    let conn = rusqlite::Connection::open(&db_file).expect("开库");
+    for c in NINE {
+        conn.execute_batch(&format!("ALTER TABLE projects DROP COLUMN {c}"))
+            .unwrap_or_else(|e| panic!("DROP COLUMN {c} 失败：{e}"));
+    }
+    let cols_dropped = project_columns(&conn);
+    let left = NINE
+        .iter()
+        .filter(|c| cols_dropped.iter().any(|x| x == *c))
+        .count();
+    println!(
+        "A1 DROP 后：共 {} 列，九列残留 {} 个（应为 0）",
+        cols_dropped.len(),
+        left
+    );
+    assert_eq!(left, 0);
+    drop(conn);
+
+    // 重跑 init：逐列补回默认值
+    let ctx2 = voucher_core::CoreContext::init(Some(root.clone())).expect("重跑 init（老库补列）");
+    let cols_after = ctx2.db.with_conn(|c| Ok(project_columns(c))).unwrap();
+    println!("A1 重跑 init 后共 {} 列；九列逐个核对：", cols_after.len());
+    for c in NINE {
+        println!("   {c}: present={}", cols_after.iter().any(|x| x == c));
+    }
+    let fp_after = ctx2.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!("A1 补列后指纹 {}", quiet(&fp_after));
+
+    let get = |name: &str, fp: &[(String, String)]| -> String {
+        fp.iter()
+            .find(|(c, _)| c == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "<缺列>".into())
+    };
+    assert_eq!(get("invest_ratio", &fp_after), "100.0", "存量行投资比例取默认 100");
+    assert_eq!(get("archive_contract", &fp_after), "0");
+    assert_eq!(get("archive_acceptance", &fp_after), "0");
+    assert_eq!(get("archive_invoice", &fp_after), "0");
+    assert_eq!(get("grid_date", &fp_after), "NULL", "grid_date 允许 NULL（未并网）");
+    assert_eq!(get("contract_no", &fp_after), "''");
+    assert_eq!(get("payment_terms", &fp_after), "''");
+    assert_eq!(get("salesperson", &fp_after), "''");
+    assert_eq!(get("build_team", &fp_after), "''");
+
+    // 幂等：再跑一次 schema::init + 种子，列与值都不动
+    ctx2
+        .db
+        .with_conn(|c| voucher_core::db::schema::init(c))
+        .expect("第二次 schema::init");
+    let cols_third = ctx2.db.with_conn(|c| Ok(project_columns(c))).unwrap();
+    let fp_third = ctx2.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!(
+        "A1 第二次 init 后共 {} 列，指纹 {}",
+        cols_third.len(),
+        quiet(&fp_third)
+    );
+    assert_eq!(cols_third.len(), cols_after.len());
+    assert_eq!(fp_third, fp_after, "第二次 init 不得改列或值");
+
+    let ver: i64 = ctx2
+        .db
+        .with_conn(|c| {
+            c.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .map_err(Into::into)
+        })
+        .unwrap();
+    println!("A1 SCHEMA_VERSION(user_version)={ver}（应为 4，且未因补列 bump）");
+    assert_eq!(ver, 4);
+}
+
+// ---------------------------------------------------------------- A2
+
+fn one_field_update(field: &str) -> ProjectInput {
+    let mut input = ProjectInput::default();
+    match field {
+        "contract_no" => input.contract_no = Some("HT-A2-改".into()),
+        "payment_terms" => input.payment_terms = Some("5/5".into()),
+        "invest_ratio" => input.invest_ratio = Some(30.0),
+        "grid_date" => input.grid_date = Some("2026-06-01".into()),
+        "salesperson" => input.salesperson = Some("王五".into()),
+        "build_team" => input.build_team = Some("赵六队".into()),
+        "archive_contract" => input.archive_contract = Some(0),
+        "archive_acceptance" => input.archive_acceptance = Some(0),
+        "archive_invoice" => input.archive_invoice = Some(0),
+        other => panic!("未知字段 {other}"),
+    }
+    input
+}
+
+#[test]
+fn a2_partial_update_changes_only_the_one_column() {
+    let (_dir, ctx) = test_ctx();
+    let input = ProjectInput {
+        name: "A2探针项目".into(),
+        type_code: "GY".into(),
+        sign_date: Some("2026-02-01".into()),
+        contract_no: Some("HT-A2".into()),
+        payment_terms: Some("3/7".into()),
+        invest_ratio: Some(55.0),
+        grid_date: Some("2026-05-01".into()),
+        salesperson: Some("张三".into()),
+        build_team: Some("李四队".into()),
+        archive_contract: Some(1),
+        archive_acceptance: Some(1),
+        archive_invoice: Some(1),
+        ..Default::default()
+    };
+    let code = ctx
+        .db
+        .with_conn(|c| Ok(projects::create_project(c, &input)?.code))
+        .unwrap();
+    let mut base = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+    println!("A2 基线指纹：{}", quiet(&base));
+
+    for field in NINE {
+        let patch = one_field_update(field);
+        ctx.db
+            .with_conn(|c| projects::update_project(c, &code, &patch))
+            .unwrap_or_else(|e| panic!("只改 {field} 失败：{e}"));
+        let now = ctx.db.with_conn(|c| Ok(fingerprint(c, &code))).unwrap();
+        let changed: Vec<String> = now
+            .iter()
+            .zip(base.iter())
+            .filter(|((c, v), (_, old))| c != "updated_at" && v != old)
+            .map(|((c, v), (_, old))| format!("{c}: {old} → {v}"))
+            .collect();
+        println!("A2 只改 {field} → 变动列：{:?}", changed);
+        assert_eq!(
+            changed.len(),
+            1,
+            "只改 {field} 时其余列必须不变（实际变动 {:?}）",
+            changed
+        );
+        assert!(
+            changed[0].starts_with(&format!("{field}: ")),
+            "变动的应是 {field} 本身：{:?}",
+            changed
+        );
+        // 逐项累积改动：下一轮以本轮结果为基线
+        base = now;
+    }
+
+    // 附注：hasStorage 不是 Option（缺省 false），只改别的字段时会被写成 0 —— 单独取证
+    let mut with_storage = ProjectInput {
+        name: "A2带储能".into(),
+        type_code: "GY".into(),
+        sign_date: Some("2026-02-01".into()),
+        has_storage: true,
+        ..Default::default()
+    };
+    with_storage.has_storage = true;
+    let code2 = ctx
+        .db
+        .with_conn(|c| Ok(projects::create_project(c, &with_storage)?.code))
+        .unwrap();
+    let hs_before = ctx.db.with_conn(|c| Ok(fingerprint(c, &code2))).unwrap();
+    let mut patch = ProjectInput::default();
+    patch.salesperson = Some("王五".into());
+    ctx.db
+        .with_conn(|c| projects::update_project(c, &code2, &patch))
+        .unwrap();
+    let hs_after = ctx.db.with_conn(|c| Ok(fingerprint(c, &code2))).unwrap();
+    let pick = |fp: &[(String, String)], n: &str| {
+        fp.iter()
+            .find(|(c, _)| c == n)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    println!(
+        "A2 附注 has_storage：改 salesperson 前 has_storage={} 后={}",
+        pick(&hs_before, "has_storage"),
+        pick(&hs_after, "has_storage")
+    );
+}
+
+// ---------------------------------------------------------------- A5 / A6
+
+fn seed_party(ctx: &voucher_core::CoreContext, code: &str, name: &str) {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO parties (id, code, name, category, roles, short_name, status, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, '01', '[\"customer\"]', '', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![format!("party-{code}"), code, name],
+            )?;
+            Ok(())
+        })
+        .expect("建往来");
+}
+
+fn seed_doc(
+    ctx: &voucher_core::CoreContext,
+    party_code: &str,
+    amount_cents: i64,
+    biz_type: &str,
+    direction: &str,
+    sub_type: Option<&str>,
+) -> String {
+    let input = DocumentInput {
+        direction: direction.to_string(),
+        biz_type: biz_type.to_string(),
+        sub_type: sub_type.map(str::to_string),
+        doc_date: "2026-03-01".to_string(),
+        party_code: party_code.to_string(),
+        amount_cents,
+        ..Default::default()
+    };
+    ctx.db
+        .with_conn(|conn| Ok(documents::create(conn, &input)?.id))
+        .expect("建单据")
+}
+
+#[test]
+fn a5_three_ocr_checks() {
+    let (_dir, ctx) = test_ctx();
+    seed_party(&ctx, "98-901", "安国市津桓商贸有限公司");
+
+    // ① 金额大小写不一致：两个数都要报
+    let r = ctx
+        .db
+        .with_conn(|c| {
+            Ok(ocr_check::check_amount_case(
+                Some(120_000),
+                "价税合计（大写）：壹仟元整",
+            ))
+        })
+        .unwrap();
+    println!(
+        "A5-① 大小写不一致 → state={:?} message={}",
+        r.state, r.message
+    );
+    assert_eq!(r.state, CheckState::Warn);
+    assert!(r.message.contains("1200.00"), "必须报出小写：{}", r.message);
+    assert!(r.message.contains("1000.00"), "必须报出大写：{}", r.message);
+
+    // ② 主数据找不到：只提示不拦（返回 Ok，state=warn；库里不改）
+    let mut inp = OcrCheckInput {
+        amount_cents: Some(120_000),
+        text: "价税合计（大写）：壹仟贰佰元整".into(),
+        ..Default::default()
+    };
+    inp.counterparty = "查无此往来公司".into();
+    inp.project_name = "查无此项目".into();
+    let before: i64 = ctx
+        .db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?))
+        .unwrap();
+    let report = ctx.db.with_conn(|c| ocr_check::check(c, &inp)).unwrap();
+    let after: i64 = ctx
+        .db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?))
+        .unwrap();
+    println!(
+        "A5-② 主数据缺失 → state={:?} party={:?} project={:?} message={}；documents {}→{}（未写库）",
+        report.master_data.state,
+        report.master_data.party.state,
+        report.master_data.project.state,
+        report.master_data.message,
+        before,
+        after
+    );
+    assert_eq!(report.master_data.state, CheckState::Warn);
+    assert_eq!(report.master_data.party.state, CheckState::Warn);
+    assert_eq!(before, after);
+
+    // ③ 先例不足 3 笔：Unknown「样本不足」，不是 Pass
+    seed_party(&ctx, "98-902", "先例样本客户");
+    seed_doc(&ctx, "98-902", 100_000, "工程款", "receivable", None);
+    seed_doc(&ctx, "98-902", 120_000, "工程款", "receivable", None);
+    let p = ctx
+        .db
+        .with_conn(|c| Ok(ocr_check::check_precedent(c, "98-902", "工程款", 120_000)?))
+        .unwrap();
+    println!(
+        "A5-③ 只有 2 笔 → state={:?} sample_size={} message={}",
+        p.state, p.sample_size, p.message
+    );
+    assert_eq!(p.state, CheckState::Unknown);
+    assert!(p.message.contains("样本不足（2 笔"), "{}", p.message);
+}
+
+#[test]
+fn a6_precedent_range_inclusive_and_stock_excluded() {
+    let (_dir, ctx) = test_ctx();
+    seed_party(&ctx, "98-911", "区间样本客户");
+    for amount in [100_000i64, 120_000, 140_000] {
+        seed_doc(&ctx, "98-911", amount, "工程款", "receivable", None);
+    }
+    // 库存单：同往来 + 同业务类型词（材料），金额极端，必须不计入
+    seed_doc(
+        &ctx,
+        "98-911",
+        9_999_999,
+        "材料",
+        "stock",
+        Some("采购入库"),
+    );
+
+    let check = |amount: i64, biz: &str| {
+        ctx.db
+            .with_conn(|c| Ok(ocr_check::check_precedent(c, "98-911", biz, amount)?))
+            .unwrap()
+    };
+
+    let inside = check(120_000, "工程款");
+    println!(
+        "A6 3 笔 [100000,120000,140000]，本次 120000 → state={:?} sample={} min={:?} max={:?} msg={}",
+        inside.state, inside.sample_size, inside.min_cents, inside.max_cents, inside.message
+    );
+    assert_eq!(inside.sample_size, 3, "库存单不得计入样本");
+    assert_eq!(inside.state, CheckState::Pass);
+
+    for endpoint in [100_000i64, 140_000] {
+        let r = check(endpoint, "工程款");
+        println!("A6 端点 {endpoint} → state={:?}", r.state);
+        assert_eq!(r.state, CheckState::Pass, "端点应算通过（闭区间）");
+    }
+    for outside in [99_999i64, 140_001] {
+        let r = check(outside, "工程款");
+        println!("A6 区间外 {outside} → state={:?} msg={}", r.state, r.message);
+        assert_eq!(r.state, CheckState::Warn);
+        assert!(r.message.contains("偏离历史区间"));
+    }
+
+    // 库存单若被计入，material 的区间会含 9999999 —— 用材料业务类型反证
+    let material = check(9_999_999, "材料");
+    println!(
+        "A6 材料类先例（仅库存单 1 笔，应被排除→样本 0 不足）→ state={:?} sample={} msg={}",
+        material.state, material.sample_size, material.message
+    );
+    assert_eq!(material.sample_size, 0, "库存单必须被排除在样本外");
+    assert_eq!(material.state, CheckState::Unknown);
+}
+
+// ---------------------------------------------------------------- A7 / A8
+
+fn ocr_filled_voucher(
+    ctx: &voucher_core::CoreContext,
+    dir: &std::path::Path,
+    ocr_date: &str,
+    shade: u8,
+) -> i64 {
+    let img = dir.join(format!("t67-ocr-{shade}.png"));
+    make_png_variant(&img, shade);
+    let imported = ingestion::import_images(ctx, std::slice::from_ref(&img), None, false)
+        .expect("导入图片");
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    let text = format!("增值税普通发票\n开票日期 {ocr_date}\n价税合计 1200.00");
+    ctx.db
+        .with_conn(|conn| attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some(&text)))
+        .expect("写 OCR 文本");
+    ocr_fields::apply_for_attachment(ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)
+        .expect("Import 回填");
+    v.voucher_id
+}
+
+#[test]
+fn a7_period_locked_warning_only_for_ocr_changed_date() {
+    let (dir, ctx) = test_ctx();
+
+    // ① 历史手录单：日期在锁期，不得提示
+    let manual = voucher_mgr::create_voucher(
+        &ctx,
+        NewVoucher {
+            voucher_date: "2026-03-15".to_string(),
+            description: "手录单".to_string(),
+            amount_cents: Some(120_000),
+            ..Default::default()
+        },
+    )
+    .expect("建手录凭证")
+    .id;
+    period::lock_period(&ctx, "2026-03").expect("锁 2026-03");
+    let d1 = voucher_mgr::get_detail(&ctx, manual).expect("详情");
+    let fill1: i64 = ctx
+        .db
+        .with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE voucher_id = ?1 AND reason = 'ocr_fill'",
+                params![manual],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    println!(
+        "A7-① 手录单 2026-03-15（锁期内）→ warnings={:?}，ocr_fill 快照 {} 条",
+        d1.warnings, fill1
+    );
+    assert!(d1.warnings.is_empty(), "手录单不得挂期间锁警示");
+    assert_eq!(fill1, 0);
+
+    // ② OCR 真改过日期 + 该期间已锁 → 恰好一条 period_locked
+    let ocr = ocr_filled_voucher(&ctx, dir.path(), "2026-03-16", 51);
+    let d2 = voucher_mgr::get_detail(&ctx, ocr).expect("详情");
+    println!(
+        "A7-② OCR 改日期为 2026-03-16（锁期内）→ 日期={} warnings={:?}",
+        d2.voucher.voucher_date, d2.warnings
+    );
+    assert_eq!(d2.voucher.voucher_date, "2026-03-16");
+    assert_eq!(d2.warnings.len(), 1, "{:?}", d2.warnings);
+    assert_eq!(d2.warnings[0].field, "date");
+    assert_eq!(d2.warnings[0].code, ocr_fields::WARNING_PERIOD_LOCKED);
+    assert_eq!(d2.warnings[0].message, "期间已锁，请确认");
+
+    // ③ OCR 只填金额、没动日期 → 不得提示
+    let img = dir.path().join("t67-amount-only.png");
+    make_png_variant(&img, 52);
+    let imported =
+        ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false).expect("导入");
+    let v = imported.vouchers[0].clone();
+    let att = v.attachment.clone();
+    ctx.db
+        .with_conn(|conn| attachment_repo::set_ocr(conn, att.id, OcrStatus::Done, Some("价税合计 1200.00")))
+        .expect("写 OCR 文本");
+    ocr_fields::apply_for_attachment(&ctx, v.voucher_id, att.id, ocr_fields::FillMode::Import)
+        .expect("回填");
+    let before = voucher_mgr::get_detail(&ctx, v.voucher_id).expect("详情");
+    period::lock_period(&ctx, &before.voucher.voucher_date[..7]).expect("锁该月");
+    let d3 = voucher_mgr::get_detail(&ctx, v.voucher_id).expect("详情");
+    println!(
+        "A7-③ OCR 只填金额：日期={}（未变）→ warnings={:?}",
+        d3.voucher.voucher_date, d3.warnings
+    );
+    assert!(d3.warnings.is_empty(), "{:?}", d3.warnings);
+}
+
+#[test]
+fn a8_warning_is_derived_and_disappears_on_unlock() {
+    let (dir, ctx) = test_ctx();
+    let id = ocr_filled_voucher(&ctx, dir.path(), "2026-06-10", 61);
+    period::lock_period(&ctx, "2026-06").expect("锁 2026-06");
+    let locked = voucher_mgr::get_detail(&ctx, id).expect("详情");
+    println!("A8 锁定期内 warnings={:?}", locked.warnings);
+    assert_eq!(locked.warnings.len(), 1);
+
+    // 派生证据：vouchers / snapshots 都没有 warning 列，快照条数不因警示变化
+    let cols: Vec<String> = ctx
+        .db
+        .with_conn(|c| {
+            let mut stmt = c.prepare("PRAGMA table_info(vouchers)")?;
+            let v = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(v)
+        })
+        .unwrap();
+    println!(
+        "A8 vouchers 是否有 warning 列：{}",
+        cols.iter().any(|c| c.contains("warn"))
+    );
+    assert!(!cols.iter().any(|c| c.contains("warn")));
+
+    let snaps_locked: i64 = ctx
+        .db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?))
+        .unwrap();
+    period::unlock_period(&ctx, "2026-06").expect("解锁");
+    let unlocked = voucher_mgr::get_detail(&ctx, id).expect("详情");
+    let snaps_unlocked: i64 = ctx
+        .db
+        .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?))
+        .unwrap();
+    println!(
+        "A8 解锁后 warnings={:?}；snapshots {}→{}（读时派生，不落库）",
+        unlocked.warnings, snaps_locked, snaps_unlocked
+    );
+    assert!(unlocked.warnings.is_empty());
+    assert_eq!(snaps_locked, snaps_unlocked);
+}

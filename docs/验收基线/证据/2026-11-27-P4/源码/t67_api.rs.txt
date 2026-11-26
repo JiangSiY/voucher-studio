@@ -1,0 +1,237 @@
+//! t67 验收取证临时探针（命令层）：A3 / A4 / A10（列表路径不下发 warnings）。
+//!
+//! 用 dispatch 直连命令层，临时库；跑完删除，不入库。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!(
+                "voucher-t67-api-secrets-{}.json",
+                std::process::id()
+            )),
+        );
+    });
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t67-api");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, voucher_api::ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+// ---------------------------------------------------------------- A3
+
+#[test]
+fn a3_invest_ratio_and_grid_date_are_rejected_with_backend_text() {
+    let (_dir, ctx) = ctx();
+    let created = call(
+        &ctx,
+        "project_master_create",
+        json!({
+            "name": "A3探针项目",
+            "type": "GY",
+            "signDate": "2026-03-01",
+            "componentSpec": "550W"
+        }),
+    )
+    .expect("建项目");
+    let id = created["code"].as_str().unwrap().to_string();
+    println!("A3 建项目 → {id}");
+
+    for bad in [101.0, -1.0] {
+        let err = call(
+            &ctx,
+            "project_master_update",
+            json!({ "id": id, "investRatio": bad }),
+        )
+        .expect_err("越界投资比例必须被拒");
+        println!(
+            "A3 investRatio={bad} → code={} message={}",
+            err.code, err.message
+        );
+        assert!(err.message.contains("投资比例必须在 0–100 之间"));
+    }
+
+    for bad in ["2026-3-1", "2026-02-30"] {
+        let err = call(
+            &ctx,
+            "project_master_update",
+            json!({ "id": id, "gridDate": bad }),
+        )
+        .expect_err("非法并网日期必须被拒");
+        println!(
+            "A3 gridDate={bad} → code={} message={}",
+            err.code, err.message
+        );
+        assert!(
+            err.message.contains(&format!("并网日期「{bad}」格式应为 YYYY-MM-DD")),
+            "{}",
+            err.message
+        );
+    }
+
+    // 合法值能落库（反证不是「一律拒绝」）
+    let ok = call(
+        &ctx,
+        "project_master_update",
+        json!({ "id": id, "investRatio": 60.0, "gridDate": "2026-06-30" }),
+    )
+    .expect("合法值应通过");
+    println!(
+        "A3 合法值 investRatio={} gridDate={}",
+        ok["investRatio"], ok["gridDate"]
+    );
+    assert_eq!(ok["investRatio"].as_f64().unwrap(), 60.0);
+    assert_eq!(ok["gridDate"].as_str().unwrap(), "2026-06-30");
+}
+
+// ---------------------------------------------------------------- A4
+
+#[test]
+fn a4_legacy_project_without_code_still_lists() {
+    let (_dir, ctx) = ctx();
+    // 直接造一条「无编码」老行：code/type/year 全 NULL（P4-d 的场景）
+    let id = "proj-legacy-t67";
+    ctx.db
+        .with_conn(|c| {
+            c.execute(
+                "INSERT INTO projects (id, name, code, type, year, status, created_at, updated_at) \
+                 VALUES (?1, '无编码老项目', NULL, NULL, NULL, 'active', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+                [id],
+            )?;
+            Ok(())
+        })
+        .expect("插老行");
+
+    let listed = call(&ctx, "project_master_list", json!({})).expect("列表不得整表报错");
+    let rows = listed.as_array().expect("数组");
+    let hit = rows
+        .iter()
+        .find(|r| r["name"] == "无编码老项目")
+        .expect("老行必须被列出");
+    println!(
+        "A4 列表 200，共 {} 行；老行读出 code={:?} type={:?} year={} typeLabel={:?}",
+        rows.len(),
+        hit["code"], hit["type"], hit["year"], hit["typeLabel"]
+    );
+    assert_eq!(hit["code"].as_str().unwrap(), "");
+    assert_eq!(hit["type"].as_str().unwrap(), "");
+    assert_eq!(hit["year"].as_i64().unwrap(), 0);
+
+    // 库里仍是 NULL（读取侧 COALESCE，不补写）
+    let (code, ty, year): (Option<String>, Option<String>, Option<i64>) = ctx
+        .db
+        .with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT code, type, year FROM projects WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    println!("A4 库内原值 code={code:?} type={ty:?} year={year:?}（应全 None）");
+    assert!(code.is_none() && ty.is_none() && year.is_none());
+
+    // 九项资料对这类行仍可写（P4 列不依赖 code）
+    let updated = call(
+        &ctx,
+        "project_master_update",
+        json!({ "id": id, "salesperson": "张三", "investRatio": 80 }),
+    )
+    .expect("无编码行也应可改");
+    println!(
+        "A4 改无编码行的九项资料 → salesperson={} investRatio={}",
+        updated["salesperson"], updated["investRatio"]
+    );
+    assert_eq!(updated["salesperson"].as_str().unwrap(), "张三");
+}
+
+// ---------------------------------------------------------------- A10
+
+#[test]
+fn a10_list_path_does_not_carry_or_fetch_warnings() {
+    let (_dir, ctx) = ctx();
+    // 造 30 张凭证：每张都落在「已锁期间」，其中 10 张走不到 OCR 判据。
+    // 若列表路径按行派生 warnings，这里会多出 30 次派生（含 2 次快照查询/行）。
+    for i in 0..30 {
+        call(
+            &ctx,
+            "create_memo_voucher",
+            json!({
+                "newVoucher": {
+                    "voucherNo": format!("T67-{i:03}"),
+                    "voucherDate": "2026-03-15",
+                    "description": format!("A10 凭证 {i}"),
+                    "amountCents": 100000 + i,
+                    "ledgerRef": format!("T67-REF-{i:03}")
+                }
+            }),
+        )
+        .expect("建凭证");
+    }
+    call(&ctx, "lock_period", json!({ "period": "2026-03" })).expect("锁 2026-03");
+
+    let t0 = std::time::Instant::now();
+    let listed = call(&ctx, "list_vouchers", json!({ "query": {} })).expect("列表");
+    let elapsed = t0.elapsed();
+    let rows = listed["items"].as_array().expect("items 数组");
+    println!(
+        "A10 list_vouchers 返回 {} 行（total={}），耗时 {:?}；首行键：{:?}",
+        rows.len(),
+        listed["total"],
+        elapsed,
+        rows[0]
+            .as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+    );
+    let any_warnings = rows
+        .iter()
+        .any(|r| r.get("warnings").is_some() || r.get("fieldWarnings").is_some());
+    println!("A10 列表行里是否出现 warnings 字段：{any_warnings}");
+    assert!(!any_warnings, "列表路径不得下发 warnings");
+
+    // 对照：同一张凭证的详情路径**才有** warnings
+    let vid = rows[0]["id"].as_i64().expect("id");
+    let detail = call(&ctx, "get_voucher", json!({ "id": vid })).expect("详情");
+    println!(
+        "A10 同凭证详情 warnings={}（列表 0 条 vs 详情按需派生）",
+        detail["warnings"]
+    );
+    assert!(detail.get("warnings").is_some());
+}

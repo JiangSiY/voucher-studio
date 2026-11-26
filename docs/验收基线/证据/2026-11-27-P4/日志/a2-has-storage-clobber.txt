@@ -1,0 +1,9 @@
+== 复现：只改销售员，含储能被清零（命令层 project_master_update） ==
+-- 1) 建一个带含储能的测试项目（先建、再用 SQL 打开 has_storage 模拟存量项目）
+created id= GY-2026-038 code= GY-2026-038 hasStorage= False
+-- 2) 改前：
+GY-2026-038|T67含储能项目|1|
+-- 3) 只传销售员（这正是主数据页『九项资料』表单的做法：只发改动字段）
+{"id": "GY-2026-038", "name": "T67含储能项目", "salesperson": "王五", "hasStorage": false}
+-- 4) 改后回读：
+GY-2026-038|T67含储能项目|0|王五

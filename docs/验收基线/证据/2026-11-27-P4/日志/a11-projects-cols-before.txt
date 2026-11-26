@@ -1,0 +1,1 @@
+id customer_key name biz_type capacity_kw module_spec sign_date remark status created_at updated_at code type year parent_code legacy_kis_code component_spec has_storage complete_date contract_amount_cents address contact contact_phone biz_owner customer_code share_ratio 

@@ -1,0 +1,17 @@
+== 撞目录复现（临时用例 t67_collision.rs：两线程用同一目录并发 init，20 轮） ==
+   Compiling voucher-core v0.25.0 (/private/tmp/t67/wt/crates/voucher-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.55s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/t67_collision.rs (/tmp/t67-target/debug/deps/t67_collision-735fcf1be40d732c)
+
+running 1 test
+20 轮并发 init，失败 20 次；错误种类：
+  - 数据库错误: database is locked
+  - 数据库错误: duplicate column name: attachment_required
+  - 数据库错误: duplicate column name: customer_code
+  - 数据库错误: duplicate column name: grid_date
+
+== 时钟粒度（同一进程连续取 SystemTime::now 的 as_nanos） ==
+连续两次 now() 相同的次数: 45/49
+最小 delta = 0 ns（0 表示同一时间戳）

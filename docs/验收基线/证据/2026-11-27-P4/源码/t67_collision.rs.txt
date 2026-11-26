@@ -1,0 +1,60 @@
+//! t67 A12 取证辅助：复现「同一临时目录被两个 ctx 并发 init」导致的迁移撞列（临时，跑完删除）。
+//!
+//! 背景：`crates/voucher-core/src/services/accounting.rs` 的测试 `ctx()` 用
+//! `temp_dir()/vs-accounting-{pid}-{nanos}` 命名临时库。macOS 上 `SystemTime::now()`
+//! 粒度粗（实测连续两次取值相同 45/49，最小 delta 0ns），并行用例可能撞同一目录，
+//! 两个 `Database` 在同一文件上同时跑 `schema::init` → `has_column` 读到旧 schema、
+//! ALTER 撞列 → `duplicate column name: xxx`。
+//!
+//! 本用例不做「必然失败」的断言，只统计 20 轮里的失败次数并打印首个错误。
+
+use std::sync::{Arc, Barrier};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[test]
+fn two_contexts_on_same_dir_race_schema_migration() {
+    let mut failures = Vec::new();
+    for round in 0..20 {
+        // 刻意让两个线程用**同一个**目录名（等价于上面那种「时间戳撞车」）
+        let dir = std::env::temp_dir().join(format!(
+            "vs-collision-{}-{}-{round}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                voucher_core::CoreContext::init(Some(dir)).map(|_| ())
+            }));
+        }
+        for h in handles {
+            match h.join().unwrap() {
+                Ok(()) => {}
+                Err(e) => failures.push(e.to_string()),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let unique: Vec<&String> = {
+        let mut v: Vec<&String> = failures.iter().collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    println!("20 轮并发 init，失败 {} 次；错误种类：", failures.len());
+    for u in unique {
+        println!("  - {u}");
+    }
+    assert!(
+        !failures.is_empty(),
+        "未能复现（若真的复现不出，说明撞目录只是偶发，需按偶发记录）"
+    );
+}

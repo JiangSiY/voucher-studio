@@ -1,0 +1,19 @@
+== 全量非 CI 口径：两次运行各有 1 例红（同一提交 50888a7，主树工作区 0 行） ==
+
+### 第 1 次（/tmp/t67/logs-gates/cargo-test.txt）：
+test services::wps_p2::tests::p2_https_hostname_mismatch_stops_before_http_request ... FAILED
+thread 'services::wps_p2::tests::p2_https_hostname_mismatch_stops_before_http_request' (12309635) panicked at crates/voucher-core/src/services/wps_p2.rs:4136:9:
+  left: "P2_E_TIMEOUT"
+ right: "P2_E_HOST"
+test result: FAILED. 343 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.93s
+
+### 第 2 次（重跑 /tmp/t67/logs/a12-cargo-test-rerun.log）：
+test services::accounting::tests::missing_category_mapping_is_reported_not_guessed ... FAILED
+thread 'services::accounting::tests::missing_category_mapping_is_reported_not_guessed' (12320245) panicked at crates/voucher-core/src/services/accounting.rs:1233:53:
+called `Result::unwrap()` on an `Err` value: Db(SqliteFailure(Error { code: Unknown, extended_code: 1 }, Some("duplicate column name: meter_month")))
+test result: FAILED. 343 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.56s
+
+### 两次的汇总（passed/failed/ignored）：
+第1次: passed=768 failed=1 ignored=2
+第2次: passed=768 failed=1 ignored=2
+CI 口径（--include-ignored）: passed=771 failed=0 ignored=0  exit=0

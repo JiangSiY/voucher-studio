@@ -1,0 +1,27 @@
+== A9 真浏览器：三张凭证的右栏警示块实测（端口 8851，临时数据目录 /tmp/t67/ui-data） ==
+页面：http://127.0.0.1:8851/#/data  → 点行 → 右栏编辑器（不是弹窗，无 close 按钮）
+
+[1] T67-OCR-LOCKED（id=1，日期 2026-03-15，期间 2026-03 已锁；OCR 真改过日期）
+  API get_voucher(id=1).warnings = [{"code":"period_locked","field":"date","message":"期间已锁，请确认"}]
+  DOM .callout            = "2026-03 已封账，该凭证不可修改。…解锁（解锁意味着该月数据可能需要重新导出）。"
+  DOM [data-warnings]     = 不存在（warningsBlockPresent=false）
+  识别结果卡（OcrResultCard，数据源 ocr_preview_fields）里可见："⚠ 1 条提示 / 期间已锁，请确认"
+  截图：a9-1-ocr-locked.png
+
+[2] T67-MANUAL-LOCKED（id=2，日期 2026-03-20，同锁期；手录）
+  API get_voucher(id=2).warnings = []
+  DOM .callout            = 同上（封账提示在）
+  DOM [data-warnings]     = 不存在
+  识别结果卡             = 未出现「期间已锁」（无附件/无 OCR 快照）
+  截图：a9-2-manual-locked.png
+
+[3] T67-OPEN（id=3，日期 2026-04-10，未锁期）
+  API get_voucher(id=3).warnings = []
+  DOM .callout            = 无
+  DOM [data-warnings]     = 不存在
+  截图：a9-3-open.png
+
+console errors：0 条（browser_console_messages level=error 返回 0）
+
+结论：`[data-warnings]` 三例全不出现；唯一「后端确有一条 period_locked」的凭证在页面上
+也看不到该块，只看到封账 callout。同一句提示在「识别结果」卡里由 ocr_preview_fields 给出。
