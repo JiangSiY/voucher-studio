@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   stationCashList: vi.fn(),
   aggregateTotals: vi.fn(),
   bizTypeList: vi.fn(),
+  partyCategoryList: vi.fn(),
+  projectTypeList: vi.fn(),
   push: vi.fn(),
 }));
 
@@ -26,6 +28,8 @@ vi.mock("../../api/client", () => ({
     stationCashList: mocks.stationCashList,
     aggregateTotals: mocks.aggregateTotals,
     bizTypeList: mocks.bizTypeList,
+    partyCategoryList: mocks.partyCategoryList,
+    projectTypeList: mocks.projectTypeList,
   },
 }));
 
@@ -39,6 +43,7 @@ const ARAP: ArapRow = {
   partyCode: "08-001",
   partyName: "蒋永辉",
   category: "08",
+  categoryLabel: "职员",
   receivableCents: 120000,
   receivableAdjCents: 0,
   receivedCents: 100000,
@@ -122,11 +127,38 @@ const ZERO_TOTALS: AggregateTotals = {
   unassignedProjectDocs: 0,
 };
 
+/** 后端字典（`party_category_list` / `project_type_list`）——下拉选项的唯一来源 */
+const CATEGORY_DICT = [
+  { code: "01", label: "工商业客户-企业" },
+  { code: "02", label: "工商业客户-个人" },
+  { code: "03", label: "施工" },
+  { code: "04", label: "业务" },
+  { code: "05", label: "供应商" },
+  { code: "06", label: "资方/品牌方" },
+  { code: "07", label: "电网公司" },
+  { code: "08", label: "职员" },
+  { code: "09", label: "户用EPC分包" },
+  { code: "10", label: "其他" },
+  { code: "11", label: "银行/金融机构" },
+];
+
+const TYPE_DICT = [
+  { code: "GY", label: "工商业安装" },
+  { code: "ZC", label: "自持项目" },
+  { code: "CQ", label: "电站长期经营权" },
+  { code: "DQ", label: "电站短期经营权" },
+  { code: "DL", label: "户用代理" },
+  { code: "HZ", label: "合资项目" },
+  { code: "XM", label: "项目公司" },
+];
+
 function seed(over: Partial<Record<"arap" | "pl" | "station" | "totals", unknown>> = {}) {
   mocks.counterpartyArapList.mockResolvedValue(over.arap ?? [ARAP]);
   mocks.projectPlList.mockResolvedValue(over.pl ?? [PL]);
   mocks.stationCashList.mockResolvedValue(over.station ?? [STATION]);
   mocks.aggregateTotals.mockResolvedValue(over.totals ?? TOTALS);
+  mocks.partyCategoryList.mockResolvedValue(CATEGORY_DICT);
+  mocks.projectTypeList.mockResolvedValue(TYPE_DICT);
 }
 
 async function mountPage() {
@@ -329,5 +361,86 @@ describe("核算页：抽屉与下钻", () => {
     expect(mocks.counterpartyArapList.mock.calls.at(-1)![0]).toMatchObject({
       onlyUnsettled: true,
     });
+  });
+});
+
+describe("核算页：字典来自后端（B2/B3）与筛选键名（B1）", () => {
+  it("类别下拉的选项与后端 party_category_list 一致（11 项 + 全部类别）", async () => {
+    const wrapper = await mountPage();
+    expect(mocks.partyCategoryList).toHaveBeenCalledTimes(1);
+
+    const options = wrapper.findAll('select[aria-label="类别"] option');
+    expect(options).toHaveLength(CATEGORY_DICT.length + 1);
+    expect(options[0].text()).toBe("全部类别");
+    // 标签就是后端给的那一份，不在前端拼
+    expect(options.map((o) => o.text())).toContain("02 工商业客户-个人");
+    expect(options.map((o) => o.text())).toContain("05 供应商");
+    // 手抄时代错得最狠的两条（02 写成「供应商」、11 写成「其他」）不得再出现
+    expect(options.map((o) => o.text())).not.toContain("02 供应商");
+    expect(options.map((o) => o.text())).not.toContain("11 其他");
+  });
+
+  it("项目类型下拉的选项与后端 project_type_list 一致（7 项 + 全部类型，CQ/DQ/DL 用真义）", async () => {
+    const wrapper = await mountPage();
+    await clickTab(wrapper, "项目毛利");
+
+    const options = wrapper.findAll('select[aria-label="项目类型"] option');
+    expect(options).toHaveLength(TYPE_DICT.length + 1);
+    const labels = options.map((o) => o.text());
+    expect(labels).toContain("CQ 电站长期经营权");
+    expect(labels).toContain("DQ 电站短期经营权");
+    expect(labels).toContain("DL 户用代理");
+    expect(labels).not.toContain("CQ 村企");
+    expect(mocks.projectTypeList).toHaveBeenCalledTimes(1);
+  });
+
+  it("选 02 只发 category='02'（不夹带别的键）", async () => {
+    const wrapper = await mountPage();
+    await wrapper.find('select[aria-label="类别"]').setValue("02");
+    await flushPromises();
+
+    const arg = mocks.counterpartyArapList.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(arg.category).toBe("02");
+    expect(arg).not.toHaveProperty("typeCode");
+    expect(arg).not.toHaveProperty("type");
+  });
+
+  it("选 GY 只发 typeCode='GY'（B1：不再发会被静默丢弃的 type）", async () => {
+    const wrapper = await mountPage();
+    await clickTab(wrapper, "项目毛利");
+    await wrapper.find('select[aria-label="项目类型"]').setValue("GY");
+    await flushPromises();
+
+    const pl = mocks.projectPlList.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(pl.typeCode).toBe("GY");
+    expect(pl).not.toHaveProperty("type");
+
+    const station = mocks.stationCashList.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(station.typeCode).toBe("GY");
+    expect(station).not.toHaveProperty("type");
+  });
+
+  it("行内与抽屉的类别名用后端 categoryLabel（不再拿码去猜标签）", async () => {
+    const wrapper = await mountPage();
+    const row = wrapper.find(".av-table tbody tr");
+    expect(row.find(".av-cat").text()).toBe("职员");
+
+    await row.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').text()).toContain("类别 职员");
+  });
+
+  it("字典取不到时下拉禁用并说明原因，绝不退回手抄词表", async () => {
+    mocks.partyCategoryList.mockRejectedValue({ message: "字典命令不可用" });
+    mocks.projectTypeList.mockRejectedValue({ message: "字典命令不可用" });
+    const wrapper = await mountPage();
+
+    const select = wrapper.find('select[aria-label="类别"]');
+    expect(select.attributes("disabled")).toBeDefined();
+    expect(select.attributes("title")).toContain("字典命令不可用");
+    expect(wrapper.findAll('select[aria-label="类别"] option')).toHaveLength(1);
+    expect(wrapper.findAll('select[aria-label="类别"] option')[0].text()).toBe("类别字典未取到");
+    // 字典失败不影响聚合数据：表格照常
+    expect(wrapper.find(".av-table").exists()).toBe(true);
   });
 });

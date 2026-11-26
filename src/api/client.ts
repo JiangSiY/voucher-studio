@@ -1511,6 +1511,8 @@ export interface ArapRow {
   partyCode: string;
   partyName: string;
   category: string;
+  /** 类别名，取自视图 `v_counterparty_arap.category_label`（B2：界面显示用这个，不再自己拼词表） */
+  categoryLabel: string;
   receivableCents: number;
   receivableAdjCents: number;
   receivedCents: number;
@@ -1531,8 +1533,12 @@ export interface ArapRow {
 }
 
 export interface PlFilter {
-  /** 项目类型 7 类之一（GY/ZC/CQ/DQ/DL/HZ/XM） */
-  type?: string;
+  /**
+   * 项目类型 7 类之一（GY/ZC/CQ/DQ/DL/HZ/XM）。
+   * 键名就是后端的 `type_code` → `typeCode`（B1：以前写成 `type` 会被静默丢弃，
+   * 选 GY 却回 ZC 的行，所以这里不留 alias）。
+   */
+  typeCode?: string;
   year?: number;
   onlyWithActivity?: boolean;
   limit?: number;
@@ -1559,7 +1565,8 @@ export interface PlRow {
 }
 
 export interface StationFilter {
-  type?: string;
+  /** 同上：后端字段是 `type_code` → `typeCode`，不是 `type` */
+  typeCode?: string;
   onlyWithActivity?: boolean;
   limit?: number;
 }
@@ -1599,6 +1606,16 @@ export interface AggregateTotals {
 export interface BizTypeList {
   bizTypes: string[];
   stockSubTypes: string[];
+}
+
+/**
+ * 字典项（`party_category_list` / `project_type_list`）。
+ * 标签的全仓唯一来源是 Rust `parties::CATEGORIES` / `projects::TYPES`，
+ * 前端只负责显示（B2/B3：删掉手抄的 11 项类别与 7 项类型词表）。
+ */
+export interface DictOption {
+  code: string;
+  label: string;
 }
 
 /**
@@ -1845,6 +1862,10 @@ export const api = {
   stationCashList: (filter: StationFilter = {}) =>
     invoke<StationRow[]>("station_cash_list", { ...filter }),
   aggregateTotals: () => invoke<AggregateTotals>("aggregate_totals", {}),
+  /** 往来类别字典（11 项 `{code,label}`，真源 Rust `parties::CATEGORIES`） */
+  partyCategoryList: () => invoke<DictOption[]>("party_category_list", {}),
+  /** 项目类型字典（7 项 `{code,label}`，真源 Rust `projects::TYPES`） */
+  projectTypeList: () => invoke<DictOption[]>("project_type_list", {}),
   /** 业务类型 / 库存子类型白名单（真源在 Rust `schema.rs`，前端不手抄） */
   bizTypeList: () => invoke<BizTypeList>("biz_type_list", {}),
   /** 电表期间（P3 前固定 `not_implemented`；调用方按错误处理，别当空数组） */

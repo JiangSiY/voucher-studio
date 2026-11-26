@@ -24,6 +24,7 @@ import {
   api,
   type AggregateTotals,
   type ArapRow,
+  type DictOption,
   type PlRow,
   type StationRow,
 } from "../api/client";
@@ -54,34 +55,6 @@ const TABS: { key: TabKey; label: string; hint: string }[] = [
   },
 ];
 
-/** 主数据 11 类（与 `services/parties.rs` 的 CATEGORIES 同源；只用于筛选下拉的展示） */
-const CATEGORIES: { value: string; label: string }[] = [
-  { value: "", label: "全部类别" },
-  { value: "01", label: "01 客户" },
-  { value: "02", label: "02 供应商" },
-  { value: "03", label: "03 施工队" },
-  { value: "04", label: "04 业务" },
-  { value: "05", label: "05 个人" },
-  { value: "06", label: "06 关联公司" },
-  { value: "07", label: "07 电网" },
-  { value: "08", label: "08 银行" },
-  { value: "09", label: "09 税务" },
-  { value: "10", label: "10 政府" },
-  { value: "11", label: "11 其他" },
-];
-
-/** 项目类型 7 类（与 `services/projects.rs` 的 TYPE 前缀同源；仅作筛选下拉展示） */
-const PROJECT_TYPES: { value: string; label: string }[] = [
-  { value: "", label: "全部类型" },
-  { value: "GY", label: "GY 工商业" },
-  { value: "ZC", label: "ZC 自持" },
-  { value: "CQ", label: "CQ 村企" },
-  { value: "DQ", label: "DQ 地面" },
-  { value: "DL", label: "DL 独立" },
-  { value: "HZ", label: "HZ 合资" },
-  { value: "XM", label: "XM 项目" },
-];
-
 const router = useRouter();
 
 const tab = ref<TabKey>("arap");
@@ -102,6 +75,16 @@ const plRows = ref<PlRow[]>([]);
 const stationRows = ref<StationRow[]>([]);
 const totals = ref<AggregateTotals | null>(null);
 const selected = ref<ArapRow | PlRow | StationRow | null>(null);
+
+/**
+ * 筛选下拉的选项——**只从后端字典取**（`party_category_list` / `project_type_list`）。
+ * B2/B3 的成因就是前端手抄词表：11 项里 8 项标签与真值不符，CQ/DQ/DL 三条也写成了别的意思。
+ * 真值只有 `parties::CATEGORIES` / `projects::TYPES` 一份，前端不再抄第二份。
+ */
+const categoryOptions = ref<DictOption[]>([]);
+const typeOptions = ref<DictOption[]>([]);
+/** 字典取不到时只说明「不可用」，**不退回手抄表**（退回等于把错词表又请回来） */
+const dictError = ref("");
 
 function iso(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -207,12 +190,12 @@ async function load(): Promise<void> {
         limit: 500,
       }),
       api.projectPlList({
-        type: typeCode.value || undefined,
+        typeCode: typeCode.value || undefined,
         onlyWithActivity: onlyWithActivity.value,
         limit: 500,
       }),
       api.stationCashList({
-        type: typeCode.value || undefined,
+        typeCode: typeCode.value || undefined,
         onlyWithActivity: onlyWithActivity.value,
         limit: 500,
       }),
@@ -230,6 +213,20 @@ async function load(): Promise<void> {
     totals.value = null;
   } finally {
     loading.value = false;
+  }
+}
+
+/** 取类别/类型字典：与聚合数据分开加载，字典失败不影响表格（只是下拉不可选） */
+async function loadDicts(): Promise<void> {
+  try {
+    const [categories, types] = await Promise.all([api.partyCategoryList(), api.projectTypeList()]);
+    categoryOptions.value = categories;
+    typeOptions.value = types;
+    dictError.value = "";
+  } catch (e) {
+    categoryOptions.value = [];
+    typeOptions.value = [];
+    dictError.value = errText(e);
   }
 }
 
@@ -252,7 +249,7 @@ function drawerSubtitle(): string {
   if (!r) return "";
   if (tab.value === "arap") {
     const x = r as ArapRow;
-    return `${x.partyCode} · 类别 ${x.category}`;
+    return `${x.partyCode} · 类别 ${x.categoryLabel || x.category}`;
   }
   const x = r as PlRow;
   return `${x.projectCode} · ${x.typeLabel}${tab.value === "pl" ? ` · ${x.year} 年` : ""}`;
@@ -284,6 +281,7 @@ watch([customFrom, customTo], () => {
 });
 
 onMounted(() => {
+  void loadDicts();
   void load();
 });
 </script>
@@ -343,16 +341,37 @@ onMounted(() => {
           placeholder="页内查找：名称或编码"
           aria-label="页内查找"
         />
-        <select v-if="tab === 'arap'" v-model="category" class="input av-select" aria-label="类别">
-          <option v-for="c in CATEGORIES" :key="c.value" :value="c.value">{{ c.label }}</option>
+        <select
+          v-if="tab === 'arap'"
+          v-model="category"
+          class="input av-select"
+          aria-label="类别"
+          :disabled="!categoryOptions.length"
+          :title="
+            dictError ? `类别字典未取到：${dictError}` : '类别字典来自后端 party_category_list'
+          "
+        >
+          <option value="">
+            {{ categoryOptions.length ? "全部类别" : "类别字典未取到" }}
+          </option>
+          <option v-for="c in categoryOptions" :key="c.code" :value="c.code">
+            {{ c.code }} {{ c.label }}
+          </option>
         </select>
         <select
           v-if="tab !== 'arap'"
           v-model="typeCode"
           class="input av-select"
           aria-label="项目类型"
+          :disabled="!typeOptions.length"
+          :title="dictError ? `类型字典未取到：${dictError}` : '类型字典来自后端 project_type_list'"
         >
-          <option v-for="t in PROJECT_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+          <option value="">
+            {{ typeOptions.length ? "全部类型" : "类型字典未取到" }}
+          </option>
+          <option v-for="t in typeOptions" :key="t.code" :value="t.code">
+            {{ t.code }} {{ t.label }}
+          </option>
         </select>
         <label v-if="tab === 'arap'" class="av-check">
           <input v-model="onlyUnsettled" type="checkbox" />
@@ -427,6 +446,7 @@ onMounted(() => {
               <td>
                 <span class="av-name">{{ r.partyName }}</span>
                 <span class="av-code">{{ r.partyCode }}</span>
+                <span class="av-cat">{{ r.categoryLabel || r.category }}</span>
               </td>
               <td class="num">{{ money(r.receivableCents) }}</td>
               <td class="num">{{ money(r.receivedCents) }}</td>
@@ -841,6 +861,12 @@ onMounted(() => {
   margin-left: 6px;
   color: var(--text-3);
   font-family: var(--font-mono);
+}
+
+/* 类别名来自后端 `categoryLabel`（不再由前端按码拼词表） */
+.av-cat {
+  margin-left: 6px;
+  color: var(--text-3);
 }
 
 .av-totals {
