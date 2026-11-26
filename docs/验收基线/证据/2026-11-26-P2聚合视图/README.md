@@ -16,6 +16,10 @@
 | 浏览器走查 | **数据层读数通过**（§6：三块数据、抽屉开合、未挂合计、空态；console 0 error）；**类别标签与类型筛选的正确性不在此列**（B1/B2/B3 待 t30+t31 修后复跑，见 §8.4） |
 | #102 / #103 | 前后对照见 §7；**#102 后端已还清，前端只有核销台用上，数据页仍是整表 500 条（§8.2）** |
 | 总判 | **数据层：A1–A14 14 条通过；页面契约层：存在 3 个待修阻塞（B1 筛选静默失效 / B2 类别标签 11 项错 8 项 / B3 CQ·DQ·DL 语义错，见 §8.4），修后需复跑 A11/A12 与真浏览器走查**。本文件 §4–§7 的证据只覆盖数据层（视图口径 / 命令返回值 / 页面读数一致性），不构成页面契约层的通过结论 |
+| B1/B2/B3 后续 | t30（后端 `23d8779`）+ t31（前端 `58d72b3`）修复；t32 在 `35868bc` 复跑全部通过（证据 `终验复跑/README.md`），`#102/#103` 同批还清 |
+| #110 与最终状态 | t33（后端 `781801c`）+ t34（前端 `283d719`）+ t36（核销台 `884fe09`）修复；t35/t37 端到端复跑通过，清单定稿 **17 项 = 15 通过 / 2 附条件 / 0 未通过**（基线 `c7719c9`，见 `签收清单.md`） |
+| 用户签收 | **2026-11-26 用户答复「签收 P2」并要求现在重装生产**（队长转述，见 §11）；2 项附条件性质见 §11.1 |
+| 生产重装 | **2026-11-26 16:43 落点 `bbf53e5`**：生产二进制与本仓库 release 构建仅差签名与 1 字节头部字段、`web/assets` 15 文件与 `dist` 逐文件 sha256 相同、命令注册用「生产二进制副本隔离运行」实跑证明（见 §12） |
 
 ## 1. 手工计算基准（先算好，再用实现核对；不是拿实现的结果当基准）
 
@@ -201,3 +205,135 @@ bash scripts/audit.sh --fast
 
 - 本文档 §5 的 14 项全绿是 **基线 `9c98fd5` 干净树**的实跑结果（前端 58 文件 351 例全绿），与上述 WIP 无关；本提交只动 `docs/`，不可能改变 vitest 结果。
 - 按纪律**未替他人修改**：没有 `stash`、没有改他人文件、没有改断言，只如实记录。等该 WIP 提交后，`audit.sh --fast` 的 WARN 应回到 6 条。
+
+## 11. 用户签收（2026-11-26）
+
+**答复口径**（队长 t38 派单转述，原文）：「用户 2026-11-26 已决定：**签收 P2**，并要求**现在重装生产**」。
+说明：我本人没有直接收到用户消息，此条按队长转述记录，**不冒充用户原话**；用户若另有原话，以队长留存为准。
+
+| 项 | 内容 |
+|---|---|
+| 签收对象 | 同目录 `签收清单.md`（基线 `c7719c9`，**17 项 = 15 通过 / 2 附条件 / 0 未通过**） |
+| 签收时间 | 2026-11-26（P2 终验与 t37 复跑之后、生产重装之前） |
+| 签收后的动作 | 生产重装，落点提交 `bbf53e5`（构建与安装时间 2026-11-26 16:43，见 §12） |
+| 未纳入签收范围 | `签收清单.md` §四「已知限制与未做项」13 条（设计边界与后续批次事项，非缺陷） |
+
+### 11.1 「2 项附条件」是什么性质（均非本批缺陷）
+
+| 项 | 附条件的原因 | 性质与关闭条件 |
+|---|---|---|
+| `meter_period_list`（清单第 6 项） | 用户 Q5 拍板「电表读数纯派生、P3 建 `meters` 表后才开放」；命令现返回 `not_implemented`「未实现: meter_period：P3 建表后开放」 | **契约先锁、实现后置**的设计约定，不是缺功能；P3 建表并实现 `aggregate::meter_period` 后销 |
+| `#99`（WPS P2 用例脆弱性，清单第 17 项备注） | `services::wps_p2::tests::p2_*` 在**非 CI 口径**（`cargo test --workspace --no-fail-fast`，不加 `--include-ignored`）高负载时偶发假红：`P2_E_TIMEOUT` / 「应只有一个进程取得资格」；CI 口径同树 0 红 | **存量脆弱用例**，与本批 P2 改动无关（本轮 t37 未复现：非 CI 679/0/2、CI 681/0/0）；用例改造属后续清理，不影响 P2 交付项结论 |
+
+## 12. 生产重装独立复核（2026-11-26 16:43，落点 `bbf53e5`）
+
+**说明**：重装由队长执行（`deploy/install-macos.sh`）；本节全部数字与结论由我**自己跑命令复得**，不是抄队长给的输出。原始日志：`重装验证-20261126/日志/01-artifacts.txt`、`05-errlog-tail.txt`、`06-web-assets.txt`、`07-prod-db.txt`、`08-gates.txt`。
+
+### 12.1 六项事实（自跑）
+
+| # | 项 | 实测值 | 命令 |
+|---|---|---|---|
+| 1 | 生产二进制路径 | `/Users/apple/Library/Application Support/Center/bin/center-server` | `ls -l` |
+| 2 | 大小 / mtime | **10,680,352 B** / **2026-11-26 16:43:33**（晚于最后一个 P2 代码提交 `884fe09`，也晚于本批文档提交 `bbf53e5` 的 16:41） | `stat -f '%z %Sm'` |
+| 3 | `codesign -v` | **exit 0**；`Mach-O thin (arm64)`、`flags=0x2(adhoc)`、`Signature=adhoc` | `codesign -v` / `codesign -dv` |
+| 4 | 进程 pid | **30665**（旧 30646 已随 bootout 退出） | `pgrep -fl 'Center/bin/center-server'` |
+| 5 | `/api/health` | **200** `{"ok":true,"version":"0.25.0"}` | `curl -s -w '%{http_code}'` |
+| 6 | sha256 | `b43a8bae97beda9a9c79618e179f5440f706722555afbbe254e8be7a5bcf1656` | `shasum -a 256` |
+
+`err.log`（`~/Library/Application Support/VoucherStudio/logs/center-server.err.log`）本次重启段的关键行：
+
+```
+[2026-11-26 16:43:33] INFO  退出前备份完成：voucher-snapshot-20261126-164333.zip
+[2026-11-26 16:43:33] INFO  Center 服务端已退出
+[2026-11-26 16:43:34] INFO  数据目录：/Users/apple/Library/Application Support/VoucherStudio
+[2026-11-26 16:43:34] INFO  前端目录：/Users/apple/Library/Application Support/VoucherStudio/web
+[2026-11-26 16:43:34] INFO  P2Gate 已按签署授权 Open：signed_by=用户本人（长期只读授权确认单 v0.1，2026-11-25） signed_at=2026-11-25T22:27:00+00:00 tables=[3, 4] daily=22:00
+[2026-11-26 16:43:34] INFO  WPS 扫描调度：下一次 22:00（18985 秒后）
+[2026-11-26 16:43:34] INFO  Center 服务端已监听 http://127.0.0.1:8787
+[2026-11-26 16:43:34] INFO  主数据巡检完成：无重名项目
+```
+
+`logs/logbook.jsonl` 末条：`2026-11-26T16:43:33 backup 退出前备份完成：voucher-snapshot-20261126-164333.zip`。
+
+### 12.2 产物同一性：生产二进制 = 本仓库 `bbf53e5` 的 release 构建
+
+队长给的 sha256 与 `target/release/center-server` 不同（安装脚本会 ad-hoc 重签），所以换了一条不依赖签名的判定：
+
+```bash
+cp <prod> /tmp/t38/sig/prod.bin ; cp <repo>/target/release/center-server /tmp/t38/sig/release.bin
+codesign --remove-signature /tmp/t38/sig/prod.bin /tmp/t38/sig/release.bin
+cmp -l /tmp/t38/sig/prod.bin /tmp/t38/sig/release.bin
+```
+
+- 去掉签名后两者**大小相同**（10,659,248 B）；
+- `cmp -l` **只有 1 处不同**：偏移 `1715`（八进制输出 `001` vs `002`，即 `0x01`/`0x02`），落在 Mach-O 文件头 load commands 区（`__LINKEDIT` 段描述附近），不在代码段/数据段；
+- 分段哈希（`otool -s <seg> <sec> | tail -n +2 | shasum -a 256`）**全同**：`__TEXT,__text`、`__TEXT,__cstring`、`__TEXT,__const`、`__DATA,__data` 四个段 prod==release。
+
+证据：`日志/03-binary-diff.txt`、`日志/04-section-hashes.txt`。结论：生产跑的就是本仓库这份 release 构建（除签名与 1 字节头部字段）。
+
+### 12.3 前端资产同一性
+
+| 项 | 实测 |
+|---|---|
+| 生产 `~/Library/Application Support/VoucherStudio/web/assets` | 15 个文件 |
+| 仓库 `dist/assets` | 15 个文件 |
+| 逐文件 sha256 | **全部相同**（`diff <(prod shasum) <(dist shasum)` 无输出） |
+| `index.html` | 两侧 sha256 同为 `948b7f73ff425df0c6411c4ee2996760ca2f105fa2fb37f5493162e1477037ef` |
+| 新命令字面量 | 生产资产里 `document_status_bulk` 命中 `index-dXYHToYZ.js`；`party_category_list` / `project_type_list` 命中 `AccountingViewsPage-gg5HGjbV.js` 与 `index-dXYHToYZ.js`；`单据状态` 命中 `DataPage-tGNuwK7q.js` |
+
+证据：`日志/06-web-assets.txt`。
+
+### 12.4 命令注册：判据修正 + 决定性证据
+
+**先纠正一条判据（队长已采纳）**：原计划的「无会话时应 401/403 而不是 404 unknown_command」**在本服务上不成立**，因为鉴权先于分发：
+
+- `crates/center-server/src/http.rs:225-227`：`("POST", cmd_path) if cmd_path.starts_with("/api/cmd/") => { require_user(&st, &headers)?; … rpc::run(...) }` —— 未登录一律 401，命令名不参与判断；
+- 实测（生产 8787，装后）：`counterparty_arap_list` / `document_status_bulk` / `party_category_list` / 不存在的 `nosuch_command_xyz` **四条全 401**（`日志/09-http-probe.txt`）；
+- 另两处口径修正：路由是 **`POST /api/cmd/<命令名>`**（不是 `/api/cmd`）；**已登录时未注册命令返回 `400` + `code=unknown_command`**（不是 404）——在临时实例上实测（`日志/09-http-probe.txt` 第 10 段）。
+- `strings` 依旧不可用（#106 的坑）：生产二进制里 `document_status_bulk`、`counterparty_arap_list`、`document_create`、`counterparty_list` 计数**全 0**（`日志/02-literals.txt` 首段）。
+
+**决定性证据（不碰生产、不猜字面量）**：把**生产二进制原文件**复制到 `/tmp`，用**隔离数据目录 + 临时端口**启动（`CENTER_DATA_DIR=/tmp/t38/prodrun-data`、`:8842`、临时密码、临时 secrets 文件；生产库与 8787 全程未参与），登录后逐条 `POST /api/cmd/<命令名>`：
+
+| 命令 | HTTP | 返回要点 | 判断 |
+|---|---|---|---|
+| `counterparty_arap_list` | 200 | 74 行，含 `categoryLabel":"工商业客户-企业"`（t30 新增字段） | 已注册且是 P2 代码 |
+| `project_pl_list` | 200 | 63 行 | 已注册 |
+| `station_cash_list` | 200 | 63 行 | 已注册 |
+| `aggregate_totals` | 200 | `{netUnsettledCents:0,…}` | 已注册 |
+| `party_category_list` | 200 | 11 项（`01`…`11`，t30 新增命令） | 已注册且是 P2 代码 |
+| `project_type_list` | 200 | 7 项（GY/ZC/CQ/DQ/DL/HZ/XM） | 已注册且是 P2 代码 |
+| `meter_period_list` | 400 | `not_implemented`「未实现: meter_period：P3 建表后开放」 | 已注册（按设计） |
+| `document_status_bulk` | 400 | `invalid_args`「参数 voucherIds 解析失败…」——**说明已分发到命令实现**（未注册只会是 `unknown_command`） | 已注册且是 t33 代码 |
+| `document_list` | 200 | `[]`（空库） | 已注册 |
+| `settlement_create` | 400 | `invalid_args`「参数 documentId 解析失败…」 | 已注册 |
+| `nosuch_command_xyz`（对照） | 400 | `unknown_command`「未知命令：nosuch_command_xyz」 | 证明「未注册」长这样 |
+
+证据：`日志/10-prod-binary-commands.txt` 与 `日志/prodcmd-*.json`。
+**结论**：生产二进制（sha256 `b43a8bae…`，与生产同文件）确实注册了 P1 与 P2 的全部命令；`unknown_command` 对照组证明这不是「所有名字都 200」的假阳性。
+附带一条不依赖运行的判据（队长提供、我复核）：`grep -a -c -F <字面量>` 命中 `category_label`=2、`meter_period`=1、`not_implemented`=1、`v_biz_type_role`=3、`v_project_pl`=3、`v_counterparty_arap`=3，而命令名 `document_status_bulk`/`counterparty_arap_list`/`document_create`=0——`category_label` 是 t30 才引入的字段名，它出现在二进制里说明 P2 后端代码确实装上了（`日志/02-literals.txt`）。
+
+### 12.5 生产库只读核对（`sqlite3 "file:…?mode=ro" -readonly`）
+
+| 表 | 行数 | 与 P1 签收时对比 |
+|---|---|---|
+| `vouchers` | **368** | 同（P1 368） |
+| `parties` | **74** | 同 |
+| `projects` | **63** | 同 |
+| `documents` | **0** | 同（生产尚未建 P1/P2 单据） |
+| `payments` | **0** | 同 |
+| `settlements` | **0** | 同 |
+
+视图 5 个：`v_biz_type_role` / `v_counterparty_arap` / `v_document_status` / `v_project_pl` / `v_station_cash`；行数分别为 8 / 74 / 0 / 63 / 63；`PRAGMA quick_check` = `ok`。
+**只读**：全程只用 `mode=ro` 连接，未执行任何写语句（无 `INSERT/UPDATE/DELETE/PRAGMA` 写操作；`CREATE`/`ALTER` 一次都没有）。证据：`日志/07-prod-db.txt`。
+
+### 12.6 装后门禁复查（`bbf53e5`，仓库工作树，不作为「重跑 14 项」）
+
+| 门 | 结果 | 日志 |
+|---|---|---|
+| `bash scripts/guards.sh --selftest` | exit 0（自测 7+3 / 3+2 / 1+1 / 6+6 全过） | `日志/guards---selftest.txt` |
+| `bash scripts/guards.sh layering` | exit 0 | `日志/guards-layering.txt` |
+| `bash scripts/guards.sh platform` | exit 0 | `日志/guards-platform.txt` |
+| `bash scripts/guards.sh web` | exit 0（「Web 四门 + 文档防回潮全部通过」） | `日志/guards-web.txt` |
+| `bash scripts/audit.sh --fast` | exit 0，**FAIL 0 ｜ WARN 6** | `日志/audit-fast.txt` |
+
+WARN 6 条与 t37 逐字相同：`跳过门禁（--fast）`、「`panic!` 共 2 处」、「`unwrap_or_default` 共 40 处」、「`SQL format!` 拼接 22 处」、「`catch` 块：完全空 0 处（应为 0）；静默 33 处」、「有 11 处「待补/未实装」措辞」。14 项全量门禁不重复跑（t37 已在 `c7719c9` 全绿，`bbf53e5` 只有文档提交，见 `终验复跑/t37/`）。

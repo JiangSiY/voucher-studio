@@ -1,0 +1,6 @@
+__TEXT,__text          prod=8583abd3866f9fb6 release=8583abd3866f9fb6 SAME
+__TEXT,__cstring       prod=b2df64405c80f9cf release=b2df64405c80f9cf SAME
+__TEXT,__const         prod=e4d68000d8fee8f4 release=e4d68000d8fee8f4 SAME
+__DATA,__data          prod=a5759b4ed390e2e0 release=a5759b4ed390e2e0 SAME
+--- cmp summary ---
+  1715   1   2

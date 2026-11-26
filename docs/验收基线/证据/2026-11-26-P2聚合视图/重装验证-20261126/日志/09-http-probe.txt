@@ -1,0 +1,11 @@
+=== 9. 未登录 HTTP 探测（生产 8787，装后）===
+POST /api/cmd/counterparty_arap_list   -> 401 {"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+POST /api/cmd/document_status_bulk     -> 401 {"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+POST /api/cmd/party_category_list      -> 401 {"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+POST /api/cmd/nosuch_command_xyz       -> 401 {"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+
+=== 10. 已登录对照（临时实例 8841，debug 构建 14:46，早于 t33）===
+说明：该实例只用于证明「未注册命令 → 400 unknown_command」这一行为，不代表生产二进制。
+POST /api/cmd/counterparty_arap_list   -> 200 [{"category":"01","netUnsettledCents":0,"paidCents":0,"partyCode":"01-001","partyName":"安国市津桓商贸有限公司","payableAdjCents"
+POST /api/cmd/document_status_bulk     -> 400 {"error":{"code":"unknown_command","message":"未知命令：document_status_bulk"}}
+POST /api/cmd/nosuch_command_xyz       -> 400 {"error":{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}}

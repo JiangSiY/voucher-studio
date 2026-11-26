@@ -1,0 +1,31 @@
+=== 7. production web/assets vs repo dist ===
+total 1000
+-rw-r--r--@ 1 apple  staff    8545 Nov 26 16:41 AccountingPage-BP4WDAka.js
+-rw-r--r--@ 1 apple  staff    2580 Nov 26 16:41 AccountingPage-DavcyvFd.css
+-rw-r--r--@ 1 apple  staff    5177 Nov 26 16:41 AccountingViewsPage-D6vDXm8j.css
+files prod=      15 dist=      15
+--- per-file sha256 compare ---
+IDENTICAL: production web/assets == repo dist/assets (all files, sha256)
+
+--- index.html compare ---
+948b7f73ff425df0c6411c4ee2996760ca2f105fa2fb37f5493162e1477037ef  /Users/apple/Library/Application Support/VoucherStudio/web/index.html
+948b7f73ff425df0c6411c4ee2996760ca2f105fa2fb37f5493162e1477037ef  /Users/apple/Downloads/开发/voucher-studio/dist/index.html
+
+--- literals in served bundles ---
+DataPage-tGNuwK7q.js               document_status_bulk     0
+DataPage-tGNuwK7q.js               party_category_list      0
+DataPage-tGNuwK7q.js               project_type_list        0
+DataPage-tGNuwK7q.js               单据状态             1
+AccountingViewsPage-gg5HGjbV.js    document_status_bulk     0
+AccountingViewsPage-gg5HGjbV.js    party_category_list      1
+AccountingViewsPage-gg5HGjbV.js    project_type_list        1
+AccountingViewsPage-gg5HGjbV.js    单据状态             0
+--- document_status_bulk across served assets ---
+/Users/apple/Library/Application Support/VoucherStudio/web/assets/index-dXYHToYZ.js
+--- party_category_list / project_type_list files ---
+/Users/apple/Library/Application Support/VoucherStudio/web/assets/AccountingViewsPage-gg5HGjbV.js
+/Users/apple/Library/Application Support/VoucherStudio/web/assets/index-dXYHToYZ.js
+--- 单据状态 files ---
+/Users/apple/Library/Application Support/VoucherStudio/web/assets/DataPage-tGNuwK7q.js
+--- 核销台/voucherId 相关 ---
+1

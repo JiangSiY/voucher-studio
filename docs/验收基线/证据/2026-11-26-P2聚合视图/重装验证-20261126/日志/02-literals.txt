@@ -1,0 +1,19 @@
+=== 5. binary literals (grep -a -c -F) ===
+category_label             prod=2 release=2
+meter_period               prod=1 release=1
+not_implemented            prod=1 release=1
+v_biz_type_role            prod=3 release=3
+v_project_pl               prod=3 release=3
+v_counterparty_arap        prod=3 release=3
+document_status_bulk       prod=0 release=0
+counterparty_arap_list     prod=0 release=0
+document_create            prod=0 release=0
+party_category_list        prod=0 release=0
+project_type_list          prod=0 release=0
+nosuch_literal_xyz         prod=0 release=0
+
+=== 6. signature-independent equality (strip sig on copies) ===
+852d7a295998a4d8c1306b2553f0678ad74f80fd2af3a568e84bd023a26c63f3  /tmp/t38/sig/prod.bin
+791b1fbf019bda108c21b53b65540239d52eb571d5b800da03d561c6893ca3ce  /tmp/t38/sig/release.bin
+-rwxr-xr-x@ 1 apple  wheel  10659248 Nov 26 16:44 /tmp/t38/sig/prod.bin
+-rwxr-xr-x@ 1 apple  wheel  10659248 Nov 26 16:44 /tmp/t38/sig/release.bin

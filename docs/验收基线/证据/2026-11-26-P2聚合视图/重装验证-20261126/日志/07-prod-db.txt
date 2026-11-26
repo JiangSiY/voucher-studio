@@ -1,0 +1,21 @@
+=== 8. production DB read-only ===
+vouchers|368
+parties|74
+projects|63
+documents|0
+payments|0
+settlements|0
+--- views ---
+v_biz_type_role
+v_counterparty_arap
+v_document_status
+v_project_pl
+v_station_cash
+--- v_document_status rows / v_counterparty_arap rows / v_project_pl rows / v_station_cash rows / v_biz_type_role rows ---
+v_document_status        0
+v_counterparty_arap      74
+v_project_pl             63
+v_station_cash           63
+v_biz_type_role          8
+--- schema_version / integrity ---
+ok

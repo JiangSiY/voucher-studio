@@ -1,0 +1,23 @@
+=== 1. repo ===
+bbf53e5328f341f6d37f85e0906f638349ae7102
+(status above; empty=clean)
+
+=== 2. binary ===
+-rwxr-xr-x@ 1 apple  staff  10680352 Nov 26 16:43 /Users/apple/Library/Application Support/Center/bin/center-server
+size=10680352 mtime=2026-11-26 16:43:33
+b43a8bae97beda9a9c79618e179f5440f706722555afbbe254e8be7a5bcf1656  /Users/apple/Library/Application Support/Center/bin/center-server
+--- codesign -v ---
+codesign_v_exit=0
+Executable=/Users/apple/Library/Application Support/Center/bin/center-server
+Identifier=center-server-555549449c110bc7fa753c32882620b43e403286
+Format=Mach-O thin (arm64)
+CodeDirectory v=20400 size=21039 flags=0x2(adhoc) hashes=651+2 location=embedded
+Signature=adhoc
+
+=== 3. pid / health ===
+30665 /Users/apple/Library/Application Support/Center/bin/center-server
+health_http=200
+{"ok":true,"version":"0.25.0"}
+=== 4. release build ===
+-rwxr-xr-x@ 1 apple  staff  10742688 Nov 26 16:43 target/release/center-server
+890ef7456e157f57c953e3355f007f79130201d7c4aeeb23d7b1489792c60c25  target/release/center-server

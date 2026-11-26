@@ -1,0 +1,14 @@
+=== 11. 生产二进制副本（与生产同一文件）已在隔离目录启动，已登录后的命令注册探测 ===
+binary: /tmp/t38/prodrun-center-server (sha256=b43a8bae97beda9a9c79618e179f5440f706722555afbbe254e8be7a5bcf1656)
+data: /tmp/t38/prodrun-data（空库，服务自行建表+种子，未触碰生产库）
+POST /api/cmd/counterparty_arap_list -> 200 [{"category":"01","categoryLabel":"工商业客户-企业","netUnsettledCents":0,"paidCents":0,"partyCode":"01-001","partyName":"安国市津桓商贸
+POST /api/cmd/project_pl_list        -> 200 [{"contractAmountCents":null,"costAdjCents":0,"costCents":0,"costDocs":0,"grossProfitCents":0,"marginBp":null,"projectCode":"CQ-2026-001","projectName
+POST /api/cmd/station_cash_list      -> 200 [{"capacityKw":null,"cashInCents":0,"cashOutCents":0,"electricityDocs":0,"electricityReceivableCents":0,"electricityReceivedCents":0,"electricityUnset
+POST /api/cmd/aggregate_totals       -> 200 {"netUnsettledCents":0,"payableUnsettledCents":0,"receivableUnsettledCents":0,"unassignedPayableDocs":0,"unassignedProjectDocs":0,"unassignedReceivabl
+POST /api/cmd/party_category_list    -> 200 [{"code":"01","label":"工商业客户-企业"},{"code":"02","label":"工商业客户-个人"},{"code":"03","label":"施工"},{"code":"04","label":"�
+POST /api/cmd/project_type_list      -> 200 [{"code":"GY","label":"工商业安装"},{"code":"ZC","label":"自持项目"},{"code":"CQ","label":"电站长期经营权"},{"code":"DQ","label":"电�
+POST /api/cmd/meter_period_list      -> 400 {"error":{"code":"not_implemented","message":"未实现: meter_period：P3 建表后开放"}}
+POST /api/cmd/document_status_bulk   -> 400 {"error":{"code":"invalid_args","message":"参数 voucherIds 解析失败：invalid type: null, expected a sequence"}}
+POST /api/cmd/document_list          -> 200 []
+POST /api/cmd/settlement_create      -> 400 {"error":{"code":"invalid_args","message":"参数 documentId 解析失败：invalid type: null, expected a string"}}
+POST /api/cmd/nosuch_command_xyz     -> 400 {"error":{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}}

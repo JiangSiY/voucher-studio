@@ -1,0 +1,17 @@
+=== guards.sh --selftest ===
+exit=0
+
+自测通过：越层 7 命中 + 3 放行；平台 3 命中 + 2 放行；作用域 1 通过 + 1 拒绝；Web 四门 6 注入拒绝 + 6 撤销通过（备份调度 3+3）；文档三面 1 注入拒绝 + 1 撤销通过
+=== guards.sh layering ===
+exit=0
+OK：越层门禁通过（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）；已豁免 1 文件 / 12 行（auth.rs：会话存储，非命令层；批二评估下沉 core）
+=== guards.sh platform ===
+exit=0
+OK：平台范围门禁通过（无 Windows cfg / 平台配置 / .ps1）
+=== guards.sh web ===
+exit=0
+OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）
+OK：Web 四门 + 文档防回潮全部通过
+=== audit --fast ===
+exit=0
+  FAIL 0 ｜ WARN 6
