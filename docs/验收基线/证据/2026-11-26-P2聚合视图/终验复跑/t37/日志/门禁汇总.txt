@@ -1,0 +1,21 @@
+t37 门禁实跑 2026-11-26T16:30:22+0800
+HEAD: c7719c9ec6608d341ce2fc9ed4aadfabfd2e4bae (docs: t36 核销台按凭证取行收口——520 行真机取证、计数同步与第一百七十八笔)
+工作树: 0 个改动
+
+frontend-typecheck         exit=0     4s  fe-typecheck.txt
+frontend-lint              exit=0     2s  fe-lint.txt
+frontend-format            exit=0    11s  fe-format.txt
+frontend-test              exit=0     6s  fe-test.txt
+frontend-build             exit=0     2s  fe-build.txt
+cargo-fmt                  exit=0     0s  fmt.txt
+cargo-clippy               exit=0     5s  clippy.txt
+cargo-test                 exit=0    74s  test-workspace.txt
+cargo-test-ci              exit=0    65s  test-workspace-ci.txt
+guards-selftest            exit=0     1s  guards-selftest.txt
+guards-layering            exit=0     0s  guards-layering.txt
+guards-platform            exit=0    12s  guards-platform.txt
+guards-web                 exit=0     1s  guards-web.txt
+audit-fast                 exit=0    23s  audit-fast.txt
+
+=== 汇总（exit 非 0 的门） ===
+（全部 exit 0）

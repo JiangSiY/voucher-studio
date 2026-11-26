@@ -1,0 +1,19 @@
+# t37 造数（用 git worktree --detach HEAD 里的临时 test 造出，跑完删除；目录 /tmp/t37/ui-520）
+# 原始 stdout（造数测试最后一步）：
+#   T37SEED vouchers=521 documents=520 on_voucher=520 settled=8 payments=8
+#   T37SEED 目标凭证（第 501 行之后）: PZ-500-0519 / PZ-500-0520；无单据凭证: T37-NODOC-01
+#   T37SEED document_list(limit=500) 行数=500
+
+vouchers           = 521
+documents          = 520
+documents 挂凭证    = 520
+settled            = 8
+payments           = 8
+无单据凭证          = ['T37-NODOC-01']
+目标凭证 PZ-500-0009 的单据 = [('doc-18eb8b5b6126eb60-8', 'open', 100000)]
+目标单据在旧 limit=500 窗口外的排名（见 window-rank.txt）= 512
+
+# 更正：造数时按「后插入的排在后面」写下了 PZ-500-0519/0520，但 document_list 的排序是
+# doc_date DESC, created_at DESC, id DESC（services/documents.rs:606），后插入的反而排在最前。
+# 逐条核排名后（window-rank.txt），落在旧 500 行窗口外的凭证是 PZ-500-0001..0020，
+# 因此真机走查改用 PZ-500-0009（排名 512，open，未结 ¥1,000.00）。

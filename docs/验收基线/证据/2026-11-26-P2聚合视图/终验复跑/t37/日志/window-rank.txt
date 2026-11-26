@@ -1,0 +1,12 @@
+documents 总数: 520
+document_list 排序（services/documents.rs:606 ORDER BY doc_date DESC, created_at DESC, id DESC）
+凭证 1 的单据 doc-18eb8b5b6106e428-0 排名=520 在旧窗口(前500行)内=False
+凭证 8 的单据 doc-18eb8b5b6123b710-7 排名=513 在旧窗口(前500行)内=False
+凭证 9 的单据 doc-18eb8b5b6126eb60-8 排名=512 在旧窗口(前500行)内=False
+凭证 20 的单据 doc-18eb8b5b6155e6b8-13 排名=501 在旧窗口(前500行)内=False
+凭证 21 的单据 doc-18eb8b5b61590398-14 排名=500 在旧窗口(前500行)内=True
+凭证 519 的单据 doc-18eb8b5b68346e50-206 排名=2 在旧窗口(前500行)内=True
+凭证 520 的单据 doc-18eb8b5b683813e8-207 排名=1 在旧窗口(前500行)内=True
+
+结论：旧代码 documentList({limit:500}) 的窗口是排名 1..500（voucher 21..520），
+凭证 1..20（含目标 PZ-500-0009）的单据排名 501..520，落在窗口外 → 旧代码 find 不到 → 误报「未建单据」。

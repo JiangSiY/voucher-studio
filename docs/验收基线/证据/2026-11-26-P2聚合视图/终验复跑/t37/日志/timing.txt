@@ -1,0 +1,21 @@
+# t37 聚合页加载时间（Playwright，1440x900，三次重进 /#/accounting-views 到表格渲染 + 1.2s 稳定）
+# 同一浏览器/同一 dist；两次分别对 8832（空库，仅 137 条主数据）与 8831（520 张凭证 + 520 张单据）
+
+--- 空库 8832（ARAP 74 行）---
+run1 ms=1249 rows=74
+run2 ms=1214 rows=74
+run3 ms=1214 rows=74
+
+--- 520 张单据库 8831（ARAP 74 / PL 63 / STATION 63 行）---
+run1 ms=1244 rows=74
+run2 ms=1214 rows=74
+run3 ms=1214 rows=74
+
+# 服务端命令耗时（curl %{time_total}，520 张单据库）
+counterparty_arap_list 0.004709s rows=74
+project_pl_list        0.003499s rows=63
+station_cash_list      0.002985s rows=63
+document_list voucherId=9 0.001544s rows=1
+
+# 判读：去掉 limit:500 后，聚合页首屏 1.21–1.25s，与空库逐次相同（差 ≤5ms），
+# 看不出 520 张单据带来的额外延迟；三条聚合命令服务端 3–5ms。
