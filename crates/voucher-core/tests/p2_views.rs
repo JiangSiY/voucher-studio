@@ -114,18 +114,20 @@ fn views_exist_and_reinit_is_idempotent() {
                     "视图 {name} 应已随 schema::init 建好"
                 );
             }
-            // v_meter_period 本批不建（meters 表 P3 才有），建了就是没解析依赖
+            // P3-1（t39）起 meters 表与 v_meter_period 视图随 init 建好；
+            // P2 当时的断言是「不得建」，口径前移后改为「建成且依赖先于视图」——
+            // 视图若先于表建，init 会直接报 no such table。
             assert!(
-                view_sql(conn, "v_meter_period").is_none(),
-                "P2 不得建 v_meter_period"
+                view_sql(conn, "v_meter_period").is_some(),
+                "P3 起 v_meter_period 应随 init 建好"
             );
             assert_eq!(
                 count(
                     conn,
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meters'"
                 ),
-                0,
-                "meters 表不应在 P2 出现"
+                1,
+                "meters 表应随 P3 建好（v_meter_period 依赖它）"
             );
 
             let before: Vec<String> = [

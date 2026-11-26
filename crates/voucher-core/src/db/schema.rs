@@ -1108,6 +1108,64 @@ LEFT JOIN (
 WHERE pr.code IS NOT NULL;
 "#;
 
+/// P3 电表与电费（幂等只增；同不动 SCHEMA_VERSION）。
+///
+/// 口径（2026-11-26 用户拍板）：
+/// - 电价与倍率**录入时快照**（`price_snapshot` / `ratio_snapshot`），后改电价不影响历史；
+/// - 分成比例**一个电站一个比例**（`projects.share_ratio`），读数再快照一份（`meter_readings.share_ratio`），0=不分成；
+/// - **派生不落列**：电量/电费/分成金额都不建列，一律由 `v_meter_period` 现算（同 P2 的未收余额口径）；
+/// - `document_id` 指读数自动生成的应收单；该单据核销后删读数由服务层拦（本层只保证外键与唯一性）。
+pub const SCHEMA_METER: &str = r#"
+CREATE TABLE IF NOT EXISTS meters (
+    id            TEXT PRIMARY KEY,
+    meter_no      TEXT NOT NULL UNIQUE,
+    project_code  TEXT NOT NULL DEFAULT '',
+    price         REAL,
+    ratio         REAL NOT NULL DEFAULT 1,
+    read_cycle    TEXT NOT NULL DEFAULT 'month',
+    status        TEXT NOT NULL DEFAULT 'active',
+    remark        TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meter_readings (
+    id              TEXT PRIMARY KEY,
+    meter_id        TEXT NOT NULL REFERENCES meters(id),
+    period          TEXT NOT NULL,
+    prev_reading    REAL NOT NULL,
+    curr_reading    REAL NOT NULL,
+    price_snapshot  REAL NOT NULL,
+    ratio_snapshot  REAL NOT NULL,
+    share_ratio     REAL NOT NULL DEFAULT 0,
+    document_id     TEXT,
+    voucher_id      INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE(meter_id, period)
+);
+CREATE INDEX IF NOT EXISTS idx_meters_project ON meters(project_code);
+CREATE INDEX IF NOT EXISTS idx_meter_readings_document ON meter_readings(document_id);
+CREATE INDEX IF NOT EXISTS idx_meter_readings_period ON meter_readings(period);
+
+CREATE VIEW IF NOT EXISTS v_meter_period AS
+SELECT m.meter_no                                            AS meter_no,
+       m.project_code                                        AS project_code,
+       r.period                                              AS period,
+       r.prev_reading                                        AS prev_reading,
+       r.curr_reading                                        AS curr_reading,
+       r.ratio_snapshot                                      AS ratio,
+       r.price_snapshot                                      AS price,
+       (r.curr_reading - r.prev_reading) * r.ratio_snapshot  AS quantity,
+       CAST(ROUND((r.curr_reading - r.prev_reading) * r.ratio_snapshot
+                  * r.price_snapshot * 100) AS INTEGER)      AS amount_cents,
+       r.share_ratio                                         AS share_ratio,
+       CAST(ROUND((r.curr_reading - r.prev_reading) * r.ratio_snapshot
+                  * r.price_snapshot * 100 * r.share_ratio) AS INTEGER) AS share_cents
+FROM meter_readings r
+JOIN meters m ON m.id = r.meter_id;
+"#;
+
 /// 初始化/升级 schema。
 ///
 /// v1（多图凭证）→ v2（一图一凭证）：不做数据迁移，v1 表整体删除重建
@@ -1222,6 +1280,8 @@ pub fn init(conn: &Connection) -> Result<()> {
     // P2 聚合视图（只读；v_biz_type_role → v_counterparty_arap → v_project_pl → v_station_cash，
     // 后者 JOIN 前者，故顺序不可换；同样不 bump SCHEMA_VERSION）
     conn.execute_batch(SCHEMA_AGGREGATE)?;
+    // P3 电表与电费：meters / meter_readings + v_meter_period（只增，不 bump SCHEMA_VERSION）
+    conn.execute_batch(SCHEMA_METER)?;
     // v0.28 WPS 台账同步：独立表，幂等只增，不 bump SCHEMA_VERSION。
     apply_wps_schema(conn)?;
     Ok(())
@@ -1286,6 +1346,11 @@ fn apply_projects_v2(conn: &Connection) -> Result<()> {
         (
             "customer_code",
             "ALTER TABLE projects ADD COLUMN customer_code TEXT NOT NULL DEFAULT ''",
+        ),
+        // P3：电站级分成比例（一个电站一个比例；存量 63 行取默认 0=不分成）
+        (
+            "share_ratio",
+            "ALTER TABLE projects ADD COLUMN share_ratio REAL NOT NULL DEFAULT 0",
         ),
     ];
     for (column, ddl) in COLUMNS {
