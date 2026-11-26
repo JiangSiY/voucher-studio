@@ -1,0 +1,7 @@
+    Checking voucher-core v0.25.0 (/private/tmp/t19-head/crates/voucher-core)
+    Checking voucher-api v0.25.0 (/private/tmp/t19-head/crates/voucher-api)
+    Checking voucher-cli v0.25.0 (/private/tmp/t19-head/crates/voucher-cli)
+    Checking center-server v0.25.0 (/private/tmp/t19-head/crates/center-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.62s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`

@@ -22,4 +22,15 @@ P1 核销三表 基线前移后复跑（t19）——门禁原样记录
 | 16 | `cargo build -p center-server` | 0 | 供验收⑦真机页面使用的服务端二进制 | 日志/build-server.txt |
 
 计数口径：Rust 非 CI 执行 629 + 2 ignored = 631 个 #[test]；CI 口径 631 全跑。前端 56 文件 335 例（实测）。
-提交后复跑（主工作树，提交 1d262ae 之后的新提交上）：bash scripts/audit.sh --fast 与 bash scripts/guards.sh web 仍 exit 0，见日志/audit-after-commit.txt、日志/guards-web-after-commit.txt。
+提交落点复查（HEAD adf1467 = 本笔签收文档提交；其父 48ba417 是他人 P2 提交）：
+  在 /tmp/t19-head（worktree --detach adf1467）复跑，结果与签字基线不同——
+  cargo test --workspace --no-fail-fast → 39 组 632 passed / 0 failed / 2 ignored（用例数 +3，来自 48ba417）
+  cargo clippy --workspace --all-targets -- -D warnings → exit 0；cargo fmt --all --check → exit 0
+  bash scripts/guards.sh layering / platform → exit 0
+  bash scripts/guards.sh web → **exit 1**：错误：文档防回潮：WPS 用例实测 133，口径应为 131（9 文件）
+  bash scripts/guards.sh --selftest → **exit 1**：[FAIL] 文档防回潮：撤销后仍报错（同一根因）
+  bash scripts/audit.sh --fast → **FAIL 2 ｜ WARN 10**（两条 FAIL 即上述两门；另 3 条 WARN：README/清单1/开发日志写 voucher-core 511、实测 514）
+  判定：红点来自他人提交 48ba417（P2 扫描，新增 +3 voucher-core、+2 wps_p2 用例，未同步三处计数与 guards.sh:290 的 131 口径），
+  与 P1 八条无关；P1 代码自 56b4b5d 未变。verifier 未改 crates/、未改 guards.sh、未改三处计数（属 P2 收口人）。
+  原始日志：日志/test-after-commit.txt、日志/clippy-after-commit.txt、日志/fmt-after-commit.txt、
+            日志/guards-after-selftest.txt、日志/guards-after-web.txt、日志/audit-after-commit.txt。

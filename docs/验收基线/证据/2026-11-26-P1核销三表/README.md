@@ -317,3 +317,27 @@ CI 口径 `-- --include-ignored` → 39 组 **631 passed / 0 failed / 0 ignored*
 
 复跑环境与隔离：`git worktree add --detach /tmp/t19-wt 56b4b5d`（主工作树当时含他人未提交改动，不复用）；
 `CARGO_TARGET_DIR=/tmp/t19-target`；⑦用 `/tmp/t19/ui-data`（生产副本 + 清空 `auth_users`/`auth_sessions`）与端口 8812。
+
+### 7.3 提交落点复查（HEAD `adf1467`）——3 项红来自他人 P2 提交，与 P1 八条无关
+
+签收文档提交 `adf1467` 的父提交是 `48ba417 feat(core): P2 扫描/只读失败也落盘打码原始响应，错误带出证据路径`
+（并行的 P2 工作，非本任务），它在 `56b4b5d` 之上新增了 +3 个 `voucher-core` 用例、+2 个 `wps_p2` 用例，
+但**没有同步**三处计数与 `scripts/guards.sh:290` 的硬编码口径。于是在提交落点复查时（`/tmp/t19-head`，worktree --detach `adf1467`）：
+
+| 门 | `56b4b5d`（签字基线） | `adf1467`（提交落点） | 差异原因 |
+| --- | --- | --- | --- |
+| `cargo fmt --all --check` | exit 0 | exit 0 | — |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit 0 | exit 0 | — |
+| `cargo test --workspace --no-fail-fast` | 629 passed / 0 failed / 2 ignored | **632 passed / 0 failed / 2 ignored** | `48ba417` 新增 3 例 |
+| `guards.sh layering` / `platform` | exit 0 | exit 0 | — |
+| `guards.sh web` | exit 0 | **exit 1**：`文档防回潮：WPS 用例实测 133，口径应为 131（9 文件）` | `48ba417` 新增 2 例 WPS 用例，`guards.sh` 的 131 与三处文档未同步 |
+| `guards.sh --selftest` | exit 0 | **exit 1**：`[FAIL] 文档防回潮：撤销后仍报错` | 同一根因（自测注入后仍红） |
+| `audit.sh --fast` | FAIL 0 ｜ WARN 7 | **FAIL 2 ｜ WARN 10** | 两条 FAIL = 上述两门；3 条 WARN = README/清单1/开发日志写 `voucher-core 511`、实测 **514** |
+
+处置：**verifier 未改 `crates/`、未改 `scripts/guards.sh`、未改三处计数**（属 P2 收口人）。
+结论口径因此写成两句、不合并：**P1 八条验收与 14 项门禁在签字基线 `56b4b5d` 上全绿（本文件主证据）；
+提交落点 `adf1467` 上 3 项门红，全部由 `48ba417` 的计数漂移引起，P1 代码自 `56b4b5d` 未变**。
+P2 收口把 131→133、511→514 同步（或改门禁从实测取数）后，`guards web` / `--selftest` / `audit --fast` 应回绿；
+届时按 `签收复跑/门禁汇总-复跑.txt` 的命令复跑一次即可，不需要重跑八条。
+原始日志：`签收复跑/日志/test-after-commit.txt`、`clippy-after-commit.txt`、`fmt-after-commit.txt`、
+`guards-after-selftest.txt`、`guards-after-layering.txt`、`guards-after-platform.txt`、`guards-after-web.txt`、`audit-after-commit.txt`。
