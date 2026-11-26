@@ -22,6 +22,7 @@ pub mod ingest;
 pub mod ledger_check;
 pub mod links;
 pub mod master_data;
+pub mod meters;
 pub mod pack;
 pub mod parties;
 pub mod payments;
@@ -510,11 +511,20 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         "counterparty_arap_list" => aggregate::counterparty_arap_list(ctx, input(&args)?)?,
         "project_pl_list" => aggregate::project_pl_list(ctx, input(&args)?)?,
         "station_cash_list" => aggregate::station_cash_list(ctx, input(&args)?)?,
-        "meter_period_list" => aggregate::meter_period_list(ctx, input(&args)?)?,
         "aggregate_totals" => aggregate::totals(ctx)?,
         "biz_type_list" => aggregate::biz_type_list()?,
         "party_category_list" => aggregate::party_category_list()?,
         "project_type_list" => aggregate::project_type_list()?,
+
+        // ---------- P3：电表与电费读数（三公式只在 v_meter_period 里算） ----------
+        "meter_list" => meters::list(ctx, input(&args)?)?,
+        "meter_create" => meters::create(ctx, input(&args)?)?,
+        "meter_update" => meters::update(ctx, input(&args)?)?,
+        "meter_deactivate" => meters::deactivate(ctx, get(&args, "id")?)?,
+        "meter_reading_list" => meters::reading_list(ctx, input(&args)?)?,
+        "meter_reading_upsert" => meters::reading_upsert(ctx, input(&args)?)?,
+        "meter_reading_delete" => meters::reading_delete(ctx, get(&args, "id")?)?,
+        "meter_period_list" => meters::period_list(ctx, input(&args)?)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 
