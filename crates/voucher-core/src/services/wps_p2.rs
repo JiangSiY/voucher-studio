@@ -2636,19 +2636,78 @@ pub fn run_long_term_round_with_evidence(
     if token.is_empty() {
         return Err(P2Error::Credentials("token 文件为空".into()));
     }
-    let state: Arc<dyn P2Consumption> = Arc::new(SqliteP2State::open(state_path)?);
     let credential: Arc<dyn P2Credential> = Arc::new(StaticP2Credential {
         token,
         subject: config.grant.approved_subject.clone(),
     });
-    long_term_round_with(
+    run_long_term_round_inner(
         config,
-        state,
-        credential,
+        state_path,
         max_reads,
         evidence_dir,
+        credential,
         |grant| HttpsP2Transport::builder(grant.endpoint.clone()).build(),
     )
+}
+
+/// 一轮实际读取次数的上限：与 [`long_term_round_with`] 的循环条件共用一个口径。
+fn round_read_limit(max_reads: u32) -> u32 {
+    max_reads.clamp(1, P2_LONG_TERM_MAX_READS_PER_ROUND)
+}
+
+/// 单表轮次用的派生授权：预检与执行共用同一份构造，避免两处漂移。
+///
+/// 每张表单独一个 `grant_id`（`-s{sheet}`）与独立请求预算，消费登记也按它登记，
+/// 故一轮多表不会互相占用额度。
+fn per_sheet_grant(config: &LongTermGrant, sheet_id: i64, fields: &BTreeSet<String>) -> P2Grant {
+    let mut grant = config.grant.clone();
+    grant.grant_id = format!("{}-s{}", config.grant.grant_id, sheet_id);
+    grant.sheets = BTreeMap::from([(sheet_id, fields.clone())]);
+    grant.max_total_requests = 4;
+    grant.terminate_allowed = false;
+    grant
+}
+
+/// 纯本地预检：窗口、端点、目标绑定、表范围与预算，不发网、不碰磁盘。
+///
+/// 只判本轮真会读到的前 `limit` 张表（与 [`long_term_round_with`] 的循环条件一致），
+/// 所以不会因为「排在预算之外的表」多报一次错。任何一项不满足都在开 state 库之前
+/// 返回——窗口外被拒时不该在 `--state` 指的位置留下空 `state.db`（挂账 #107）。
+fn preflight_long_term_round(
+    config: &LongTermGrant,
+    now: DateTime<Utc>,
+    max_reads: u32,
+) -> Result<(), P2Error> {
+    let limit = round_read_limit(max_reads);
+    for (sheet_id, fields) in config.grant.sheets.iter().take(limit as usize) {
+        // 长期只读不核对账号主体（凭据即当前 WPS 账号）；`preflight` 在
+        // `long_term` 分支里只判只读动作、端点/目标绑定、窗口与预算。
+        per_sheet_grant(config, *sheet_id, fields).preflight(
+            now,
+            P2Action::ListRecords,
+            config.grant.approved_subject.as_deref(),
+            *sheet_id,
+        )?;
+    }
+    Ok(())
+}
+
+/// 预检 → 开 state 库 → 跑一轮（顺序即挂账 #107 的修法：本地判定在前，落库在后）。
+fn run_long_term_round_inner<T, F>(
+    config: &LongTermGrant,
+    state_path: &std::path::Path,
+    max_reads: u32,
+    evidence_dir: Option<&std::path::Path>,
+    credential: Arc<dyn P2Credential>,
+    build: F,
+) -> Result<LongTermScanReport, P2Error>
+where
+    T: P2Transport,
+    F: FnMut(&P2Grant) -> Result<T, P2Error>,
+{
+    preflight_long_term_round(config, Utc::now(), max_reads)?;
+    let state: Arc<dyn P2Consumption> = Arc::new(SqliteP2State::open(state_path)?);
+    long_term_round_with(config, state, credential, max_reads, evidence_dir, build)
 }
 
 /// 长期轮次的执行主体：传输由闭包按单表授权现造，便于离线桩用例复跑同一逻辑
@@ -2665,7 +2724,7 @@ where
     T: P2Transport,
     F: FnMut(&P2Grant) -> Result<T, P2Error>,
 {
-    let limit = max_reads.clamp(1, P2_LONG_TERM_MAX_READS_PER_ROUND);
+    let limit = round_read_limit(max_reads);
 
     let mut queries = 0u32;
     let mut records = 0u64;
@@ -2676,11 +2735,7 @@ where
             budget_exhausted = true;
             break;
         }
-        let mut grant = config.grant.clone();
-        grant.grant_id = format!("{}-s{}", config.grant.grant_id, sheet_id);
-        grant.sheets = BTreeMap::from([(*sheet_id, fields.clone())]);
-        grant.max_total_requests = 4;
-        grant.terminate_allowed = false;
+        let grant = per_sheet_grant(config, *sheet_id, fields);
         let transport = build(&grant)?;
         let mut entry =
             P2ReadOnlyEntry::new(transport, Some(credential.clone())).with_state(state.clone());
@@ -2983,6 +3038,89 @@ mod tests {
             daily_minute: 0,
             source: "test".into(),
         }
+    }
+
+    fn scratch_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        dir
+    }
+
+    fn consumed_rows(state_path: &std::path::Path) -> i64 {
+        let conn = rusqlite::Connection::open(state_path).expect("state 可读");
+        conn.query_row("SELECT COUNT(*) FROM p2_consumed", [], |row| row.get(0))
+            .expect("计数")
+    }
+
+    /// 挂账 #107：窗口外的拒绝发生在开库之前，`--state` 指的位置不得留下 `state.db`。
+    #[test]
+    fn long_term_preflight_rejection_leaves_no_state_file() {
+        let dir = scratch_dir("p2-lt-preflight");
+        let state_path = dir.join("state.db");
+        let mut config = long_term_fixture();
+        config.grant.window_start = Utc::now() - chrono::Duration::hours(2);
+        config.grant.window_end = Utc::now() - chrono::Duration::hours(1);
+        let credential: Arc<dyn P2Credential> = Arc::new(SyntheticCredential { subject: None });
+
+        let err = run_long_term_round_inner(&config, &state_path, 1, None, credential, |_grant| {
+            Ok(CountingTransport::default())
+        })
+        .expect_err("窗口外必须拒绝");
+
+        assert_eq!(err.code(), "P2_E_WINDOW", "错误码不许变：{err}");
+        assert!(
+            err.to_string().contains("当前时间不在签批执行窗口内"),
+            "文案不许变：{err}"
+        );
+        assert!(
+            !state_path.exists(),
+            "预检拒绝不得创建 state 库（挂账 #107）：{}",
+            state_path.display()
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "拒绝路径不得留下任何文件（含 -wal/-shm）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 预检通过后才开库；一轮只登记一次消费，第二轮同库被拒且不重复登记。
+    #[test]
+    fn long_term_round_opens_state_after_preflight_and_consumes_once() {
+        let dir = scratch_dir("p2-lt-consume");
+        let state_path = dir.join("state.db");
+        let config = long_term_fixture();
+        let credential: Arc<dyn P2Credential> = Arc::new(SyntheticCredential { subject: None });
+
+        let report = run_long_term_round_inner(
+            &config,
+            &state_path,
+            1,
+            None,
+            credential.clone(),
+            |_grant| Ok(CountingTransport::default()),
+        )
+        .expect("窗口内应正常跑完一轮");
+        assert_eq!(report.queries, 1, "只读一张表");
+        assert!(state_path.exists(), "预检通过后必须开库");
+        assert_eq!(consumed_rows(&state_path), 1, "单轮只登记一次");
+
+        let err = run_long_term_round_inner(&config, &state_path, 1, None, credential, |_grant| {
+            Ok(CountingTransport::default())
+        })
+        .expect_err("同一状态库第二轮必须被拒");
+        assert_eq!(err.code(), "P2_E_ALREADY_USED");
+        assert_eq!(consumed_rows(&state_path), 1, "被拒不得再登记一条");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
