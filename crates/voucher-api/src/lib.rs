@@ -13,6 +13,7 @@
 //!   本层只返回结果。
 
 pub mod accounting;
+pub mod aggregate;
 pub mod backup;
 pub mod biz;
 pub mod documents;
@@ -503,6 +504,14 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         )?,
         "project_master_create" => parties::create_project(ctx, input(&args)?)?,
         "party_seed_apply" => parties::seed_apply(ctx)?,
+
+        // ---------- P2：聚合视图（核算页 / 跨对象汇总 / 白名单下发） ----------
+        "counterparty_arap_list" => aggregate::counterparty_arap_list(ctx, input(&args)?)?,
+        "project_pl_list" => aggregate::project_pl_list(ctx, input(&args)?)?,
+        "station_cash_list" => aggregate::station_cash_list(ctx, input(&args)?)?,
+        "meter_period_list" => aggregate::meter_period_list(ctx, input(&args)?)?,
+        "aggregate_totals" => aggregate::totals(ctx)?,
+        "biz_type_list" => aggregate::biz_type_list()?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 

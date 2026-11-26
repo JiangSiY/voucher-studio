@@ -1,0 +1,59 @@
+//! P2 聚合视图命令层：往来应收应付 / 项目毛利 / 电站电费 / 电表期间 / 合计，
+//! 外加把后端白名单（`biz_type` 八值与库存子类型五值）下发给前端（还 #103 的后半）。
+//!
+//! 本层只做两件事：解包参数、调 `voucher-core::services::aggregate`。**金额、口径、
+//! 状态判定全部在服务层与视图里**，这里不复算、不拼公式——P2 的「唯一计算入口」
+//! 靠的就是这条边界（方案 §4.2 第 ② 层）。
+
+use serde_json::{json, Value};
+
+use voucher_core::db::schema::{BIZ_TYPES, STOCK_SUB_TYPES};
+use voucher_core::services::aggregate as svc;
+
+use crate::{to_value, ApiResult, CoreContext};
+
+/// 往来对象应收应付（截至今日余额，`period` 只影响发生额列）。
+pub fn counterparty_arap_list(ctx: &CoreContext, filter: svc::ArapFilter) -> ApiResult<Value> {
+    let rows = ctx
+        .db
+        .with_conn(|conn| svc::counterparty_arap(conn, &filter))?;
+    to_value(rows)
+}
+
+/// 项目收入 / 成本 / 毛利（电费不进项目收入，见方案 Q2 的拍板结论）。
+pub fn project_pl_list(ctx: &CoreContext, filter: svc::PlFilter) -> ApiResult<Value> {
+    let rows = ctx.db.with_conn(|conn| svc::project_pl(conn, &filter))?;
+    to_value(rows)
+}
+
+/// 电站电费缺口与现金流合计（`paybackBp` 在 P2 恒 `null`，两列依赖 P4）。
+pub fn station_cash_list(ctx: &CoreContext, filter: svc::StationFilter) -> ApiResult<Value> {
+    let rows = ctx.db.with_conn(|conn| svc::station_cash(conn, &filter))?;
+    to_value(rows)
+}
+
+/// 电表期间：`meters` / `meter_readings` 属 P3，未建表前一律 `not_implemented`。
+///
+/// 服务层返回 `CoreError::NotImplemented`，`ApiError::from_core` 已有映射，
+/// 本层不额外包装——**不要**把未实装伪装成空数组，前端据此显示「待 P3」。
+pub fn meter_period_list(ctx: &CoreContext, filter: svc::MeterPeriodFilter) -> ApiResult<Value> {
+    let rows = ctx.db.with_conn(|conn| svc::meter_period(conn, &filter))?;
+    to_value(rows)
+}
+
+/// 全局合计（页面底部「未挂往来对象 / 未挂项目」的那一行）。
+pub fn totals(ctx: &CoreContext) -> ApiResult<Value> {
+    let out = ctx.db.with_conn(svc::totals)?;
+    to_value(out)
+}
+
+/// 白名单下发：`biz_type` 八值 + 库存子类型五值。
+///
+/// 直接引用 `crates/voucher-core/src/db/schema.rs` 里的 `CHECK` 同源常量
+/// （`BIZ_TYPES` / `STOCK_SUB_TYPES`），前端不再手抄（挂账 #103 的后端部分）。
+pub fn biz_type_list() -> ApiResult<Value> {
+    Ok(json!({
+        "bizTypes": BIZ_TYPES,
+        "stockSubTypes": STOCK_SUB_TYPES,
+    }))
+}
