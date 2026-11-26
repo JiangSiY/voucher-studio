@@ -40,6 +40,7 @@ pub mod master_data;
 pub mod meters;
 pub mod naming;
 pub mod ocr;
+pub mod ocr_check;
 pub mod ocr_fields;
 pub mod ocr_layout;
 pub mod ocr_validate;
