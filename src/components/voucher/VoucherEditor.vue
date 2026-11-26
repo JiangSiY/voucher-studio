@@ -28,6 +28,7 @@ import AttachmentPanel from "./AttachmentPanel.vue";
 import DescriptionInput from "./DescriptionInput.vue";
 import SnapshotPanel from "./SnapshotPanel.vue";
 import LedgerFieldsPanel from "./LedgerFieldsPanel.vue";
+import SettlementDesk from "./SettlementDesk.vue";
 import OcrResultCard from "../OcrResultCard.vue";
 import FluentIcon from "../FluentIcon.vue";
 import { centsToYuanInput, parseTags, parseYuanToCents } from "../../composables/money";
@@ -375,6 +376,15 @@ async function onBizChanged() {
   }
 }
 
+/**
+ * 核销台的落库动作（建单 / 核销 / 反核销）不写凭证档案层，改的是单据与核销两张表；
+ * 但宿主列表的「单据状态」列要重取值，所以借 `saved` 事件让宿主重拉一页
+ * （`DataPage.onSaved` 只做定位替换 + `load()`，不会把凭证字段写成脏值）。
+ */
+function onSettled(): void {
+  emit("saved", props.voucher);
+}
+
 async function onCropSaved() {
   const detail = await api.getVoucher(props.voucher.id);
   mergeFrom(detail.voucher);
@@ -595,6 +605,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
         </div>
         <!-- 台账字段（入账层）：与「凭证字段」分开——档案层每张都要填，入账层只在要入账时齐即可 -->
         <LedgerFieldsPanel :voucher-id="voucher.id" :dense="dense" @changed="onBizChanged" />
+        <!-- 核销台（P1）：凭证 → 单据 → 核销的入口。放在入账层下方、保存条上方：
+             保存条吸底管凭证字段，核销动作自成一区（它不写凭证档案层）。 -->
+        <SettlementDesk :voucher="voucher" :dense="dense" @changed="onSettled" />
         <div class="ed-ops">
           <span v-if="dirty && lockedPeriod" class="dirty-hint">● 已封账</span>
           <span v-else-if="dirty" class="dirty-hint">● 未保存</span>

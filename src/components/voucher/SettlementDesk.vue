@@ -1,0 +1,638 @@
+<script setup lang="ts">
+/**
+ * 核销台（P1）：把「本次收/付款」核销到单据（应收 / 应付）上。
+ *
+ * 界面只做**录入与展示**，三条业务口径全在后端服务层，前端不重算：
+ * 1. 一张单据的未结金额与状态（未结清 / 待抹零 / 多收待处理 / 已结清）由
+ *    `voucher-core::services::documents::classify` 现算，前端只读 `statusCode`；
+ * 2. 单据侧上限（核销后不得超过单据未结余额）在 `settlements::settle`；
+ * 3. 收付款侧上限（同一笔款的核销合计不得超过其金额）在 `payments`。
+ * 这里提前把「已分配 / 可核销余额」算出来只为在提交前把超额标红，提交仍以服务端为准。
+ *
+ * 数据来源：`document_list` 一次取候选（该命令没有按凭证过滤的入参），
+ * 再按 `document.voucherId` 找到本凭证自己的单据 → `document_get` 拿核销明细
+ * （撤销核销需要核销行 id）。存量凭证没有单据时一律显示「—」，不报错。
+ */
+import { computed, onMounted, ref, watch } from "vue";
+
+import { api } from "../../api/client";
+import type {
+  AllocationInput,
+  DocumentDetail,
+  DocumentView,
+  PaymentInput,
+  Settlement,
+  Voucher,
+} from "../../api/client";
+import { docStatusAmount, docStatusLabel, docStatusTone } from "../../composables/docStatus";
+import { formatDate } from "../../composables/docKind";
+import { fmtAmount } from "../../composables/format";
+import { centsToYuanInput, parseYuanToCents } from "../../composables/money";
+
+/**
+ * 业务类型下拉（8 值）。**真源在 Rust**：`crates/voucher-core/src/db/schema.rs` 的
+ * `BIZ_TYPES`；本表只是录入用的副本，改白名单必须两边一起改。
+ */
+const BIZ_TYPES = ["工程款", "并网款", "材料", "施工", "业务", "运输", "上料", "电费"];
+
+const props = defineProps<{
+  voucher: Voucher;
+  /** 紧凑模式（列表里展开时右栏较窄） */
+  dense?: boolean;
+}>();
+
+const emit = defineEmits<{ changed: [] }>();
+
+const loading = ref(false);
+const busy = ref(false);
+const error = ref("");
+const notice = ref("");
+/** 全部单据（含已结清，用于找到本凭证那张） */
+const docs = ref<DocumentView[]>([]);
+/** 本凭证对应单据的详情（含核销明细，撤销核销要行 id） */
+const ownDetail = ref<DocumentDetail | null>(null);
+const direction = ref<"receivable" | "payable">(
+  props.voucher.tags?.includes("支出") ? "payable" : "receivable",
+);
+const amountText = ref(centsToYuanInput(props.voucher.amountCents ?? 0));
+const bizType = ref("业务");
+/** 候选单据的本次核销金额（元，输入框原文，按 docId 存） */
+const allocs = ref<Record<string, string>>({});
+const revoking = ref("");
+
+const isPayable = computed(() => direction.value === "payable");
+
+const parsedAmount = computed(() => {
+  const r = parseYuanToCents(amountText.value);
+  return r.ok ? (r.cents ?? 0) : 0;
+});
+
+/** 金额校验：只认正数（空、负数、超过两位小数都由 parseYuanToCents 拦） */
+const amountError = computed(() => {
+  const r = parseYuanToCents(amountText.value);
+  if (!r.ok) return r.reason;
+  if (!r.cents || r.cents <= 0) return "本次金额需大于 0";
+  return "";
+});
+
+const ownDoc = computed(
+  () => docs.value.find((d) => d.document.voucherId === props.voucher.id) ?? null,
+);
+
+/** 候选：同方向、还没结清（待抹零也要列，抹零结清得有它） */
+const candidates = computed(() =>
+  docs.value
+    .filter(
+      (d) =>
+        d.document.direction === direction.value &&
+        (d.statusCode === "open" || d.statusCode === "rounding"),
+    )
+    .sort((a, b) => a.document.docDate.localeCompare(b.document.docDate)),
+);
+
+/** 自动匹配的顺序：本凭证的单据优先，其余按单据日期先后 */
+const matchOrder = computed(() => {
+  const own = ownDoc.value;
+  const rest = candidates.value.filter((d) => d.document.id !== own?.document?.id);
+  return own && (own.statusCode === "open" || own.statusCode === "rounding")
+    ? [own, ...rest]
+    : rest;
+});
+
+const allocations = computed<AllocationInput[]>(() => {
+  const out: AllocationInput[] = [];
+  for (const [documentId, text] of Object.entries(allocs.value)) {
+    const r = parseYuanToCents(text);
+    const cents = r.ok ? (r.cents ?? 0) : 0;
+    if (cents > 0) out.push({ documentId, amountCents: cents, note: "核销台分配" });
+  }
+  return out;
+});
+
+const allocatedCents = computed(() => allocations.value.reduce((sum, a) => sum + a.amountCents, 0));
+
+/** 可核销余额＝本次金额 − 已分配；负数即超额（红字 + 提示） */
+const availableCents = computed(() => parsedAmount.value - allocatedCents.value);
+const overAllocated = computed(() => allocatedCents.value > parsedAmount.value);
+
+const ownSettlements = computed<Settlement[]>(() => ownDetail.value?.settlements ?? []);
+
+function yuan(cents: number): string {
+  return `¥${fmtAmount(cents)}`;
+}
+
+function message(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e)
+    return String((e as { message: unknown }).message);
+  return String(e);
+}
+
+function dateOf(value: string | null | undefined): string {
+  const raw = (value ?? "").trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : new Date().toISOString().slice(0, 10);
+}
+
+function allocOf(id: string): string {
+  return allocs.value[id] ?? "";
+}
+
+function onAllocInput(id: string, ev: Event): void {
+  const value = (ev.target as HTMLInputElement).value;
+  allocs.value = { ...allocs.value, [id]: value };
+}
+
+function clearMessages(): void {
+  error.value = "";
+  notice.value = "";
+}
+
+/** 按本次金额从候选里贪心填分配合计（只填计划，点「确认核销」才落库） */
+function autoMatch(): void {
+  clearMessages();
+  const total = parsedAmount.value;
+  if (total <= 0) {
+    error.value = "先填本次金额，再自动匹配";
+    return;
+  }
+  let remain = total;
+  const next: Record<string, string> = {};
+  for (const row of matchOrder.value) {
+    if (remain <= 0) break;
+    const owe = Math.max(0, row.unsettledCents);
+    const take = Math.min(remain, owe);
+    if (take > 0) {
+      next[row.document.id] = centsToYuanInput(take);
+      remain -= take;
+    }
+  }
+  allocs.value = next;
+  if (!Object.keys(next).length) {
+    error.value = "没有可核销的候选单据；可先「新建单据并核销」";
+  } else if (remain > 0) {
+    notice.value = `候选未结余额合计不够，还有 ${yuan(remain)} 没匹配到`;
+  } else {
+    notice.value = `已按单据日期匹配 ${Object.keys(next).length} 张`;
+  }
+}
+
+function paymentInput(cents: number): PaymentInput {
+  return {
+    direction: isPayable.value ? "out" : "in",
+    payDate: dateOf(props.voucher.voucherDate),
+    account: "",
+    amountCents: cents,
+    partyCode: "",
+    projectCode: "",
+    voucherId: props.voucher.id,
+    note: props.voucher.voucherNo ? `凭证 ${props.voucher.voucherNo}` : "",
+  };
+}
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    const rows = await api.documentList({ limit: 500 });
+    docs.value = rows;
+    const own = rows.find((d) => d.document.voucherId === props.voucher.id);
+    ownDetail.value = own ? await api.documentGet(own.document.id) : null;
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+/** 确认核销：录一笔收付款，并把上面填的分配在同一事务里核销 */
+async function settle(): Promise<void> {
+  clearMessages();
+  if (amountError.value) {
+    error.value = amountError.value;
+    return;
+  }
+  if (!allocations.value.length) {
+    error.value = "还没有分配核销金额";
+    return;
+  }
+  if (overAllocated.value) {
+    error.value = `已分配 ${yuan(allocatedCents.value)} 超额，可核销余额只剩 ${yuan(availableCents.value)}`;
+    return;
+  }
+  busy.value = true;
+  try {
+    const cents = parsedAmount.value;
+    const out = await api.paymentCreate(paymentInput(cents), allocations.value);
+    notice.value = `已录${isPayable.value ? "付" : "收"}款 ${yuan(cents)}，核销 ${out.settlements.length} 笔`;
+    allocs.value = {};
+    await load();
+    emit("changed");
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 给本凭证建一张单据，并立刻全额核销（首次使用核销台的快路径） */
+async function createDocAndSettle(): Promise<void> {
+  clearMessages();
+  if (amountError.value) {
+    error.value = amountError.value;
+    return;
+  }
+  if (ownDoc.value) {
+    error.value = "本凭证已有单据，直接在上方候选里分配即可";
+    return;
+  }
+  busy.value = true;
+  try {
+    const cents = parsedAmount.value;
+    const detail = await api.documentCreate({
+      direction: direction.value,
+      bizType: bizType.value,
+      docDate: dateOf(props.voucher.voucherDate),
+      amountCents: cents,
+      voucherId: props.voucher.id,
+      note: props.voucher.voucherNo ? `凭证 ${props.voucher.voucherNo}` : "",
+    });
+    await api.paymentCreate(paymentInput(cents), [
+      { documentId: detail.document.id, amountCents: cents, note: "新建单据并核销" },
+    ]);
+    notice.value = `已建单 ${detail.document.id} 并全额核销 ${yuan(cents)}`;
+    allocs.value = {};
+    await load();
+    emit("changed");
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 撤销一笔核销（服务端硬删核销行 + 写审计日志） */
+async function revoke(row: Settlement): Promise<void> {
+  clearMessages();
+  revoking.value = row.id;
+  try {
+    const status = await api.settlementDelete(
+      row.id,
+      `核销台撤销（凭证 ${props.voucher.voucherNo || props.voucher.id}）`,
+    );
+    notice.value = `已撤销核销 ${yuan(row.amountCents)}，单据回到「${status.status}」`;
+    await load();
+    emit("changed");
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    revoking.value = "";
+  }
+}
+
+function resetForm(): void {
+  clearMessages();
+  allocs.value = {};
+  amountText.value = centsToYuanInput(props.voucher.amountCents ?? 0);
+  direction.value = props.voucher.tags?.includes("支出") ? "payable" : "receivable";
+}
+
+watch(
+  () => props.voucher.id,
+  () => {
+    resetForm();
+    void load();
+  },
+);
+
+onMounted(() => {
+  void load();
+});
+</script>
+
+<template>
+  <section class="sd fluent-panel" :class="{ 'sd-dense': props.dense }">
+    <header class="sd-head">
+      <strong class="sd-title">核销台</strong>
+      <span class="sd-sub">{{ isPayable ? "付款 → 核销应付单" : "收款 → 核销应收单" }}</span>
+      <span class="sd-own" :title="ownDoc ? '本凭证已建单据' : '本凭证还没建单据'">
+        {{ ownDoc ? `单据 ${ownDoc.document.id}` : "未建单据" }}
+      </span>
+    </header>
+
+    <p v-if="error" class="sd-msg sd-msg-bad" role="alert">{{ error }}</p>
+    <p v-else-if="notice" class="sd-msg sd-msg-ok">{{ notice }}</p>
+
+    <div class="sd-grid">
+      <label class="sd-field">
+        <span class="sd-label">方向</span>
+        <select v-model="direction" class="input">
+          <option value="receivable">收款（核销应收）</option>
+          <option value="payable">付款（核销应付）</option>
+        </select>
+      </label>
+      <label class="sd-field">
+        <span class="sd-label">本次{{ isPayable ? "付款" : "收款" }}金额</span>
+        <input
+          v-model="amountText"
+          class="input"
+          :class="{ 'sd-input-bad': !!amountError }"
+          inputmode="decimal"
+          placeholder="0.00"
+        />
+      </label>
+      <label class="sd-field">
+        <span class="sd-label">业务类型</span>
+        <select v-model="bizType" class="input">
+          <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="sd-balance" :class="{ 'sd-balance-bad': overAllocated }">
+      <span
+        >已分配 <b>{{ yuan(allocatedCents) }}</b></span
+      >
+      <span
+        >可核销余额 <b>{{ yuan(availableCents) }}</b></span
+      >
+      <span v-if="overAllocated" class="sd-over">超额，请调低分配或提高本次金额</span>
+    </p>
+
+    <div class="sd-actions">
+      <button class="btn btn-sm" type="button" :disabled="busy || loading" @click="autoMatch">
+        自动匹配
+      </button>
+      <button
+        class="btn btn-sm"
+        type="button"
+        :disabled="busy || loading || !!ownDoc"
+        :title="ownDoc ? '本凭证已建单，直接在候选里分配' : '按本次金额建单并全额核销'"
+        @click="createDocAndSettle"
+      >
+        新建单据并核销
+      </button>
+      <button
+        class="btn btn-sm btn-primary"
+        type="button"
+        :disabled="busy || loading"
+        @click="settle"
+      >
+        确认核销
+      </button>
+      <span v-if="loading" class="sd-hint">加载中…</span>
+    </div>
+
+    <table class="sd-table">
+      <caption class="sd-caption">
+        候选单据（{{
+          candidates.length
+        }}）
+      </caption>
+      <thead>
+        <tr>
+          <th>单据</th>
+          <th>日期</th>
+          <th class="sd-money">未结</th>
+          <th>状态</th>
+          <th class="sd-money">本次核销</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="row in candidates"
+          :key="row.document.id"
+          :class="{ 'sd-row-own': row.document.id === ownDoc?.document.id }"
+        >
+          <td class="sd-cell-id">
+            <span class="sd-id">{{ row.document.id }}</span>
+            <span v-if="row.document.id === ownDoc?.document.id" class="tag tag-muted">本凭证</span>
+          </td>
+          <td>{{ formatDate(row.document.docDate) }}</td>
+          <td class="sd-money">{{ docStatusAmount(row.unsettledCents) }}</td>
+          <td>
+            <span class="sd-status" :class="`sd-status-${docStatusTone(row.statusCode)}`">
+              {{ docStatusLabel(row.statusCode) }}
+            </span>
+          </td>
+          <td>
+            <input
+              class="input sd-alloc"
+              inputmode="decimal"
+              placeholder="0.00"
+              :value="allocOf(row.document.id)"
+              @input="onAllocInput(row.document.id, $event)"
+            />
+          </td>
+        </tr>
+        <tr v-if="!candidates.length">
+          <td colspan="5" class="sd-empty">
+            {{ loading ? "加载中…" : "没有可核销的候选单据；可先「新建单据并核销」" }}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sd-settled">
+      <h4 class="sd-h4">已核销明细</h4>
+      <p v-if="!ownDoc" class="sd-empty">本凭证还没建单据，暂无核销记录</p>
+      <p v-else-if="!ownSettlements.length" class="sd-empty">还没有核销记录</p>
+      <table v-else class="sd-table">
+        <thead>
+          <tr>
+            <th>收付款</th>
+            <th class="sd-money">金额</th>
+            <th>时间</th>
+            <th>备注</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in ownSettlements" :key="row.id">
+            <td class="sd-cell-id">{{ row.paymentId }}</td>
+            <td class="sd-money">{{ docStatusAmount(row.amountCents) }}</td>
+            <td>{{ formatDate(row.settledAt) }}</td>
+            <td>{{ row.note || "—" }}</td>
+            <td class="sd-cell-act">
+              <button
+                class="btn btn-sm btn-danger"
+                type="button"
+                :disabled="busy || revoking === row.id"
+                @click="revoke(row)"
+              >
+                {{ revoking === row.id ? "撤销中…" : "撤销核销" }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.sd {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sd-title {
+  font-size: var(--fs-body);
+}
+.sd-sub {
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-own {
+  margin-left: auto;
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-msg {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-small);
+  font-size: var(--fs-caption);
+}
+.sd-msg-bad {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.sd-msg-ok {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.sd-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.sd-dense .sd-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sd-label {
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-input-bad {
+  border-color: var(--danger);
+}
+.sd-balance {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-balance b {
+  color: var(--text);
+  font-weight: 600;
+}
+.sd-balance-bad b {
+  color: var(--danger);
+}
+.sd-over {
+  color: var(--danger);
+}
+.sd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sd-hint {
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+.sd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-caption);
+}
+.sd-caption {
+  text-align: left;
+  color: var(--text-2);
+  padding-bottom: 4px;
+}
+.sd-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-2);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--stroke);
+  white-space: nowrap;
+}
+.sd-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--stroke);
+  vertical-align: middle;
+}
+.sd-money {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sd-cell-id {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sd-id {
+  font-family: var(--font-mono, monospace);
+  color: var(--text);
+}
+.sd-row-own td {
+  background: var(--bg-card);
+}
+.sd-status {
+  white-space: nowrap;
+}
+.sd-status-ok {
+  color: var(--success);
+}
+.sd-status-danger {
+  color: var(--danger);
+}
+.sd-status-warn {
+  color: var(--warning);
+}
+.sd-status-info {
+  color: var(--text);
+}
+.sd-status-none {
+  color: var(--text-2);
+}
+.sd-alloc {
+  width: 100%;
+  min-width: 72px;
+}
+.sd-empty {
+  color: var(--text-2);
+  text-align: center;
+  padding: 8px 0;
+}
+.sd-settled {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sd-h4 {
+  margin: 0;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.sd-cell-act {
+  text-align: right;
+}
+</style>

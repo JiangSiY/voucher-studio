@@ -1223,6 +1223,270 @@ export interface WpsSyncStatus {
   pendingItems: WpsPendingItem[];
 }
 
+// ---------------------------------------------------------------------------
+// P1：核销三表（documents / payments / settlements）与主数据（parties / projects）
+//
+// 字段名一律照 Rust 的 `#[serde(rename_all = "camelCase")]`：后端 `dispatch` 的 `get()`
+// 先找 camelCase 再找 snake_case，这里统一用 camelCase，别在调用点混着写。
+// 状态与未结金额（`status` / `statusCode` / `unsettledCents`）全部由服务层现算，
+// 前端只展示，不重算阈值（口径在 `voucher-core::services::documents::classify`）。
+// ---------------------------------------------------------------------------
+
+/** 单据方向：应收 / 应付 / 库存 */
+export type DocDirection = "receivable" | "payable" | "stock";
+
+/** 一张单据（`documents` 行，26 列） */
+export interface DocumentRecord {
+  id: string;
+  direction: string;
+  /** 业务类型（8 值白名单，真源在 Rust `schema::BIZ_TYPES`） */
+  bizType: string;
+  /** 库存子类型：仅 `direction='stock'` 有值 */
+  subType: string | null;
+  docDate: string;
+  dueDate: string | null;
+  partyCode: string;
+  projectCode: string;
+  amountCents: number;
+  adjCents: number;
+  adjReason: string;
+  invoiceNo: string;
+  invoiceDate: string | null;
+  ticketType: string;
+  quantity: number | null;
+  unit: string;
+  materialName: string;
+  glVoucherNo: string;
+  archiveStatus: string;
+  archiveDate: string | null;
+  archiveLocation: string;
+  /** 关联凭证（一张凭证最多挂一张单据；冲突由后端报可读错误） */
+  voucherId: number | null;
+  sourceDocRef: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 建单 / 改单入参（改单是整体替换；`id` 与时间戳由服务端管） */
+export interface DocumentInput {
+  direction: string;
+  bizType: string;
+  subType?: string | null;
+  docDate: string;
+  dueDate?: string | null;
+  partyCode?: string;
+  projectCode?: string;
+  amountCents: number;
+  adjCents?: number;
+  adjReason?: string;
+  invoiceNo?: string;
+  invoiceDate?: string | null;
+  ticketType?: string;
+  quantity?: number | null;
+  unit?: string;
+  materialName?: string;
+  glVoucherNo?: string;
+  archiveStatus?: string;
+  archiveDate?: string | null;
+  archiveLocation?: string;
+  voucherId?: number | null;
+  sourceDocRef?: string;
+  note?: string;
+}
+
+/** 单据 + 派生状态（`document_list` 的返回项） */
+export interface DocumentView {
+  document: DocumentRecord;
+  settledCents: number;
+  unsettledCents: number;
+  /** 中文状态：已结清 / 多收待处理 / 待抹零 / 未结清 */
+  status: string;
+  /** 稳定标识：settled / overpaid / rounding / open */
+  statusCode: string;
+}
+
+/** 一笔核销（`settlements` 行） */
+export interface Settlement {
+  id: string;
+  documentId: string;
+  paymentId: string;
+  amountCents: number;
+  settledAt: string;
+  note: string;
+}
+
+/** 单据详情（`document_get` / `document_create` / `document_update`）：带核销明细 */
+export interface DocumentDetail extends DocumentView {
+  settlements: Settlement[];
+}
+
+/** `document_status` 的返回：只给状态，比整单详情轻 */
+export interface DocumentStatusView {
+  documentId: string;
+  amountCents: number;
+  adjCents: number;
+  settledCents: number;
+  unsettledCents: number;
+  status: string;
+  statusCode: string;
+}
+
+/** `document_list` 的筛选（业务口径的 status 过滤在 Rust 侧做） */
+export interface DocumentFilter {
+  direction?: string;
+  partyCode?: string;
+  projectCode?: string;
+  /** settled / overpaid / rounding / open */
+  statusCode?: string;
+  /** 只看未结清（open + rounding） */
+  onlyOpen?: boolean;
+  limit?: number;
+}
+
+/** 一笔收付款（`payments` 行） */
+export interface Payment {
+  id: string;
+  /** `in` 收款（核销应收单）/ `out` 付款（核销应付单） */
+  direction: string;
+  payDate: string;
+  account: string;
+  amountCents: number;
+  partyCode: string;
+  projectCode: string;
+  voucherId: number | null;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 收付款录入入参 */
+export interface PaymentInput {
+  direction: string;
+  payDate: string;
+  account?: string;
+  amountCents: number;
+  partyCode?: string;
+  projectCode?: string;
+  voucherId?: number | null;
+  note?: string;
+}
+
+/** 一笔核销分配（录入收付款时一并核销；合计不得超过收付款金额） */
+export interface AllocationInput {
+  documentId: string;
+  amountCents: number;
+  note?: string;
+}
+
+/** 收付款 + 已分配 / 可分配余额（`payment_list` 的返回项） */
+export interface PaymentView {
+  payment: Payment;
+  allocatedCents: number;
+  availableCents: number;
+}
+
+/** 「录一笔收付款并同时核销」的结果 */
+export interface PaymentWithSettlements {
+  payment: Payment;
+  settlements: Settlement[];
+}
+
+/** `payment_list` 的筛选 */
+export interface PaymentFilter {
+  direction?: string;
+  partyCode?: string;
+  projectCode?: string;
+  limit?: number;
+}
+
+/** 往来单位（`parties` 行） */
+export interface Party {
+  id: string;
+  /** `{类别:2}-{序号:3}`，如 `08-001` */
+  code: string;
+  name: string;
+  category: string;
+  categoryLabel: string;
+  roles: string[];
+  legacyKisCode: string | null;
+  shortName: string;
+  taxNo: string;
+  contact: string;
+  address: string;
+  remark: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 新建往来单位的入参（`code` 由服务端取号） */
+export interface PartyInput {
+  name: string;
+  category: string;
+  roles?: string[] | null;
+  legacyKisCode?: string | null;
+  shortName?: string;
+  taxNo?: string;
+  contact?: string;
+  address?: string;
+  remark?: string;
+}
+
+/** 项目主数据（`projects` 行；与批一的 `Project` 不是同一张表） */
+export interface ProjectMaster {
+  id: string;
+  /** `{类型}-{年份:4}-{序号:3}`，如 `GY-2026-001` */
+  code: string;
+  name: string;
+  type: string;
+  typeLabel: string;
+  year: number;
+  parentCode: string | null;
+  legacyKisCode: string | null;
+  capacityKw: number | null;
+  componentSpec: string;
+  hasStorage: boolean;
+  signDate: string | null;
+  completeDate: string | null;
+  contractAmountCents: number | null;
+  address: string;
+  contact: string;
+  contactPhone: string;
+  bizOwner: string;
+  customerCode: string;
+  remark: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 新建项目主数据的入参（`code` 由服务端按类型+年份取号） */
+export interface ProjectMasterInput {
+  name: string;
+  type: string;
+  year?: number | null;
+  signDate?: string | null;
+  parentCode?: string | null;
+  legacyKisCode?: string | null;
+  capacityKw?: number | null;
+  componentSpec?: string;
+  hasStorage?: boolean;
+  contractAmountCents?: number | null;
+  address?: string;
+  contact?: string;
+  contactPhone?: string;
+  bizOwner?: string;
+  customerCode?: string;
+  remark?: string;
+}
+
+/** `party_seed_apply` 的实际新增条数（二跑即 0 / 0，用来验幂等） */
+export interface SeedApplyResult {
+  parties: number;
+  projects: number;
+}
+
 export const api = {
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   /** 只读：本机同步状态与待处理队列；零网络、不触发任何同步或重试。 */
@@ -1388,6 +1652,51 @@ export const api = {
     invoke<Project>("project_update", { id, ...input }),
   projectDeactivate: (id: string) => invoke<Project>("project_deactivate", { id }),
   projectActivate: (id: string) => invoke<Project>("project_activate", { id }),
+
+  // ---- P1：核销三表（单据 / 收付款 / 核销）+ 往来与项目主数据 ----
+  /**
+   * 单据列表。筛选字段平铺传给 `document_list`（该命令的 args 就是 `DocumentFilter`）。
+   * 返回项带现算的 `statusCode` / `unsettledCents`，前端不要自己算阈值。
+   */
+  documentList: (filter?: DocumentFilter) => invoke<DocumentView[]>("document_list", { ...filter }),
+  /** 单据详情：本体 + 状态 + 核销明细（核销台取核销行 id 用） */
+  documentGet: (id: string) => invoke<DocumentDetail>("document_get", { id }),
+  documentCreate: (input: DocumentInput) => invoke<DocumentDetail>("document_create", { ...input }),
+  documentUpdate: (id: string, input: DocumentInput) =>
+    invoke<DocumentDetail>("document_update", { id, ...input }),
+  /** 只要状态（比整单详情轻） */
+  documentStatus: (id: string) => invoke<DocumentStatusView>("document_status", { id }),
+  paymentList: (filter?: PaymentFilter) => invoke<PaymentView[]>("payment_list", { ...filter }),
+  /** 录一笔收付款；`allocations` 非空时在同一事务里逐笔核销 */
+  paymentCreate: (input: PaymentInput, allocations: AllocationInput[] = []) =>
+    invoke<PaymentWithSettlements>("payment_create", { ...input, allocations }),
+  /** 核销一笔：把某笔收付款的金额分核到某张单据 */
+  settlementCreate: (input: {
+    documentId: string;
+    paymentId: string;
+    amountCents: number;
+    note?: string;
+  }) => invoke<Settlement>("settlement_create", { ...input }),
+  /** 反核销（硬删核销行 + 审计日志），返回单据回到的状态 */
+  settlementDelete: (id: string, reason = "") =>
+    invoke<DocumentStatusView>("settlement_delete", { id, reason }),
+  partyList: (opts?: { category?: string; includeInactive?: boolean }) =>
+    invoke<Party[]>("party_list", {
+      category: opts?.category ?? null,
+      includeInactive: opts?.includeInactive ?? false,
+    }),
+  partyCreate: (input: PartyInput) => invoke<Party>("party_create", { ...input }),
+  /** 预览下一个往来编码（提交时服务层再算一次，以服务层为准） */
+  partyNextCode: (category: string) => invoke<{ code: string }>("party_next_code", { category }),
+  projectMasterList: (opts?: { type?: string; includeInactive?: boolean }) =>
+    invoke<ProjectMaster[]>("project_master_list", {
+      type: opts?.type ?? null,
+      includeInactive: opts?.includeInactive ?? false,
+    }),
+  projectMasterCreate: (input: ProjectMasterInput) =>
+    invoke<ProjectMaster>("project_master_create", { ...input }),
+  /** 幂等导入 137 条种子（parties 74 + projects 63）；二跑返回 0 / 0 */
+  partySeedApply: () => invoke<SeedApplyResult>("party_seed_apply"),
 
   // ---- v0.26 Center：台账字段与会计投影 ----
   getBizFields: (voucherId: number) => invoke<BizDetail>("get_biz_fields", { voucherId }),

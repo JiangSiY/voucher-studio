@@ -13,6 +13,7 @@ import { assetUrl } from "../api/asset";
 import {
   api,
   type BizDetail,
+  type DocumentView,
   type DocKindList,
   type ImportBatch,
   type Voucher,
@@ -32,6 +33,13 @@ import {
   requiredColumns,
   UNCLASSIFIED_LABEL,
 } from "../composables/docKind";
+import {
+  DOC_STATUS_COLUMN,
+  DOC_STATUS_EMPTY,
+  docStatusHint,
+  docStatusLabel,
+  docStatusTone,
+} from "../composables/docStatus";
 import { toast, toastError } from "../stores/toast";
 import { useModalRoute } from "../composables/useModalRoute";
 
@@ -86,6 +94,7 @@ const HIDE_SM = new Set([
   "合同期限",
   "发票号",
   "税额",
+  DOC_STATUS_COLUMN,
 ]);
 
 const statusLabel: Record<VoucherStatus, string> = {
@@ -119,6 +128,11 @@ const docKindList = ref<DocKindList | null>(null);
 const activeDocKind = ref<string>("");
 /** 行级台账字段缓存（批三起一页一次 `biz_fields_batch` 取回；仅内存态） */
 const bizMap = reactive<Record<number, BizDetail>>({});
+/**
+ * 单据核销状态（P1）：`voucherId → DocumentView`。凭证没有单据（P1 之前的历史数据）时
+ * **没有这个键**，列表按「—」渲染——不要用「未结清」占位，那会被误读成有欠款。
+ */
+const docStatusMap = ref<Record<number, DocumentView>>({});
 
 /** 列名 → 后端排序键（白名单真源在 Rust `SORT_VALUES`；没有键的列不可排序） */
 const SORT_COL: Record<string, string> = {
@@ -344,6 +358,7 @@ async function load() {
     }
     await ensureFocus();
     void loadBizRows(res.items);
+    void loadDocStatuses();
   } catch (e) {
     error.value = String(e);
     toastError(e);
@@ -446,11 +461,26 @@ const docKindChips = computed<{ key: string; label: string }[]>(() => [
  */
 const columns = computed<string[]>(() => {
   const code = activeDocKind.value;
-  if (code === "" || code === NONE_KIND) return [...LEGACY_COLUMNS];
+  if (code === "" || code === NONE_KIND) return withDocStatus([...LEGACY_COLUMNS]);
   const hit = docKindList.value?.displayColumns?.find((d) => d.code === code);
   const cols = hit?.columns ?? [];
-  return cols.length ? cols : [...LEGACY_COLUMNS];
+  return withDocStatus(cols.length ? [...cols] : [...LEGACY_COLUMNS]);
 });
+
+/**
+ * 在「状态」列后面插入「单据状态」（没有「状态」列时追加到末尾；已存在就不重复插）。
+ *
+ * 这一列**不在** `doc_kind_list.displayColumns` 的声明里：它来自 `documents` 表，
+ * 与 doc_kind 无关（同一张凭证可能有应收/应付/库存任一种单据）。所以由前端固定插入，
+ * 其余列的顺序、名称仍逐字照服务端声明，不改写。
+ */
+function withDocStatus(cols: string[]): string[] {
+  if (cols.includes(DOC_STATUS_COLUMN)) return cols;
+  const at = cols.indexOf("状态");
+  return at < 0
+    ? [...cols, DOC_STATUS_COLUMN]
+    : [...cols.slice(0, at + 1), DOC_STATUS_COLUMN, ...cols.slice(at + 1)];
+}
 
 /**
  * 当前类的必填列（帮用户看出「这一类的哪些列不能空」）。真源仍是后端：
@@ -486,6 +516,44 @@ async function loadBizRows(list: Voucher[]) {
   } catch {
     // 批量读失败只让 biz 列显示「—」，列表照常可用
   }
+}
+
+/**
+ * 取单据核销状态（P1）：`document_list` 没有按凭证过滤的入参，只能整表取回后自建索引。
+ * 一次取 500 条（一页 50 行足够覆盖），失败/命令不存在时静默留空——列表全部显示「—」，
+ * 列表本身照常可用（旧库还没建单据表时不能把整页带崩）。
+ */
+async function loadDocStatuses() {
+  try {
+    const rows = await api.documentList({ limit: 500 });
+    const map: Record<number, DocumentView> = {};
+    for (const row of rows) {
+      const id = row.document.voucherId;
+      if (id !== null && id !== undefined) map[id] = row;
+    }
+    docStatusMap.value = map;
+  } catch {
+    docStatusMap.value = {};
+  }
+}
+
+/** 某行的单据状态徽标（文案/语气/提示一次给全；没有单据时四项都回退到「—」） */
+function docStatusBadge(id: number): {
+  code: string;
+  label: string;
+  tone: string;
+  hint: string;
+} {
+  const row = docStatusMap.value[id];
+  if (!row) {
+    return { code: "none", label: DOC_STATUS_EMPTY, tone: "none", hint: docStatusHint(null) };
+  }
+  return {
+    code: row.statusCode,
+    label: docStatusLabel(row.statusCode),
+    tone: docStatusTone(row.statusCode),
+    hint: docStatusHint(row.statusCode),
+  };
 }
 
 /**
@@ -1206,6 +1274,18 @@ watch(query, load);
                     @keydown.esc.stop.prevent="cancelEdit()"
                     @blur="commitEdit(item.row)"
                   />
+                  <!-- 单据状态（P1）：四态徽标。凭证没有单据（P1 之前的历史数据）显示「—」，
+                       不报错也不占位成「未结清」 -->
+                  <template v-else-if="col === DOC_STATUS_COLUMN">
+                    <span
+                      class="doc-status"
+                      :class="`doc-status-${docStatusBadge(item.row.id).tone}`"
+                      :data-doc-status="docStatusBadge(item.row.id).code"
+                      :title="docStatusBadge(item.row.id).hint"
+                    >
+                      {{ docStatusBadge(item.row.id).label }}
+                    </span>
+                  </template>
                   <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
                   <template v-else-if="columnType(col) === 'image'">
                     <img
@@ -1657,5 +1737,26 @@ watch(query, load);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-size: var(--fs-caption);
+}
+
+/* 单据状态（P1）：四态只换文字色，不加底色——列表里已经有「状态」徽标，别抢视线 */
+.doc-status {
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+.doc-status-ok {
+  color: var(--success);
+}
+.doc-status-danger {
+  color: var(--danger);
+}
+.doc-status-warn {
+  color: var(--warning);
+}
+.doc-status-info {
+  color: var(--text);
+}
+.doc-status-none {
+  color: var(--text-3);
 }
 </style>

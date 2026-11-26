@@ -5,7 +5,7 @@
  * 能证什么：
  * - 点 chip 后请求体里带 `docKinds`（服务端筛选，不在前端过滤当前页），
  *   未分类用 `[""]`、全部不带该字段；
- * - 表头来自 `doc_kind_list.displayColumns`（不是前端写死的列），未知/空 doc_kind 不崩；
+ * - 表头来自 `doc_kind_list.displayColumns`（不是前端写死的列）+ 固定插入的「单据状态」（P1），未知/空 doc_kind 不崩；
  * - 分页条显示服务端 `total`（前端不自算条数）；
  * - doc_kind 专有列（电表/月度）的取值走 `biz_fields_batch`（一页一次），按契约 mock。
  * 不能证什么：真实后端对 `doc_kinds` / `biz_fields_batch` 的 SQL 语义（另见批三契约测试）。
@@ -146,6 +146,20 @@ function headers(wrapper: Awaited<ReturnType<typeof mountPage>>): string[] {
   return wrapper.findAll("th[data-col]").map((th) => th.text().replace("*", ""));
 }
 
+/**
+ * 服务端声明的列 + 前端固定插入的「单据状态」（P1）。
+ *
+ * 「单据状态」不在 `doc_kind_list.displayColumns` 里：它来自 `documents` 表（一张凭证最多挂一张
+ * 单据），与 doc_kind 无关，所以由 `DataPage.withDocStatus` 固定插在「状态」之后。
+ * 其余列的名称与顺序仍逐字照服务端声明——本断言就是在守这条边界。
+ */
+function declaredWithDocStatus(columns: string[]): string[] {
+  const at = columns.indexOf("状态");
+  return at < 0
+    ? [...columns, "单据状态"]
+    : [...columns.slice(0, at + 1), "单据状态", ...columns.slice(at + 1)];
+}
+
 /** 带必填星标的列名 */
 function requiredHeaders(wrapper: Awaited<ReturnType<typeof mountPage>>): string[] {
   return wrapper
@@ -178,7 +192,7 @@ afterEach(() => {
 });
 
 describe("doc_kind 筛选走服务端", () => {
-  it("默认不带 docKinds（全部类），列退回既有 10 列", async () => {
+  it("默认不带 docKinds（全部类），列退回既有 10 列（+ 单据状态）", async () => {
     const wrapper = await mountPage();
     expect(lastQuery().docKinds).toBeUndefined();
     expect(headers(wrapper)).toEqual([
@@ -190,6 +204,7 @@ describe("doc_kind 筛选走服务端", () => {
       "金额",
       "凭证",
       "状态",
+      "单据状态",
       "入账",
     ]);
   });
@@ -203,7 +218,16 @@ describe("doc_kind 筛选走服务端", () => {
     await flushPromises();
 
     expect(lastQuery().docKinds).toEqual(["utility"]);
-    expect(headers(wrapper)).toEqual(["编号", "日期", "电表", "月度", "金额", "凭证", "状态"]);
+    expect(headers(wrapper)).toEqual([
+      "编号",
+      "日期",
+      "电表",
+      "月度",
+      "金额",
+      "凭证",
+      "状态",
+      "单据状态",
+    ]);
     // 条数用服务端 total，不在前端自算
     expect(wrapper.find(".data-pager").text()).toContain("共 3 条");
   });
@@ -220,7 +244,7 @@ describe("doc_kind 筛选走服务端", () => {
     expect(wrapper.findAll(".data-row").length).toBe(1);
   });
 
-  it("七类各渲染一次不报错：表头逐字等于服务端声明的列", async () => {
+  it("七类各渲染一次不报错：表头＝服务端声明列 + 单据状态", async () => {
     const wrapper = await mountPage();
     for (const kind of DOC_KINDS.kinds) {
       const chips = wrapper.findAll("[data-kind-chips] .chip");
@@ -229,7 +253,9 @@ describe("doc_kind 筛选走服务端", () => {
       await chip!.trigger("click");
       await flushPromises();
       const declared = DOC_KINDS.displayColumns.find((d) => d.code === kind.code)!.columns;
-      expect(headers(wrapper), `${kind.display} 的列声明被前端改写了`).toEqual(declared);
+      expect(headers(wrapper), `${kind.display} 的列声明被前端改写了`).toEqual(
+        declaredWithDocStatus(declared),
+      );
       // 行仍渲染（金额/日期类型化后不崩），且请求带的是这一类的 code
       expect(lastQuery().docKinds).toEqual([kind.code]);
       expect(wrapper.findAll(".data-row").length).toBe(1);

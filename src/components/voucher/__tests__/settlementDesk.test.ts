@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+/**
+ * 核销台（P1）组件：候选单据、自动匹配、超额红字、落库调用与撤销核销。
+ *
+ * 能证什么：界面渲染与命令包装的**接线**——候选只列同方向未结清的单据、
+ * 「自动匹配」按本次金额从早到晚填计划、超额时红字并把可核销余额算对、
+ * 「确认核销」把分配交给 `payment_create`（收款 → `in`）、「撤销核销」调 `settlement_delete`。
+ * 不能证什么：上限/重复对/方向这些业务判定在 Rust 服务层（`settlements`/`payments` 的用例），
+ * 这里 mock 掉 api，只验前端不重算阈值、不另写文案。
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+
+import type { DocumentDetail, DocumentView, Voucher } from "../../../api/client";
+import { api } from "../../../api/client";
+import SettlementDesk from "../SettlementDesk.vue";
+
+vi.mock("../../../api/client", () => ({
+  api: {
+    documentList: vi.fn(),
+    documentGet: vi.fn(),
+    documentCreate: vi.fn(),
+    paymentCreate: vi.fn(),
+    settlementDelete: vi.fn(),
+  },
+}));
+
+const mockApi = vi.mocked(api);
+
+function voucher(over: Partial<Voucher> = {}): Voucher {
+  return {
+    id: 1,
+    voucherNo: "记-2026-11-001",
+    voucherDate: "2026-11-26",
+    description: "收工程款",
+    counterparty: "甲方",
+    amountCents: 100_000,
+    status: "draft",
+    tags: [],
+    note: "",
+    createdAt: "2026-11-26T10:00:00",
+    updatedAt: "2026-11-26T10:00:00",
+    ...over,
+  };
+}
+
+function docView(
+  doc: Partial<DocumentView["document"]> = {},
+  extra: Partial<DocumentView> = {},
+): DocumentView {
+  return {
+    document: {
+      id: "DOC-2026-001",
+      direction: "receivable",
+      bizType: "工程款",
+      subType: null,
+      docDate: "2026-11-01",
+      dueDate: null,
+      partyCode: "",
+      projectCode: "",
+      amountCents: 100_000,
+      adjCents: 0,
+      adjReason: "",
+      invoiceNo: "",
+      invoiceDate: null,
+      ticketType: "",
+      quantity: null,
+      unit: "",
+      materialName: "",
+      glVoucherNo: "",
+      archiveStatus: "",
+      archiveDate: null,
+      archiveLocation: "",
+      voucherId: null,
+      sourceDocRef: "",
+      note: "",
+      createdAt: "2026-11-01T10:00:00Z",
+      updatedAt: "2026-11-01T10:00:00Z",
+      ...doc,
+    },
+    settledCents: 0,
+    unsettledCents: 100_000,
+    status: "未结清",
+    statusCode: "open",
+    ...extra,
+  };
+}
+
+function detailOf(
+  row: DocumentView,
+  settlements: DocumentDetail["settlements"] = [],
+): DocumentDetail {
+  return {
+    ...row,
+    settlements,
+  };
+}
+
+async function mountDesk(v: Voucher = voucher()) {
+  const wrapper = mount(SettlementDesk, { props: { voucher: v } });
+  await flushPromises();
+  return wrapper;
+}
+
+function button(wrapper: Awaited<ReturnType<typeof mountDesk>>, text: string) {
+  const hit = wrapper.findAll("button").find((b) => b.text() === text);
+  expect(hit, `缺少按钮「${text}」`).toBeTruthy();
+  return hit!;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockApi.documentList.mockResolvedValue([] as never);
+  mockApi.documentGet.mockResolvedValue(null as never);
+  mockApi.paymentCreate.mockResolvedValue({
+    payment: { id: "P1" },
+    settlements: [{ id: "S1" }],
+  } as never);
+});
+
+describe("候选单据", () => {
+  it("只列同方向、未结清/待抹零的单据，带未结金额与状态文案", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "RECV-1" }),
+      docView(
+        { id: "RECV-SETTLED" },
+        { statusCode: "settled", status: "已结清", unsettledCents: 0 },
+      ),
+      docView({ id: "PAY-1", direction: "payable" }),
+      docView({ id: "RECV-ROUND" }, { statusCode: "rounding", status: "待抹零" }),
+    ] as never);
+
+    const wrapper = await mountDesk();
+    const text = wrapper.text();
+    expect(text).toContain("RECV-1");
+    expect(text).toContain("RECV-ROUND");
+    expect(text).not.toContain("RECV-SETTLED");
+    expect(text).not.toContain("PAY-1");
+    expect(text).toContain("未结清");
+    expect(text).toContain("待抹零");
+    expect(wrapper.find(".sd-caption").text()).toContain("候选单据（2）");
+  });
+
+  it("本凭证没建单据时显示「未建单据」，没有核销记录也不报错", async () => {
+    mockApi.documentList.mockResolvedValue([docView()] as never);
+    const wrapper = await mountDesk();
+    expect(wrapper.find(".sd-own").text()).toContain("未建单据");
+    expect(wrapper.text()).toContain("本凭证还没建单据，暂无核销记录");
+    expect(mockApi.documentGet).not.toHaveBeenCalled();
+  });
+
+  it("本凭证已有单据时取详情并标「本凭证」，按钮改为不可再建单", async () => {
+    const own = docView({ id: "OWN-1", voucherId: 1, amountCents: 100_000 });
+    mockApi.documentList.mockResolvedValue([own] as never);
+    mockApi.documentGet.mockResolvedValue(detailOf(own) as never);
+
+    const wrapper = await mountDesk();
+    expect(mockApi.documentGet).toHaveBeenCalledWith("OWN-1");
+    expect(wrapper.find(".sd-own").text()).toContain("单据 OWN-1");
+    expect(wrapper.find(".tag.tag-muted").text()).toBe("本凭证");
+    expect(button(wrapper, "新建单据并核销").attributes("disabled")).toBeDefined();
+  });
+
+  it("付款方向（tags 含「支出」）默认只列应付单", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "RECV-1" }),
+      docView({ id: "PAY-1", direction: "payable" }),
+    ] as never);
+    const wrapper = await mountDesk(voucher({ tags: ["支出"] }));
+    expect(wrapper.text()).toContain("PAY-1");
+    expect(wrapper.text()).not.toContain("RECV-1");
+  });
+});
+
+describe("自动匹配与超额", () => {
+  it("按单据日期从早到晚填计划，余额归零", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "LATE", docDate: "2026-11-20" }, { unsettledCents: 100_000 }),
+      docView({ id: "EARLY", docDate: "2026-11-02" }, { unsettledCents: 60_000 }),
+    ] as never);
+
+    const wrapper = await mountDesk(); // 本次收款 1000 元
+    await button(wrapper, "自动匹配").trigger("click");
+
+    const cells = wrapper.findAll(".sd-alloc").map((i) => (i.element as HTMLInputElement).value);
+    expect(cells).toEqual(["600", "400"]);
+    expect(wrapper.find(".sd-balance").text()).toContain("已分配 ¥1,000.00");
+    expect(wrapper.find(".sd-balance").text()).toContain("可核销余额 ¥0.00");
+    expect(wrapper.find(".sd-balance-bad").exists()).toBe(false);
+  });
+
+  it("候选未结合计不够时提示还差多少", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "ONLY" }, { unsettledCents: 30_000 }),
+    ] as never);
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    expect(wrapper.find(".sd-msg").text()).toContain("还有 ¥700.00 没匹配到");
+  });
+
+  it("分配超额即红字，并显示可核销余额为负", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "BIG" }, { unsettledCents: 200_000 }),
+    ] as never);
+    const wrapper = await mountDesk();
+    await wrapper.find(".sd-alloc").setValue("1200");
+
+    expect(wrapper.find(".sd-balance-bad").exists()).toBe(true);
+    expect(wrapper.find(".sd-balance").text()).toContain("可核销余额 ¥-200.00");
+    expect(wrapper.find(".sd-over").text()).toContain("超额");
+  });
+
+  it("超额时「确认核销」不发请求（先拦在前端，服务端仍会兜底）", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "BIG" }, { unsettledCents: 200_000 }),
+    ] as never);
+    const wrapper = await mountDesk();
+    await wrapper.find(".sd-alloc").setValue("1200");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+    expect(mockApi.paymentCreate).not.toHaveBeenCalled();
+    expect(wrapper.find(".sd-msg-bad").text()).toContain("超额");
+  });
+});
+
+describe("落库与撤销", () => {
+  it("确认核销：收款方向传 in + 分配明细，落库后重取并通知宿主", async () => {
+    mockApi.documentList.mockResolvedValue([
+      docView({ id: "DOC-A" }, { unsettledCents: 60_000 }),
+      docView({ id: "DOC-B" }, { unsettledCents: 40_000 }),
+    ] as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.paymentCreate).toHaveBeenCalledTimes(1);
+    const [input, allocations] = mockApi.paymentCreate.mock.calls[0];
+    expect(input).toMatchObject({
+      direction: "in",
+      amountCents: 100_000,
+      voucherId: 1,
+      payDate: "2026-11-26",
+    });
+    expect(allocations).toEqual([
+      { documentId: "DOC-A", amountCents: 60_000, note: "核销台分配" },
+      { documentId: "DOC-B", amountCents: 40_000, note: "核销台分配" },
+    ]);
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("核销 1 笔");
+    expect(wrapper.emitted("changed")).toBeTruthy();
+    // 落库后重新取列表（状态/未结余额会变）
+    expect(mockApi.documentList.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("新建单据并核销：建单（挂本凭证）后全额核销", async () => {
+    const created = docView({ id: "NEW-1", voucherId: 1, amountCents: 100_000 });
+    mockApi.documentCreate.mockResolvedValue(detailOf(created) as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "新建单据并核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.documentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: "receivable",
+        bizType: "业务",
+        amountCents: 100_000,
+        voucherId: 1,
+        docDate: "2026-11-26",
+      }),
+    );
+    expect(mockApi.paymentCreate).toHaveBeenCalledWith(expect.anything(), [
+      { documentId: "NEW-1", amountCents: 100_000, note: "新建单据并核销" },
+    ]);
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("已建单 NEW-1");
+  });
+
+  it("已核销明细列出收付款与金额，撤销调 settlement_delete（带原因）并显示回到的状态", async () => {
+    const own = docView(
+      { id: "OWN-2", voucherId: 1 },
+      { statusCode: "settled", status: "已结清", unsettledCents: 0 },
+    );
+    mockApi.documentList.mockResolvedValue([own] as never);
+    mockApi.documentGet.mockResolvedValue(
+      detailOf(own, [
+        {
+          id: "S-9",
+          documentId: "OWN-2",
+          paymentId: "P-9",
+          amountCents: 100_000,
+          settledAt: "2026-11-26T10:00:00Z",
+          note: "首款",
+        },
+      ]) as never,
+    );
+    mockApi.settlementDelete.mockResolvedValue({
+      documentId: "OWN-2",
+      amountCents: 100_000,
+      adjCents: 0,
+      settledCents: 0,
+      unsettledCents: 100_000,
+      status: "未结清",
+      statusCode: "open",
+    } as never);
+
+    const wrapper = await mountDesk();
+    expect(wrapper.text()).toContain("P-9");
+    expect(wrapper.text()).toContain("¥1,000.00");
+
+    await button(wrapper, "撤销核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.settlementDelete).toHaveBeenCalledWith(
+      "S-9",
+      expect.stringContaining("核销台撤销"),
+    );
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("已撤销核销 ¥1,000.00");
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("未结清");
+    expect(wrapper.emitted("changed")).toBeTruthy();
+  });
+
+  it("后端报错原文透出（不吞错、不改写文案）", async () => {
+    mockApi.documentList.mockResolvedValue([docView({ id: "DOC-X" })] as never);
+    mockApi.paymentCreate.mockRejectedValue({
+      code: "invalid",
+      message: "核销金额超过收付款可用余额",
+    } as never);
+
+    const wrapper = await mountDesk();
+    await button(wrapper, "自动匹配").trigger("click");
+    await button(wrapper, "确认核销").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".sd-msg-bad").text()).toBe("核销金额超过收付款可用余额");
+  });
+});
