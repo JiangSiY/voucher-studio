@@ -889,6 +889,225 @@ pub const DOC_DIRECTIONS: &[&str] = &["receivable", "payable", "stock"];
 /// `payments.direction` 白名单。
 pub const PAYMENT_DIRECTIONS: &[&str] = &["in", "out"];
 
+/// P2 聚合视图（只读，`CREATE VIEW IF NOT EXISTS`，**不动 `SCHEMA_VERSION`**）。
+///
+/// 口径来源：`docs/方案-P2-聚合视图-一页计划.md` §2.1/§2.2/§2.3/§2.5 与 §12 用户拍板
+/// （2026-11-26，提交 `d60c7a3`）。三条硬约束写死在本块，服务/命令/界面四层不得另立一套：
+///
+/// - **余额唯一真源 `v_document_status`**：除 `v_station_cash` 的现金流（`payments` 原表，
+///   本身没有派生公式）外，一律 `FROM v_document_status` 取 `settled_cents`/`unsettled_cents`，
+///   **禁止**在这里再写一遍 `amount_cents - adj_cents - settled_cents`；
+/// - **电费不进项目毛利**（Q2）：`v_biz_type_role` 把八值映射成
+///   `revenue`（工程款/并网款）/ `cost`（材料/施工/运输/上料/业务）/ `electricity`（电费）；
+///   `v_project_pl` 的收入只取 `role='revenue'`，电费的应收/已收/缺口只在 `v_station_cash`
+///   单列一次（电费是独资/合资的投资现金回流、持续性收入，与项目毛利两张口径各管一段）；
+/// - **金额一律整数分**；收入/成本一律**净额** `amount_cents - adj_cents`（Q3）；
+///   比率列一律整数万分比 `*_bp`（Q7，`4000` = 40.00%），`NULL` = 不适用。
+///
+/// `payback_bp` 恒 `NULL`：`payments` 没有分类列、`projects` 没有 `invest_ratio`，
+/// 「全部进账 ÷ 项目成本」会把客户货款/股东打款也算成回流，P4 再算（Q4）。
+/// `v_counterparty_arap` 不含 `party_code=''` 的单据（未挂往来对象），单独由
+/// `aggregate::unassigned_documents()` 计数，否则「未收合计」会被无名金额污染。
+///
+/// `v_meter_period` **本批不建**：`meters`/`meter_readings` 表 P3 才建，SQLite 的
+/// `CREATE VIEW` 会在建视图时解析被引用表，表不存在直接 `no such table`。规格先钉在这里，
+/// P3 建表当批原样执行（Q5：电表只存读数与快照，电量/金额派生，不落列）：
+/// ```sql
+/// CREATE VIEW IF NOT EXISTS v_meter_period AS
+/// SELECT m.meter_no AS meter_no, m.project_code AS project_code, r.period AS period,
+///        r.prev_reading AS prev_reading, r.curr_reading AS curr_reading,
+///        m.ratio AS ratio, m.price AS price,
+///        (r.curr_reading - r.prev_reading) * m.ratio AS quantity,
+///        CAST(ROUND((r.curr_reading - r.prev_reading) * m.ratio * m.price * 100) AS INTEGER) AS amount_cents,
+///        r.share_ratio AS share_ratio,
+///        CAST(ROUND((r.curr_reading - r.prev_reading) * m.ratio * m.price * 100
+///                   * COALESCE(r.share_ratio, 1)) AS INTEGER) AS share_cents
+/// FROM meter_readings r JOIN meters m ON m.id = r.meter_id;
+/// ```
+pub const SCHEMA_AGGREGATE: &str = r#"
+-- 1) 八值 → 收入/成本/中性：P2 唯一一处定义「什么算项目收入、什么算成本」。
+--    电费为 'electricity'（既不是收入也不是成本），因此不会被任何 role='revenue' 的
+--    聚合捞进项目毛利；八值全覆盖，缺值会被 A 用例断言发现。
+CREATE VIEW IF NOT EXISTS v_biz_type_role AS
+SELECT '工程款' AS biz_type, 'revenue' AS role
+UNION ALL SELECT '并网款', 'revenue'
+UNION ALL SELECT '材料', 'cost'
+UNION ALL SELECT '施工', 'cost'
+UNION ALL SELECT '运输', 'cost'
+UNION ALL SELECT '上料', 'cost'
+UNION ALL SELECT '业务', 'cost'
+UNION ALL SELECT '电费', 'electricity';
+
+-- 2) 往来对象应收应付（17 列）。四组金额与两张单据数全部来自 v_document_status；
+--    net_unsettled = 应收未收 - 应付未付（正数=净应收）。
+CREATE VIEW IF NOT EXISTS v_counterparty_arap AS
+SELECT
+    p.code                                          AS party_code,
+    p.name                                          AS party_name,
+    p.category                                      AS category,
+    CASE p.category
+        WHEN '01' THEN '工商业客户-企业'
+        WHEN '02' THEN '工商业客户-个人'
+        WHEN '03' THEN '施工'
+        WHEN '04' THEN '业务'
+        WHEN '05' THEN '供应商'
+        WHEN '06' THEN '资方/品牌方'
+        WHEN '07' THEN '电网公司'
+        WHEN '08' THEN '职员'
+        WHEN '09' THEN '户用EPC分包'
+        WHEN '10' THEN '其他'
+        WHEN '11' THEN '银行/金融机构'
+        ELSE ''
+    END                                             AS category_label,
+    COALESCE(r.amount_cents, 0)                     AS receivable_cents,
+    COALESCE(r.adj_cents, 0)                        AS receivable_adj_cents,
+    COALESCE(r.settled_cents, 0)                    AS received_cents,
+    COALESCE(r.unsettled_cents, 0)                  AS receivable_unsettled_cents,
+    COALESCE(r.docs, 0)                             AS receivable_docs,
+    COALESCE(r.open_docs, 0)                        AS receivable_open_docs,
+    COALESCE(y.amount_cents, 0)                     AS payable_cents,
+    COALESCE(y.adj_cents, 0)                        AS payable_adj_cents,
+    COALESCE(y.settled_cents, 0)                    AS paid_cents,
+    COALESCE(y.unsettled_cents, 0)                  AS payable_unsettled_cents,
+    COALESCE(y.docs, 0)                             AS payable_docs,
+    COALESCE(y.open_docs, 0)                        AS payable_open_docs,
+    COALESCE(r.unsettled_cents, 0) - COALESCE(y.unsettled_cents, 0)
+                                                    AS net_unsettled_cents
+FROM parties p
+LEFT JOIN (
+    SELECT party_code,
+           SUM(amount_cents)                                     AS amount_cents,
+           SUM(adj_cents)                                        AS adj_cents,
+           SUM(settled_cents)                                    AS settled_cents,
+           SUM(unsettled_cents)                                  AS unsettled_cents,
+           COUNT(*)                                              AS docs,
+           SUM(status_code IN ('open','rounding'))               AS open_docs
+    FROM v_document_status
+    WHERE direction = 'receivable' AND party_code <> ''
+    GROUP BY party_code
+) r ON r.party_code = p.code
+LEFT JOIN (
+    SELECT party_code,
+           SUM(amount_cents)                                     AS amount_cents,
+           SUM(adj_cents)                                        AS adj_cents,
+           SUM(settled_cents)                                    AS settled_cents,
+           SUM(unsettled_cents)                                  AS unsettled_cents,
+           COUNT(*)                                              AS docs,
+           SUM(status_code IN ('open','rounding'))               AS open_docs
+    FROM v_document_status
+    WHERE direction = 'payable' AND party_code <> ''
+    GROUP BY party_code
+) y ON y.party_code = p.code
+WHERE p.code IS NOT NULL;
+
+-- 3) 项目收入/成本/毛利（14 列）。收入 = 工程款/并网款（净额），成本 = 材料/施工/运输/
+--    上料/业务（净额）；电费不在收入也不在成本里（role='electricity' 被两个 JOIN 同时排除）。
+--    project_code='' 的单据不进本视图（未挂项目）。
+CREATE VIEW IF NOT EXISTS v_project_pl AS
+SELECT
+    pr.code                                         AS project_code,
+    pr.name                                         AS project_name,
+    pr.type                                         AS type,
+    CASE pr.type
+        WHEN 'GY' THEN '工商业安装'
+        WHEN 'ZC' THEN '自持项目'
+        WHEN 'CQ' THEN '电站长期经营权'
+        WHEN 'DQ' THEN '电站短期经营权'
+        WHEN 'DL' THEN '户用代理'
+        WHEN 'HZ' THEN '合资项目'
+        WHEN 'XM' THEN '项目公司'
+        ELSE ''
+    END                                             AS type_label,
+    pr.year                                         AS year,
+    COALESCE(inv.amount_cents, 0)                   AS revenue_cents,
+    COALESCE(inv.adj_cents, 0)                      AS revenue_adj_cents,
+    COALESCE(cst.amount_cents, 0)                   AS cost_cents,
+    COALESCE(cst.adj_cents, 0)                      AS cost_adj_cents,
+    (COALESCE(inv.amount_cents, 0) - COALESCE(inv.adj_cents, 0))
+        - (COALESCE(cst.amount_cents, 0) - COALESCE(cst.adj_cents, 0))
+                                                    AS gross_profit_cents,
+    COALESCE(inv.docs, 0)                           AS revenue_docs,
+    COALESCE(cst.docs, 0)                           AS cost_docs,
+    pr.contract_amount_cents                        AS contract_amount_cents,
+    CASE
+        WHEN COALESCE(inv.amount_cents, 0) - COALESCE(inv.adj_cents, 0) > 0
+        THEN CAST(ROUND(((COALESCE(inv.amount_cents, 0) - COALESCE(inv.adj_cents, 0))
+                        - (COALESCE(cst.amount_cents, 0) - COALESCE(cst.adj_cents, 0))) * 10000.0
+                        / (COALESCE(inv.amount_cents, 0) - COALESCE(inv.adj_cents, 0))) AS INTEGER)
+        ELSE NULL
+    END                                             AS margin_bp
+FROM projects pr
+LEFT JOIN (
+    SELECT d.project_code,
+           SUM(d.amount_cents) AS amount_cents,
+           SUM(d.adj_cents)    AS adj_cents,
+           COUNT(*)            AS docs
+    FROM v_document_status d
+    JOIN v_biz_type_role b ON b.biz_type = d.biz_type
+    WHERE d.direction = 'receivable' AND b.role = 'revenue' AND d.project_code <> ''
+    GROUP BY d.project_code
+) inv ON inv.project_code = pr.code
+LEFT JOIN (
+    SELECT d.project_code,
+           SUM(d.amount_cents) AS amount_cents,
+           SUM(d.adj_cents)    AS adj_cents,
+           COUNT(*)            AS docs
+    FROM v_document_status d
+    JOIN v_biz_type_role b ON b.biz_type = d.biz_type
+    WHERE d.direction = 'payable' AND b.role = 'cost' AND d.project_code <> ''
+    GROUP BY d.project_code
+) cst ON cst.project_code = pr.code
+WHERE pr.code IS NOT NULL;
+
+-- 4) 电站现金（13 列）：电费应收/已收/缺口 + 现金流 + 项目成本 + 回本率（P4 前恒 NULL）。
+--    电费组只出现在本视图；现金流直读 payments（无派生公式）。
+CREATE VIEW IF NOT EXISTS v_station_cash AS
+SELECT
+    pr.code                                         AS project_code,
+    pr.name                                         AS project_name,
+    pr.type                                         AS type,
+    CASE pr.type
+        WHEN 'GY' THEN '工商业安装'
+        WHEN 'ZC' THEN '自持项目'
+        WHEN 'CQ' THEN '电站长期经营权'
+        WHEN 'DQ' THEN '电站短期经营权'
+        WHEN 'DL' THEN '户用代理'
+        WHEN 'HZ' THEN '合资项目'
+        WHEN 'XM' THEN '项目公司'
+        ELSE ''
+    END                                             AS type_label,
+    pr.capacity_kw                                  AS capacity_kw,
+    COALESCE(e.ar_cents, 0)                         AS electricity_receivable_cents,
+    COALESCE(e.recv_cents, 0)                       AS electricity_received_cents,
+    COALESCE(e.open_cents, 0)                       AS electricity_unsettled_cents,
+    COALESCE(e.docs, 0)                             AS electricity_docs,
+    COALESCE(c.in_cents, 0)                         AS cash_in_cents,
+    COALESCE(c.out_cents, 0)                        AS cash_out_cents,
+    COALESCE(pl.cost_cents - pl.cost_adj_cents, 0)  AS project_cost_cents,
+    NULL                                            AS payback_bp
+FROM projects pr
+LEFT JOIN v_project_pl pl ON pl.project_code = pr.code
+LEFT JOIN (
+    SELECT project_code,
+           SUM(amount_cents - adj_cents) AS ar_cents,
+           SUM(settled_cents)            AS recv_cents,
+           SUM(unsettled_cents)          AS open_cents,
+           COUNT(*)                      AS docs
+    FROM v_document_status
+    WHERE direction = 'receivable' AND biz_type = '电费' AND project_code <> ''
+    GROUP BY project_code
+) e ON e.project_code = pr.code
+LEFT JOIN (
+    SELECT project_code,
+           SUM(CASE direction WHEN 'in'  THEN amount_cents ELSE 0 END) AS in_cents,
+           SUM(CASE direction WHEN 'out' THEN amount_cents ELSE 0 END) AS out_cents
+    FROM payments
+    WHERE project_code <> ''
+    GROUP BY project_code
+) c ON c.project_code = pr.code
+WHERE pr.code IS NOT NULL;
+"#;
+
 /// 初始化/升级 schema。
 ///
 /// v1（多图凭证）→ v2（一图一凭证）：不做数据迁移，v1 表整体删除重建
@@ -1000,6 +1219,9 @@ pub fn init(conn: &Connection) -> Result<()> {
     apply_projects_v2(conn)?;
     // P1 核销三表 + v_document_status（幂等只增；同不动 SCHEMA_VERSION）
     conn.execute_batch(SCHEMA_SETTLE)?;
+    // P2 聚合视图（只读；v_biz_type_role → v_counterparty_arap → v_project_pl → v_station_cash，
+    // 后者 JOIN 前者，故顺序不可换；同样不 bump SCHEMA_VERSION）
+    conn.execute_batch(SCHEMA_AGGREGATE)?;
     // v0.28 WPS 台账同步：独立表，幂等只增，不 bump SCHEMA_VERSION。
     apply_wps_schema(conn)?;
     Ok(())
