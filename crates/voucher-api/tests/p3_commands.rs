@@ -655,3 +655,208 @@ fn reading_list_over_limit_reports_service_message_verbatim() {
         "{narrowed}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A6 / #111：命令层不得伪造默认值——「只改备注」必须可达（P3-10 修复回归）
+// ---------------------------------------------------------------------------
+
+/// 把读数开的电费单全额核销（走命令层：`payment_create` + `settlement_create`）。
+fn settle_document(ctx: &CoreContext, doc_id: &str, amount_cents: i64) {
+    let pay = call(
+        ctx,
+        "payment_create",
+        json!({
+            "direction": "in",
+            "payDate": "2026-11-26",
+            "account": "农行",
+            "amountCents": amount_cents,
+            "partyCode": PARTY,
+            "projectCode": PROJECT,
+            "note": "A6 回归：电费收款",
+        }),
+    )
+    .expect("建收付款失败");
+    let payment_id = pay["payment"]["id"].as_str().expect("缺收付款 id");
+    call(
+        ctx,
+        "settlement_create",
+        json!({
+            "documentId": doc_id,
+            "paymentId": payment_id,
+            "amountCents": amount_cents,
+            "note": "A6 回归：核销",
+        }),
+    )
+    .expect("核销失败");
+}
+
+/// 只带 `note` 地 upsert（不传 prev/curr/partyCode），返回结果。
+fn note_only_upsert(
+    ctx: &CoreContext,
+    meter_id: &str,
+    period: &str,
+    note: &str,
+) -> Result<Value, voucher_api::ApiError> {
+    call(
+        ctx,
+        "meter_reading_upsert",
+        json!({ "meterId": meter_id, "period": period, "note": note }),
+    )
+}
+
+// 16. 只传 note（未核销）：成功，读数与金额都不动
+#[test]
+fn note_only_upsert_keeps_amount_on_unsettled_reading() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0030", Some(0.65), Some(1.0), PROJECT);
+    let out = upsert_reading(&ctx, &meter, "2026-11", 1000.0, 1200.0);
+    assert_eq!(out["amountCents"], 13_000, "{out}");
+    let doc_id = out["reading"]["documentId"].as_str().unwrap().to_string();
+    let (qty_before, amount_before, share_before) = view_row(&ctx, "DB-0030", "2026-11");
+
+    let after = note_only_upsert(&ctx, &meter, "2026-11", "现场已核对").expect("只改备注应成功");
+
+    assert_eq!(after["reading"]["note"], "现场已核对", "{after}");
+    assert_eq!(
+        after["reading"]["prevReading"].as_f64(),
+        Some(1000.0),
+        "{after}"
+    );
+    assert_eq!(
+        after["reading"]["currReading"].as_f64(),
+        Some(1200.0),
+        "{after}"
+    );
+    assert_eq!(after["amountCents"], 13_000, "金额不该变：{after}");
+    assert_eq!(after["reading"]["documentId"], doc_id.as_str());
+    let (qty_after, amount_after, share_after) = view_row(&ctx, "DB-0030", "2026-11");
+    assert_eq!(
+        (qty_before, amount_before, share_before),
+        (qty_after, amount_after, share_after),
+        "视图三值不该变"
+    );
+    assert_eq!(count_rows(&ctx, "documents"), 1, "不该多开单据");
+}
+
+// 17. 只传 note（已核销）：成功——修复前这里必红（缺省 0.0 被当成改读数）
+#[test]
+fn note_only_upsert_succeeds_on_settled_reading() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0031", Some(0.65), Some(1.0), PROJECT);
+    let out = upsert_reading(&ctx, &meter, "2026-11", 1000.0, 1200.0);
+    let doc_id = out["reading"]["documentId"].as_str().unwrap().to_string();
+    settle_document(&ctx, &doc_id, 13_000);
+    let status = call(&ctx, "document_status", json!({ "id": doc_id.clone() })).unwrap();
+    assert_eq!(status["statusCode"], "settled", "{status}");
+
+    let after =
+        note_only_upsert(&ctx, &meter, "2026-11", "已核销后补备注").expect("已核销只改备注应成功");
+
+    assert_eq!(after["reading"]["note"], "已核销后补备注", "{after}");
+    assert_eq!(
+        after["reading"]["prevReading"].as_f64(),
+        Some(1000.0),
+        "{after}"
+    );
+    assert_eq!(
+        after["reading"]["currReading"].as_f64(),
+        Some(1200.0),
+        "{after}"
+    );
+    assert_eq!(after["amountCents"], 13_000, "金额不该变：{after}");
+    let status_after = call(&ctx, "document_status", json!({ "id": doc_id })).unwrap();
+    assert_eq!(status_after["statusCode"], "settled", "{status_after}");
+    assert_eq!(status_after["amountCents"], 13_000, "{status_after}");
+}
+
+// 18. note + 改 curr（已核销）：拒绝且原文含「已核销」
+#[test]
+fn settled_reading_rejects_amount_change_even_with_note() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0032", Some(0.65), Some(1.0), PROJECT);
+    let out = upsert_reading(&ctx, &meter, "2026-11", 1000.0, 1200.0);
+    let doc_id = out["reading"]["documentId"].as_str().unwrap().to_string();
+    settle_document(&ctx, &doc_id, 13_000);
+
+    let err = call(
+        &ctx,
+        "meter_reading_upsert",
+        json!({
+            "meterId": meter,
+            "period": "2026-11",
+            "currReading": 1300.0,
+            "note": "顺手改读数",
+        }),
+    )
+    .expect_err("已核销改读数应被拒");
+    assert_eq!(err.code, "invalid_args", "{err:?}");
+    assert!(err.message.contains("已核销"), "应点名已核销：{err:?}");
+    assert!(err.message.contains("只能改备注"), "{err:?}");
+
+    // 被拒后：读数没动、单据金额没动
+    let rows = call(
+        &ctx,
+        "meter_reading_list",
+        json!({ "meterId": meter.clone() }),
+    )
+    .unwrap();
+    let row = &rows["readings"][0];
+    assert_eq!(row["currReading"].as_f64(), Some(1200.0), "{rows}");
+    let status = call(&ctx, "document_status", json!({ "id": doc_id })).unwrap();
+    assert_eq!(status["amountCents"], 13_000, "{status}");
+}
+
+// 19. 只传 note 但电表不存在：not_found 且零写入
+#[test]
+fn note_only_upsert_on_unknown_meter_is_not_found_and_writes_nothing() {
+    let (_dir, ctx) = ctx();
+    let before = (
+        count_rows(&ctx, "meters"),
+        count_rows(&ctx, "meter_readings"),
+        count_rows(&ctx, "documents"),
+    );
+
+    let err = note_only_upsert(&ctx, "meter-does-not-exist", "2026-11", "幽灵备注")
+        .expect_err("电表不存在应报 not_found");
+    assert_eq!(err.code, "not_found", "{err:?}");
+
+    let after = (
+        count_rows(&ctx, "meters"),
+        count_rows(&ctx, "meter_readings"),
+        count_rows(&ctx, "documents"),
+    );
+    assert_eq!(before, after, "不该落任何行");
+}
+
+// 20. 新建读数不传读数：invalid_args，绝不把缺省当 0 造 0 元单
+#[test]
+fn creating_reading_without_values_is_invalid_not_zero_amount() {
+    let (_dir, ctx) = ctx();
+    let meter = create_meter(&ctx, "DB-0033", Some(0.65), Some(1.0), PROJECT);
+
+    let err = call(
+        &ctx,
+        "meter_reading_upsert",
+        json!({ "meterId": meter, "period": "2026-11", "partyCode": PARTY, "note": "只给备注" }),
+    )
+    .expect_err("新建缺读数应被拒");
+    assert_eq!(err.code, "invalid_args", "{err:?}");
+    assert!(err.message.contains("prevReading"), "{err:?}");
+    assert_eq!(count_rows(&ctx, "meter_readings"), 0);
+    assert_eq!(count_rows(&ctx, "documents"), 0);
+}
+
+// 21. 建电表不传 projectCode：invalid_args（此前会静默建成「不属于任何电站」）
+#[test]
+fn creating_meter_without_project_is_invalid() {
+    let (_dir, ctx) = ctx();
+    let err = call(
+        &ctx,
+        "meter_create",
+        json!({ "meterNo": "DB-0034", "price": 0.65, "ratio": 1.0 }),
+    )
+    .expect_err("缺电站应被拒");
+    assert_eq!(err.code, "invalid_args", "{err:?}");
+    assert!(err.message.contains("projectCode"), "{err:?}");
+    assert_eq!(count_rows(&ctx, "meters"), 0);
+}

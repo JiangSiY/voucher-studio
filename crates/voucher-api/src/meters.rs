@@ -112,10 +112,27 @@ pub fn list(ctx: &CoreContext, query: MeterQuery) -> ApiResult<Value> {
 }
 
 /// 建电表。`ratio` 缺省 1、`status` 缺省 `active`、`read_cycle` 缺省 `month`，均由服务层定。
+///
+/// `projectCode` 必传：不传就是空串，服务层不会报错、会把表建成「不属于任何电站」，
+/// 后续电费单与分成都会挂空——本层在入口直接拒，不把空串当默认值往下送。
 pub fn create(ctx: &CoreContext, req: MeterCreate) -> ApiResult<Value> {
+    let meter_no = req.meter_no.trim().to_string();
+    if meter_no.is_empty() {
+        return Err(ApiError::plain(
+            "invalid_args",
+            "电表表号（meterNo）必填：同站同名会撞号，表号即对外的唯一称呼",
+        ));
+    }
+    let project_code = req.project_code.trim().to_string();
+    if project_code.is_empty() {
+        return Err(ApiError::plain(
+            "invalid_args",
+            "电站（projectCode）必填：电表的电费单与分成都要挂到具体电站上，不能留空",
+        ));
+    }
     let input = svc::MeterInput {
-        meter_no: req.meter_no,
-        project_code: req.project_code,
+        meter_no,
+        project_code,
         price: req.price,
         ratio: req.ratio,
         read_cycle: req.read_cycle.unwrap_or_default(),
@@ -204,15 +221,24 @@ pub struct ReadingQuery {
 }
 
 /// `meter_reading_upsert` 入参：同一电表同一账期已存在则改、不存在则录。
+///
+/// **可选字段一律 `Option`，没传就不往下送**（不能靠 `serde(default)` 编默认值）：
+/// - `prev_reading` / `curr_reading`：`None` = 不改读数。新建读数两者必传；改已有读数
+///   只传 `note` 就是「只改备注」（`#111`/A6：此前声明成必填 `f64`，缺省变 `0.0` 恒下传，
+///   导致已核销单被误判成「改读数」拒、未核销单被误判成「0 元单据」拒）。
+/// - `party_code`：只有**新建**读数时才需要（电费单要挂到具体客户/单位上），
+///   改已有读数不碰往来对象，故不再强制。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReadingUpsert {
     pub meter_id: String,
     /// 账期 `YYYY-MM`
     pub period: String,
-    pub prev_reading: f64,
-    pub curr_reading: f64,
-    /// **必传**：电费单要挂在具体客户/单位上，本层不给默认值
+    /// 上期读数：`None` 即「不改」
+    pub prev_reading: Option<f64>,
+    /// 本期读数：`None` 即「不改」
+    pub curr_reading: Option<f64>,
+    /// 新建读数时**必传**：电费单要挂在具体客户/单位上，本层不给默认值
     pub party_code: String,
     pub share_ratio: Option<f64>,
     pub note: Option<String>,
@@ -257,14 +283,11 @@ pub fn reading_list(ctx: &CoreContext, query: ReadingQuery) -> ApiResult<Value> 
 ///
 /// 新建走服务层 `create_reading`（同一事务里开电费应收单并回填 `document_id`）；
 /// 已有则走 `update_reading`（未核销可改读数并重算单据金额，已核销只能改备注）。
+///
+/// 「只改备注」= 只传 `note`：`prev_reading` / `curr_reading` 保持 `None` 下传，
+/// 服务层用旧值补，金额不变、不触发重算。新建时两者必传——本层**不**用 `0.0` 兜底，
+/// 否则会造出「上期 0 → 本期 0」的 0 元电费单。
 pub fn reading_upsert(ctx: &CoreContext, req: ReadingUpsert) -> ApiResult<Value> {
-    let party_code = req.party_code.trim().to_string();
-    if party_code.is_empty() {
-        return Err(ApiError::plain(
-            "invalid_args",
-            "往来对象（partyCode）必填：电费单要挂在具体客户/单位上，不能留空",
-        ));
-    }
     if req.price.is_some() || req.ratio.is_some() || req.share_ratio.is_some() {
         return Err(ApiError::plain(
             "invalid_args",
@@ -272,48 +295,92 @@ pub fn reading_upsert(ctx: &CoreContext, req: ReadingUpsert) -> ApiResult<Value>
              要改电价请先 `meter_update` 改电表，要改分成请改项目资料",
         ));
     }
-    let view = ctx
+    let meter_id = req.meter_id.trim().to_string();
+    if meter_id.is_empty() {
+        return Err(ApiError::plain(
+            "invalid_args",
+            "电表（meterId）必填：读数必须挂在具体电表上",
+        ));
+    }
+    let period = req.period.trim().to_string();
+    if period.is_empty() {
+        return Err(ApiError::plain(
+            "invalid_args",
+            "账期（period）必填，格式 YYYY-MM（例如 2026-11）",
+        ));
+    }
+
+    // 先定位电表与已有读数：电表不存在就是 `not_found`（不落到「新建读数」再报模糊错）。
+    let (meter_id, existing) = ctx
         .db
         .with_conn(|conn| {
-            let existing = svc::list_readings(
+            let meter = svc::get_meter(conn, &meter_id)?;
+            let reading = svc::list_readings(
                 conn,
                 &svc::ReadingFilter {
-                    meter_id: Some(req.meter_id.trim().to_string()),
-                    period: Some(req.period.clone()),
+                    meter_id: Some(meter.id.clone()),
+                    period: Some(period.clone()),
                     limit: Some(1),
                     ..Default::default()
                 },
             )?
             .into_iter()
             .next();
-            match existing {
-                Some(reading) => {
-                    svc::update_reading(
-                        conn,
-                        &ctx.paths,
-                        &reading.id,
-                        &svc::ReadingUpdate {
-                            prev_reading: Some(req.prev_reading),
-                            curr_reading: Some(req.curr_reading),
-                            note: req.note.clone(),
-                        },
-                    )?;
-                    svc::reading_view(conn, &reading.id)
-                }
-                None => svc::create_reading(
-                    conn,
-                    &svc::ReadingInput {
-                        meter_id: req.meter_id.clone(),
-                        period: req.period.clone(),
-                        prev_reading: req.prev_reading,
-                        curr_reading: req.curr_reading,
-                        party_code,
-                        note: req.note.unwrap_or_default(),
-                    },
-                ),
-            }
+            Ok((meter.id, reading))
         })
         .map_err(map_core)?;
+
+    let view = match existing {
+        // 已有读数：`prev`/`curr` 传 `None` 就是「不改读数」，只有 `note` 时即「只改备注」。
+        Some(reading) => ctx
+            .db
+            .with_conn(|conn| {
+                svc::update_reading(
+                    conn,
+                    &ctx.paths,
+                    &reading.id,
+                    &svc::ReadingUpdate {
+                        prev_reading: req.prev_reading,
+                        curr_reading: req.curr_reading,
+                        note: req.note.clone(),
+                    },
+                )?;
+                svc::reading_view(conn, &reading.id)
+            })
+            .map_err(map_core)?,
+        None => {
+            let (Some(prev_reading), Some(curr_reading)) = (req.prev_reading, req.curr_reading)
+            else {
+                return Err(ApiError::plain(
+                    "invalid_args",
+                    "新建读数必须同时传 prevReading 与 currReading（本层不给默认 0，\
+                     否则会造出 0 元电费单）；只想改备注请传已存在的电表与账期",
+                ));
+            };
+            let party_code = req.party_code.trim().to_string();
+            if party_code.is_empty() {
+                return Err(ApiError::plain(
+                    "invalid_args",
+                    "往来对象（partyCode）必填：电费单要挂在具体客户/单位上，不能留空",
+                ));
+            }
+            ctx.db
+                .with_conn(|conn| {
+                    svc::create_reading(
+                        conn,
+                        &svc::ReadingInput {
+                            meter_id: meter_id.clone(),
+                            period: period.clone(),
+                            prev_reading,
+                            curr_reading,
+                            party_code: party_code.clone(),
+                            note: req.note.clone().unwrap_or_default(),
+                        },
+                    )
+                })
+                .map_err(map_core)?
+        }
+    };
     to_value(view)
 }
 
