@@ -173,8 +173,11 @@ secrets_guard() {
 # 只匹配「代码行」：过滤整行注释（//、/*、* 开头），再做行首锚定。
 # 目的：注释掉的 spawn / 改名后的 `backup_tick_disabled` 都不能冒充有效实现。
 code_has() {
-  local pattern="$1" file="$2"
-  grep -vE '^[[:space:]]*(//|/\*|\*)' "${file}" | grep -qE "${pattern}"
+  local pattern="$1" file="$2" body
+  # 先落变量再匹配：管道里 grep -q 提前退出会让上游 grep 收到 SIGPIPE（141），
+  # 在 pipefail 下使谓词假红/假绿（随机取决于文件大小与调度）。见挂账 #96。
+  body=$(grep -vE '^[[:space:]]*(//|/\*|\*)' "${file}") || return 1
+  grep -qE "${pattern}" <<<"${body}"
 }
 
 # 事件必须有真实的 `events::publish(...)` 调用（前后 3 行内出现事件名），
