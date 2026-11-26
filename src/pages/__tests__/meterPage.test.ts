@@ -9,6 +9,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  DocumentStatusView,
   MeterListItem,
   MeterPeriodRow,
   MeterReading,
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   meterReadingUpsert: vi.fn(),
   meterReadingDelete: vi.fn(),
   meterPeriodList: vi.fn(),
+  documentStatus: vi.fn(),
   partyList: vi.fn(),
   projectMasterList: vi.fn(),
 }));
@@ -40,6 +42,7 @@ vi.mock("../../api/client", () => ({
     meterReadingUpsert: mocks.meterReadingUpsert,
     meterReadingDelete: mocks.meterReadingDelete,
     meterPeriodList: mocks.meterPeriodList,
+    documentStatus: mocks.documentStatus,
     partyList: mocks.partyList,
     projectMasterList: mocks.projectMasterList,
   },
@@ -109,6 +112,17 @@ const VIEW: MeterReadingView = {
   shareCents: 14400,
 };
 
+/** 读数那张电费单的状态：默认按「已全额核销」——改备注必须能走通 */
+const SETTLED_STATUS: DocumentStatusView = {
+  documentId: "doc-abc123",
+  amountCents: 36000,
+  adjCents: 0,
+  settledCents: 36000,
+  unsettledCents: 0,
+  status: "已结清",
+  statusCode: "settled",
+};
+
 const PARTY: Party = {
   id: "p-1",
   code: "08-001",
@@ -165,6 +179,7 @@ function seed(over: Partial<Record<"meters" | "periods" | "readings", unknown>> 
   mocks.meterReadingList.mockResolvedValue({ readings: over.readings ?? [READING] });
   mocks.meterReadingUpsert.mockResolvedValue(VIEW);
   mocks.meterReadingDelete.mockResolvedValue({ deleted: true, id: "rdg-1" });
+  mocks.documentStatus.mockResolvedValue(SETTLED_STATUS);
   mocks.partyList.mockResolvedValue([PARTY]);
   mocks.projectMasterList.mockResolvedValue([PROJECT]);
 }
@@ -367,5 +382,77 @@ describe("电表页：快照与删除", () => {
     expect(error.text()).toContain("请先反核销");
     // 失败时确认框仍在（可以取消，不会静默关掉）
     expect(wrapper.find(".mp-confirm").exists()).toBe(true);
+  });
+});
+
+describe("电表页：改备注（已核销的业务出口）", () => {
+  async function openNoteEditor(wrapper: Wrapper) {
+    await wrapper.find('button[aria-label="改 2026-11 读数的备注"]').trigger("click");
+    await flushPromises();
+  }
+
+  it("只提交 note：载荷里没有读数、没有往来对象、没有三快照", async () => {
+    const wrapper = await mountPage();
+    await openNoteEditor(wrapper);
+
+    const input = wrapper.find('.mp-note-editor input[aria-label="备注"]');
+    expect((input.element as HTMLInputElement).value).toBe(""); // 回填的是当前备注
+    await input.setValue("抄表人：张三 / 表底照片 001");
+
+    await wrapper.find(".mp-note-editor button.btn-primary").trigger("click");
+    await flushPromises();
+
+    expect(mocks.meterReadingUpsert).toHaveBeenCalledTimes(1);
+    // 严格相等：多一个字段就说明前端在替后端猜金额
+    expect(mocks.meterReadingUpsert).toHaveBeenCalledWith({
+      meterId: "mtr-1",
+      period: "2026-11",
+      note: "抄表人：张三 / 表底照片 001",
+    });
+    // 保存后重取读数与期间（金额三值以后端为准，不本地拼）
+    expect(mocks.meterReadingList.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(wrapper.find(".mp-note-row").exists()).toBe(false);
+    expect(wrapper.find(".mp-notice").text()).toContain("已保存 2026-11 读数的备注");
+  });
+
+  it("已核销行照样能点开改备注，只多一行「金额锁定」说明，且不给金额输入框", async () => {
+    const wrapper = await mountPage();
+    await openNoteEditor(wrapper);
+
+    // 说明来自后端状态（documentStatus），不是前端自己判的
+    expect(mocks.documentStatus).toHaveBeenCalledWith("doc-abc123");
+    const locked = wrapper.find(".mp-note-locked");
+    expect(locked.exists()).toBe(true);
+    expect(locked.text()).toContain("已核销读数只能改备注，金额锁定");
+
+    // 编辑器里没有金额输入（读数/电价/倍率都不许在这里改）
+    const editor = wrapper.find(".mp-note-editor");
+    expect(editor.findAll('input[type="number"]')).toHaveLength(0);
+    expect(editor.findAll("input")).toHaveLength(1);
+
+    // 不做前端预拦：保存按钮可用
+    const save = editor.findAll("button").find((b) => b.text() === "保存备注")!;
+    expect(save.attributes("disabled")).toBeUndefined();
+  });
+
+  it("后端拒绝时原文上屏、编辑器不关、本地值不被改动", async () => {
+    mocks.meterReadingUpsert.mockRejectedValue({
+      code: "invalid_args",
+      message:
+        "无效操作: 电表 2026-01 的 2026-11 读数已开的电费单已核销 36000 分（360.00 元），不能改上月/本月读数；只能改备注，金额要变请先反核销",
+    });
+    const wrapper = await mountPage();
+    await openNoteEditor(wrapper);
+    await wrapper.find('.mp-note-editor input[aria-label="备注"]').setValue("写成会被拒的样子");
+    await wrapper.find(".mp-note-editor button.btn-primary").trigger("click");
+    await flushPromises();
+
+    const error = wrapper.find(".mp-note-editor .mp-error");
+    expect(error.exists()).toBe(true);
+    expect(error.text()).toContain("已核销 36000 分");
+    expect(error.text()).toContain("只能改备注");
+    // 编辑器仍开着、行内金额仍是后端原值（没有本地拼一个新数出来）
+    expect(wrapper.find(".mp-note-row").exists()).toBe(true);
+    expect(wrapper.find(".mp-detail .mp-table tbody tr").text()).toContain("¥360.00");
   });
 });

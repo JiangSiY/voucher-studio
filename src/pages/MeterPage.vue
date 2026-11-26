@@ -64,6 +64,18 @@ const pendingDelete = ref<MeterReading | null>(null);
 const deleting = ref(false);
 const deleteError = ref("");
 
+/**
+ * 「改备注」就地编辑（`#114` 的业务出口）：只发改备注需要的最小载荷
+ * `{meterId, period, note}` —— 不带 prev/curr、不带三快照，所以已核销读数也能走。
+ * 已核销与否**不由前端判断**：打开时问一次 `documentStatus`，只用来显示「金额锁定」说明；
+ * 真正拦不拦由后端决定，拒绝文案原样贴出来。
+ */
+const noteTarget = ref<{ reading: MeterReading; text: string } | null>(null);
+const noteBusy = ref(false);
+const noteError = ref("");
+/** 该读数对应电费单的已核销金额（分）；`null`＝还没问到 / 没有单据 */
+const noteSettledCents = ref<number | null>(null);
+
 const showNew = ref(false);
 const newNo = ref("");
 const newProject = ref("");
@@ -253,6 +265,57 @@ function askDelete(reading: MeterReading): void {
   pendingDelete.value = reading;
   deleteError.value = "";
   notice.value = "";
+}
+
+/** 打开某行的「改备注」：回填当前备注；有电费单时问一次核销状态，仅用于显示说明 */
+async function askNote(reading: MeterReading): Promise<void> {
+  noteTarget.value = { reading, text: reading.note ?? "" };
+  noteError.value = "";
+  noteSettledCents.value = null;
+  notice.value = "";
+  if (!reading.documentId) return;
+  try {
+    const status = await api.documentStatus(reading.documentId);
+    // 期间内用户可能已经换行/关掉了编辑器，别把状态套到别的行
+    if (noteTarget.value?.reading.id === reading.id) {
+      noteSettledCents.value = status.settledCents;
+    }
+  } catch {
+    // 取不到状态就不显示「已核销」说明：保存仍会由后端裁决，文案照原文展示
+  }
+}
+
+function cancelNote(): void {
+  noteTarget.value = null;
+  noteError.value = "";
+  noteSettledCents.value = null;
+}
+
+async function saveNote(): Promise<void> {
+  const target = noteTarget.value;
+  if (!target || noteBusy.value) return;
+  noteBusy.value = true;
+  noteError.value = "";
+  notice.value = "";
+  try {
+    // 只提交备注：不带 prevReading / currReading / partyCode / 三快照。
+    // 空串照发——能不能清空由后端说了算，被拒就原样显示。
+    await api.meterReadingUpsert({
+      meterId: target.reading.meterId,
+      period: target.reading.period,
+      note: target.text,
+    });
+    // 不本地拼：重取读数与期间视图，备注与金额三值都以后端返回为准
+    await Promise.all([loadDetail(), loadMeters()]);
+    notice.value = `已保存 ${target.reading.period} 读数的备注`;
+    noteTarget.value = null;
+    noteSettledCents.value = null;
+  } catch (e) {
+    // 已核销又动了金额之类的拒绝，原文照贴
+    noteError.value = errText(e);
+  } finally {
+    noteBusy.value = false;
+  }
 }
 
 function cancelDelete(): void {
@@ -572,26 +635,70 @@ onMounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(item, index) in history" :key="item.row.period + '-' + index">
-                <td class="mp-mono">{{ item.row.period }}</td>
-                <td class="num">{{ qty(item.row.prevReading) }}</td>
-                <td class="num">{{ qty(item.row.currReading) }}</td>
-                <td class="num">{{ qty(item.row.quantity) }}</td>
-                <td class="num">¥{{ money(item.row.amountCents) }}</td>
-                <td class="num" title="只计算，不建单据">¥{{ money(item.row.shareCents) }}</td>
-                <td class="mp-mono">{{ item.reading?.documentId ?? "—" }}</td>
-                <td class="num">
-                  <button
-                    v-if="item.reading"
-                    class="btn btn-sm"
-                    type="button"
-                    @click="askDelete(item.reading)"
-                  >
-                    删除
-                  </button>
-                  <span v-else class="mp-sub">—</span>
-                </td>
-              </tr>
+              <template v-for="(item, index) in history" :key="item.row.period + '-' + index">
+                <tr>
+                  <td class="mp-mono">{{ item.row.period }}</td>
+                  <td class="num">{{ qty(item.row.prevReading) }}</td>
+                  <td class="num">{{ qty(item.row.currReading) }}</td>
+                  <td class="num">{{ qty(item.row.quantity) }}</td>
+                  <td class="num">¥{{ money(item.row.amountCents) }}</td>
+                  <td class="num" title="只计算，不建单据">¥{{ money(item.row.shareCents) }}</td>
+                  <td class="mp-mono">{{ item.reading?.documentId ?? "—" }}</td>
+                  <td class="num mp-ops-cell">
+                    <template v-if="item.reading">
+                      <button
+                        class="btn btn-sm"
+                        type="button"
+                        :aria-label="`改 ${item.row.period} 读数的备注`"
+                        @click="askNote(item.reading)"
+                      >
+                        改备注
+                      </button>
+                      <button class="btn btn-sm" type="button" @click="askDelete(item.reading)">
+                        删除
+                      </button>
+                    </template>
+                    <span v-else class="mp-sub">—</span>
+                  </td>
+                </tr>
+                <tr
+                  v-if="noteTarget && item.reading && noteTarget.reading.id === item.reading.id"
+                  class="mp-note-row"
+                >
+                  <td colspan="8">
+                    <div class="mp-note-editor">
+                      <label class="mp-label" :for="`mp-note-${index}`">
+                        备注（{{ item.row.period }}）
+                      </label>
+                      <input
+                        :id="`mp-note-${index}`"
+                        v-model="noteTarget.text"
+                        class="input"
+                        type="text"
+                        aria-label="备注"
+                        placeholder="例如：抄表人 / 表底照片号；留空则清空备注"
+                      />
+                      <p v-if="noteSettledCents" class="mp-sub mp-note-locked">
+                        已核销读数只能改备注，金额锁定（这张电费单已核销 ¥{{
+                          money(noteSettledCents)
+                        }}）。金额要变请先反核销。
+                      </p>
+                      <p v-if="noteError" class="mp-error" role="alert">{{ noteError }}</p>
+                      <div class="mp-ops">
+                        <button
+                          class="btn btn-sm btn-primary"
+                          type="button"
+                          :disabled="noteBusy"
+                          @click="saveNote()"
+                        >
+                          保存备注
+                        </button>
+                        <button class="btn btn-sm" type="button" @click="cancelNote()">取消</button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
           <EmptyState
@@ -872,5 +979,29 @@ onMounted(() => {
   background: var(--success-soft);
   color: var(--text-2);
   font-size: var(--fs-caption);
+}
+
+/* 「改备注」就地编辑：挂在读数行下面，只改备注、不动金额 */
+.mp-ops-cell {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.mp-note-row > td {
+  background: var(--bg-card);
+  border-top: 1px dashed var(--stroke);
+}
+.mp-note-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+}
+.mp-note-editor .input {
+  width: 100%;
+}
+.mp-note-locked {
+  margin: 0;
+  color: var(--text-2);
 }
 </style>

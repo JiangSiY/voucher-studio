@@ -1747,15 +1747,20 @@ export interface MeterReadingFilter {
  *
  * **不要带 `price` / `ratio` / `shareRatio`**：三者是录入时的快照，只由电表与电站决定；
  * 后端见到这几个字段会直接报 `invalid_args` 并指路（改价请走 `meterUpdate`）。
+ *
+ * `prevReading` / `currReading` 自 t48 起**可选**：只改备注时两个都不传，
+ * 后端按「不改读数」处理（已核销读数只能走这条路——金额锁死，改读数会被后端拒）。
  */
 export interface MeterReadingUpsertInput {
   meterId: string;
   /** 账期 `YYYY-MM` */
   period: string;
-  prevReading: number;
-  currReading: number;
-  /** **必传**：电费单要挂在具体客户/单位上，服务层不给默认值 */
-  partyCode: string;
+  /** 上期读数；不传＝不改（只改备注时不要传） */
+  prevReading?: number;
+  /** 本期读数；不传＝不改（只改备注时不要传） */
+  currReading?: number;
+  /** **新建读数时必传**：电费单要挂在具体客户/单位上，服务层不给默认值；改已有读数不用传 */
+  partyCode?: string;
   note?: string;
 }
 
