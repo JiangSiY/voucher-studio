@@ -297,3 +297,20 @@ VOUCHER_T32_UI_DIR=/tmp/t32/ui-500 CARGO_TARGET_DIR=/tmp/t32-target \
 ```
 
 纪律：全部用临时数据目录与临时端口；`CENTER_SECRETS_FILE` 指临时文件；跑完 kill；不写生产库、不动 `crates/`、`src/`、`scripts/`。
+
+---
+
+## 7. 提交后复查（`06b4a58` 之后）
+
+证据目录提交后（HEAD `06b4a58`，工作树仅本目录、提交后 0 改动），重跑两个最容易被文档改动影响的环保留档：
+
+```
+$ bash scripts/audit.sh --fast
+  FAIL 0 ｜ WARN 6          exit=0        # 与提交前一致，无计数漂移
+$ bash scripts/guards.sh web
+OK：文档防回潮通过（裁剪版优先 / 桌面链与 OpenCV 仅历史叙述 / WPS 9 文件 134 例，口径取自清单1）
+OK：门禁脚本自证通过（作用域检查 + 四门 + selftest 入口俱在）
+OK：Web 四门 + 文档防回潮全部通过          exit=0
+```
+
+原始日志：[`日志/audit-fast-after-commit.txt`](日志/audit-fast-after-commit.txt)、[`日志/guards-web-after-commit.txt`](日志/guards-web-after-commit.txt)。
