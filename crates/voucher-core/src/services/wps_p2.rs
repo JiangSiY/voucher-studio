@@ -3805,6 +3805,12 @@ mod tests {
         }
     }
 
+    /// 测试侧客户端预算：只放宽「等本机桩多久」，不放松任何断言。
+    const TEST_TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// 桩套接字读写上限：只防「半开连接永久占用线程」，正常握手与请求远小于此值。
+    const TEST_STUB_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
     fn spawn_tls_server(cert: &'static [u8], key: &'static [u8], mode: ServerMode) -> TlsServer {
         use std::sync::Once;
         static PROVIDER: Once = Once::new();
@@ -3837,7 +3843,9 @@ mod tests {
             }
             match listener.accept() {
                 Ok((tcp, _)) => {
-                    let _ = tcp.set_nonblocking(false);
+                    if tcp.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     let config = Arc::clone(&config);
                     let requests = Arc::clone(&requests_for_thread);
                     let bodies = Arc::clone(&bodies_for_thread);
@@ -3849,7 +3857,13 @@ mod tests {
                 Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(_) => break,
+                Err(err) => {
+                    // 瞬时错误（例如并行跑时 fd 紧张）不能让桩服务永久停摆：
+                    // accept 线程一旦退出，监听套接字仍在内核 backlog 里接受连接，
+                    // 客户端会在等 ServerHello 时一路拖到超时——那正是 #99 假红的形态。
+                    eprintln!("P2 测试桩 accept 失败（继续等待）：{err}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
         });
         TlsServer {
@@ -3872,6 +3886,9 @@ mod tests {
             return;
         };
         let mut stream = rustls::StreamOwned::new(connection, tcp);
+        // 半开连接不能无限期占着 handler 线程：给桩套接字读写设上限。
+        let _ = stream.sock.set_read_timeout(Some(TEST_STUB_IO_TIMEOUT));
+        let _ = stream.sock.set_write_timeout(Some(TEST_STUB_IO_TIMEOUT));
         let mut raw = Vec::new();
         let mut buffer = [0u8; 2048];
         loop {
@@ -4040,10 +4057,14 @@ mod tests {
     }
 
     fn https_reader(server: &TlsServer, trust_ca: bool) -> HttpsP2Transport {
-        let mut builder = HttpsP2Transport::builder(server.endpoint()).resolve(
-            "p2-local.test",
-            format!("127.0.0.1:{}", server.port).parse().unwrap(),
-        );
+        let mut builder = HttpsP2Transport::builder(server.endpoint())
+            // 本机桩：并行跑测试时 10 秒墙钟预算会被调度挤压出假超时（#99）。
+            // 放宽的只是「愿意等本地回环多久」，断言仍逐条比对错误码，判定标准不变。
+            .timeout(TEST_TRANSPORT_TIMEOUT)
+            .resolve(
+                "p2-local.test",
+                format!("127.0.0.1:{}", server.port).parse().unwrap(),
+            );
         if trust_ca {
             builder = builder.trust_root_der(TLS_CA.to_vec());
         }
@@ -4861,6 +4882,7 @@ mod tests {
         };
         let endpoint = endpoint(&format!("https://p2-local.test:{port}/mcp"));
         let transport = HttpsP2Transport::builder(endpoint.clone())
+            .timeout(TEST_TRANSPORT_TIMEOUT)
             .resolve(
                 "p2-local.test",
                 format!("127.0.0.1:{port}").parse().expect("addr"),
