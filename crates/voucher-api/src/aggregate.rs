@@ -47,14 +47,25 @@ pub fn totals(ctx: &CoreContext) -> ApiResult<Value> {
     to_value(out)
 }
 
-/// 白名单下发：`biz_type` 八值 + 库存子类型五值。
+/// 白名单下发：`biz_type` 21 值 + 库存子类型五值 + 业务类型→角色 + 角色中文名。
 ///
 /// 直接引用 `crates/voucher-core/src/db/schema.rs` 里的 `CHECK` 同源常量
-/// （`BIZ_TYPES` / `STOCK_SUB_TYPES`），前端不再手抄（挂账 #103 的后端部分）。
+/// （`BIZ_TYPES` / `STOCK_SUB_TYPES` / `BIZ_TYPE_ROLES`），前端不再手抄
+/// （挂账 #103 的后端部分；角色分组是 P5-i 新增，供「复制模板」按组显示表头）。
+///
+/// 三个既有键（`bizTypes` / `stockSubTypes`）**保持不变**：前端已在用，改形状会
+/// 让既有下拉与库存子类型分支同时失灵。新增的两个键只增不改：
+/// - `bizTypeRoles`：21 项字典（业务类型 → 角色），与 `v_biz_type_role` 视图同源；
+/// - `roleLabels`：7 项字典（角色 → 中文组名）。
+///
+/// 注意 JSON 对象键序不保证：**分组展示顺序请用 `bizTypes` 数组的顺序**（它就是按
+/// 角色分组排好的），角色组头顺序用 [`crate::paste::ROLE_LABELS`] 的声明顺序。
 pub fn biz_type_list() -> ApiResult<Value> {
     Ok(json!({
         "bizTypes": BIZ_TYPES,
         "stockSubTypes": STOCK_SUB_TYPES,
+        "bizTypeRoles": Value::Object(crate::paste::biz_type_roles()),
+        "roleLabels": Value::Object(crate::paste::role_labels()),
     }))
 }
 
