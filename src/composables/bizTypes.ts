@@ -6,6 +6,9 @@
  * 改白名单要两边一起改，漏一边就出现「界面能选、后端 CHECK 拒绝」的死角。
  * 现在改为启动后调一次 `biz_type_list`（无入参）缓存下来，前端不再有副本。
  *
+ * 角色字典（`bizTypeRoles` / `roleLabels`）也由同一条命令下发：有了它界面按七组
+ * `<optgroup>` 渲染；缺它就平铺——**不在前端手抄分组**（分组表要与 CHECK 同源）。
+ *
  * 失败口径（命令缺失 / 旧库 / 网络错误）：**不静默兜底一份手抄表**——那样等于把副本又请回来。
  * 只把 `failed` 置 true，让调用方把选择框禁用并显示「白名单未取到」，用户看得见。
  */
@@ -14,6 +17,10 @@ import { api } from "../api/client";
 
 const bizTypes = ref<string[]>([]);
 const stockSubTypes = ref<string[]>([]);
+/** 业务类型 → 角色（21 项）；旧后端缺这项时为空对象，界面据此平铺 */
+const bizTypeRoles = ref<Record<string, string>>({});
+/** 角色 → 组名（7 项）；与 `bizTypeRoles` 配套，缺一个都不分组 */
+const roleLabels = ref<Record<string, string>>({});
 /** 成功取回至少一次；用于「空列表是真空还是没取到」的区分 */
 const loaded = ref(false);
 const loading = ref(false);
@@ -24,6 +31,8 @@ let inflight: Promise<void> | null = null;
 export function resetBizTypes(): void {
   bizTypes.value = [];
   stockSubTypes.value = [];
+  bizTypeRoles.value = {};
+  roleLabels.value = {};
   loaded.value = false;
   loading.value = false;
   failed.value = false;
@@ -44,6 +53,8 @@ export function useBizTypes() {
         const res = await api.bizTypeList();
         bizTypes.value = res.bizTypes ?? [];
         stockSubTypes.value = res.stockSubTypes ?? [];
+        bizTypeRoles.value = res.bizTypeRoles ?? {};
+        roleLabels.value = res.roleLabels ?? {};
         loaded.value = true;
         failed.value = false;
       } catch {
@@ -57,5 +68,14 @@ export function useBizTypes() {
     return inflight;
   }
 
-  return { bizTypes, stockSubTypes, loaded, loading, failed, ensureLoaded };
+  return {
+    bizTypes,
+    stockSubTypes,
+    bizTypeRoles,
+    roleLabels,
+    loaded,
+    loading,
+    failed,
+    ensureLoaded,
+  };
 }

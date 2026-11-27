@@ -67,6 +67,43 @@ const BIZ_TYPES_21 = [
 ];
 const STOCK_SUB_TYPES_5 = ["领用出库", "采购入库", "退货入库", "盘亏", "盘盈"];
 
+/**
+ * 角色字典（后端 `biz_type_list` 的 `bizTypeRoles` / `roleLabels`）。
+ * 21 个值全部有角色，才能走「七组 optgroup」分支；缺一个就该退回平铺。
+ */
+const BIZ_TYPE_ROLES: Record<string, string> = {
+  工商业安装款: "revenue",
+  并网款: "revenue",
+  运维服务: "revenue",
+  材料: "cost",
+  施工外包: "cost",
+  上料: "cost",
+  业务费: "cost",
+  运费: "cost",
+  合作方分成: "cost",
+  自持电站建设: "investment",
+  并网费用: "expense",
+  电站运维成本: "expense",
+  电站租金: "expense",
+  职工薪酬: "expense",
+  业务招待: "expense",
+  车辆费用: "expense",
+  施工意外险: "expense",
+  其他报销: "expense",
+  电费: "electricity",
+  往来款: "transfer",
+  未分类: "unclassified",
+};
+const ROLE_LABELS: Record<string, string> = {
+  revenue: "收入",
+  cost: "项目成本",
+  investment: "投资",
+  expense: "期间费用",
+  electricity: "电费",
+  transfer: "不进损益",
+  unclassified: "未分类",
+};
+
 /** 选业务类型（默认不预填，必须显式选；空值后端白名单会拒） */
 async function pickBizType(
   wrapper: Awaited<ReturnType<typeof mountDesk>>,
@@ -848,5 +885,72 @@ describe("业务类型 21 值（P5-h：白名单只从后端取）", () => {
       expect.objectContaining({ bizType: "自持电站建设", direction: "receivable" }),
     );
     expect(wrapper.find(".sd-msg-ok").text()).toContain("已建单 NEW-INV");
+  });
+
+  it("字典带角色 → 七个 optgroup，组头用后端 roleLabels，组内顺序＝bizTypes 顺序", async () => {
+    mockApi.bizTypeList.mockResolvedValue({
+      bizTypes: BIZ_TYPES_21,
+      stockSubTypes: STOCK_SUB_TYPES_5,
+      bizTypeRoles: BIZ_TYPE_ROLES,
+      roleLabels: ROLE_LABELS,
+    } as never);
+    const wrapper = await mountDesk();
+
+    const groups = wrapper.findAll('select[data-field="biz-type"] optgroup');
+    expect(groups).toHaveLength(7);
+    expect(groups.map((g) => g.attributes("label"))).toEqual([
+      "收入",
+      "项目成本",
+      "投资",
+      "期间费用",
+      "电费",
+      "不进损益",
+      "未分类",
+    ]);
+    const optionsOf = (role: string) =>
+      groups
+        .find((g) => g.attributes("data-role") === role)!
+        .findAll("option")
+        .map((o) => o.attributes("value"));
+    expect(optionsOf("revenue")).toEqual(["工商业安装款", "并网款", "运维服务"]);
+    expect(optionsOf("investment")).toEqual(["自持电站建设"]);
+    expect(optionsOf("unclassified")).toEqual(["未分类"]);
+
+    // 分组只是排版：21 个值一个都不能少，选项总数仍是「占位 + 21」
+    const values = wrapper
+      .findAll('select[data-field="biz-type"] option')
+      .map((o) => o.attributes("value"))
+      .filter((v): v is string => !!v);
+    expect(values).toHaveLength(BIZ_TYPES_21.length);
+    expect([...values].sort()).toEqual([...BIZ_TYPES_21].sort());
+  });
+
+  it("字典缺角色 → 退回平铺（0 个 optgroup），不手抄一份分组", async () => {
+    const wrapper = await mountDesk();
+
+    expect(wrapper.findAll('select[data-field="biz-type"] optgroup')).toHaveLength(0);
+    const options = wrapper.findAll('select[data-field="biz-type"] option');
+    expect(options[0].text()).toContain("请选择业务类型（共 21 类）");
+    expect(options.slice(1).map((o) => o.text())).toEqual(BIZ_TYPES_21);
+  });
+
+  it("有角色但漏了某个业务类型 → 整体平铺（宁可平铺，不许悄悄少一个能选的值）", async () => {
+    const partial: Record<string, string> = { ...BIZ_TYPE_ROLES };
+    delete partial["未分类"];
+    mockApi.bizTypeList.mockResolvedValue({
+      bizTypes: BIZ_TYPES_21,
+      stockSubTypes: STOCK_SUB_TYPES_5,
+      bizTypeRoles: partial,
+      roleLabels: ROLE_LABELS,
+    } as never);
+    const wrapper = await mountDesk();
+
+    expect(wrapper.findAll('select[data-field="biz-type"] optgroup')).toHaveLength(0);
+    expect(
+      wrapper
+        .findAll('select[data-field="biz-type"] option')
+        .map((o) => o.attributes("value"))
+        .filter((v): v is string => !!v),
+    ).toHaveLength(BIZ_TYPES_21.length);
   });
 });

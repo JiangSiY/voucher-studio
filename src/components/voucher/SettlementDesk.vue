@@ -51,18 +51,65 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [] }>();
 
 /**
- * 业务类型 / 库存子类型白名单（后端 `biz_type_list` 下发；21 值 + 5 子类型）。
+ * 业务类型 / 库存子类型白名单（后端 `biz_type_list` 下发；21 值 + 5 子类型 + 角色字典）。
  *
- * 顺序就是后端 `schema.rs` 里 `BIZ_TYPES` 的顺序（已按角色分组排好）。后端**没有**下发
- * 角色字典（`BIZ_TYPE_ROLES` 只在 Rust 里），所以这里按后端顺序平铺，不按中文名猜分组。
+ * 顺序就是后端 `schema.rs` 里 `BIZ_TYPES` 的顺序（已按角色分组排好）；`bizTypeRoles` /
+ * `roleLabels` 到位时按七组 `<optgroup>` 渲染，组序用下面的角色常量、组内顺序仍用
+ * 后端数组顺序（JSON 对象键序不可信）。缺角色字典就平铺——不手抄一份分组。
  * 失败时 `bizTypesFailed` 让选择框禁用并提示，绝不退回一份手抄表。
  */
 const {
   bizTypes: BIZ_TYPES,
   stockSubTypes: STOCK_SUB_TYPES,
+  bizTypeRoles: BIZ_TYPE_ROLES,
+  roleLabels: ROLE_LABELS,
   failed: bizTypesFailed,
   ensureLoaded: ensureBizTypes,
 } = useBizTypes();
+
+/**
+ * 七个角色组的**展示顺序**（常量，不是业务类型清单——成员仍来自后端）。
+ * 键与 `crates/voucher-core/src/db/schema.rs` 的 `BIZ_TYPE_ROLES` 值同源。
+ */
+const ROLE_ORDER = [
+  "revenue",
+  "cost",
+  "investment",
+  "expense",
+  "electricity",
+  "transfer",
+  "unclassified",
+] as const;
+
+interface BizTypeGroup {
+  role: string;
+  label: string;
+  items: string[];
+}
+
+/**
+ * 按角色分组；任何一种业务类型没有角色、或角色没有组名，就整体退回平铺
+ * （宁可平铺，也不许悄悄漏掉一个能选的值）。
+ */
+const bizTypeGroups = computed<BizTypeGroup[] | null>(() => {
+  const roles = BIZ_TYPE_ROLES.value;
+  const labels = ROLE_LABELS.value;
+  if (!Object.keys(roles).length || !Object.keys(labels).length) return null;
+
+  const groups: BizTypeGroup[] = [];
+  for (const role of ROLE_ORDER) {
+    const label = labels[role];
+    if (label) groups.push({ role, label, items: [] });
+  }
+  const byRole = new Map(groups.map((g) => [g.role, g]));
+  for (const t of BIZ_TYPES.value) {
+    const group = byRole.get(roles[t]);
+    if (!group) return null; // 未知角色 / 该业务类型没角色：整表平铺
+    group.items.push(t);
+  }
+  const filled = groups.filter((g) => g.items.length > 0);
+  return filled.length ? filled : null;
+});
 
 const loading = ref(false);
 const busy = ref(false);
@@ -607,7 +654,14 @@ onMounted(() => {
           <option v-else-if="!bizType" value="">
             请选择业务类型（共 {{ BIZ_TYPES.length }} 类）
           </option>
-          <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
+          <template v-if="bizTypeGroups">
+            <optgroup v-for="g in bizTypeGroups" :key="g.role" :label="g.label" :data-role="g.role">
+              <option v-for="t in g.items" :key="t" :value="t">{{ t }}</option>
+            </optgroup>
+          </template>
+          <template v-else>
+            <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
+          </template>
         </select>
       </label>
       <label v-if="isStock" class="sd-field">

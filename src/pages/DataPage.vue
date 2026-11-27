@@ -8,6 +8,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import FluentIcon from "../components/FluentIcon.vue";
+import PasteCopyButton from "../components/PasteCopyButton.vue";
 import VoucherEditor from "../components/voucher/VoucherEditor.vue";
 import { assetUrl } from "../api/asset";
 import {
@@ -1086,6 +1087,11 @@ watch(query, load);
           <FluentIcon name="print" :size="14" />
           <span>打印导出</span>
         </button>
+        <PasteCopyButton
+          table="documents"
+          label="复制单据模板"
+          hint="生成台账「3 单据」的粘贴模板：全部单据（单次上限 2000 行），无表头、制表符分隔"
+        />
         <button
           class="btn btn-icon"
           type="button"

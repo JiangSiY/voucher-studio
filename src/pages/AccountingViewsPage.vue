@@ -35,6 +35,7 @@ import {
 import DetailDrawer from "../components/DetailDrawer.vue";
 import EmptyState from "../components/EmptyState.vue";
 import FluentIcon from "../components/FluentIcon.vue";
+import PasteCopyButton from "../components/PasteCopyButton.vue";
 import { fmtAmount } from "../composables/format";
 
 type TabKey = "arap" | "pl" | "station";
@@ -404,6 +405,11 @@ onMounted(() => {
           <span>只看有发生额</span>
         </label>
         <span class="av-spacer" />
+        <PasteCopyButton
+          table="payments"
+          label="复制流水模板"
+          hint="生成台账「4 资金流水」的粘贴模板（无表头、制表符分隔）"
+        />
         <button class="btn btn-sm" type="button" :disabled="loading" @click="load()">
           <FluentIcon name="refresh" :size="14" />
           <span>刷新</span>

@@ -1684,6 +1684,39 @@ export interface AggregateTotals {
 export interface BizTypeList {
   bizTypes: string[];
   stockSubTypes: string[];
+  /**
+   * 业务类型 → 角色（21 项）。键是业务类型中文名，值是 `revenue` 等角色码。
+   * 缺这一项（旧后端）时界面平铺下拉，**不手抄一份分组**。
+   */
+  bizTypeRoles?: Record<string, string>;
+  /**
+   * 角色 → 组名（7 项：收入 / 项目成本 / 投资 / 期间费用 / 电费 / 不进损益 / 未分类）。
+   * 组头文案的唯一来源；组内成员顺序仍按 `bizTypes` 数组顺序（JSON 键序不可信）。
+   */
+  roleLabels?: Record<string, string>;
+}
+
+/** 台账粘贴模板里的一处问题：行号 **1 基**（1 = 第一条数据）、台账列名、原因 */
+export interface PasteProblem {
+  row: number;
+  column: string;
+  message: string;
+}
+
+/**
+ * `paste_render` 的返回（T1 单据 / T2 流水共用形状）。
+ *
+ * 两种形态互斥：可复制时给 `header` / `rows` / `rowCount` / `tsv`；
+ * 有问题时**不返回 `tsv`**（整批不导出），只给 `problems`——所以判别式是
+ * `problems?.length`，不是 `tsv === null`。
+ */
+export interface PasteRenderResult {
+  header: string[];
+  rows: string[][];
+  rowCount: number;
+  /** 制表符分隔、无表头、无尾随换行；有问题时缺省 */
+  tsv?: string;
+  problems?: PasteProblem[];
 }
 
 /**
@@ -2095,6 +2128,13 @@ export const api = {
   projectTypeList: () => invoke<DictOption[]>("project_type_list", {}),
   /** 业务类型 / 库存子类型白名单（真源在 Rust `schema.rs`，前端不手抄） */
   bizTypeList: () => invoke<BizTypeList>("biz_type_list", {}),
+  /**
+   * 台账粘贴模板：`table='documents'` 出 T1（3 单据）、`'payments'` 出 T2（4 资金流水）。
+   * 不传 `ids` 取全部（服务端上限 2000 行，超了报错不截断）；传空数组是非法入参。
+   * 有问题时整批不导出（返回里没有 `tsv`），界面按 `problems` 逐条提示。
+   */
+  pasteRender: (input: { table: "documents" | "payments"; ids?: string[] }) =>
+    invoke<PasteRenderResult>("paste_render", { ...input }),
 
   // ---- P3：电表与电费读数（电量 / 电费 / 分成只在 `v_meter_period` 里算，前端不重算） ----
   /** 电表列表：`readingCount` / `lastPeriod` 由服务层一条聚合给出（无 N+1） */
