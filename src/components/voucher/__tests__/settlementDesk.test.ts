@@ -22,6 +22,7 @@ import type {
 } from "../../../api/client";
 import { api } from "../../../api/client";
 import SettlementDesk from "../SettlementDesk.vue";
+import { resetBizTypes } from "../../../composables/bizTypes";
 
 vi.mock("../../../api/client", () => ({
   api: {
@@ -34,10 +35,45 @@ vi.mock("../../../api/client", () => ({
     paymentCreate: vi.fn(),
     settlementCreate: vi.fn(),
     settlementDelete: vi.fn(),
+    bizTypeList: vi.fn(),
   },
 }));
 
 const mockApi = vi.mocked(api);
+
+/** 后端 `biz_type_list` 的 21 值（顺序＝`schema.rs` 的 `BIZ_TYPES`，按角色分组排好）与 5 个库存子类型 */
+const BIZ_TYPES_21 = [
+  "工商业安装款",
+  "并网款",
+  "运维服务",
+  "材料",
+  "施工外包",
+  "上料",
+  "业务费",
+  "运费",
+  "合作方分成",
+  "自持电站建设",
+  "并网费用",
+  "电站运维成本",
+  "电站租金",
+  "职工薪酬",
+  "业务招待",
+  "车辆费用",
+  "施工意外险",
+  "其他报销",
+  "电费",
+  "往来款",
+  "未分类",
+];
+const STOCK_SUB_TYPES_5 = ["领用出库", "采购入库", "退货入库", "盘亏", "盘盈"];
+
+/** 选业务类型（默认不预填，必须显式选；空值后端白名单会拒） */
+async function pickBizType(
+  wrapper: Awaited<ReturnType<typeof mountDesk>>,
+  value: string,
+): Promise<void> {
+  await wrapper.find('select[data-field="biz-type"]').setValue(value);
+}
 
 function voucher(over: Partial<Voucher> = {}): Voucher {
   return {
@@ -161,6 +197,7 @@ function button(wrapper: Awaited<ReturnType<typeof mountDesk>>, text: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetBizTypes();
   mockDocs([]);
   mockApi.documentGet.mockResolvedValue(null as never);
   mockApi.documentUpdate.mockResolvedValue(null as never);
@@ -171,6 +208,10 @@ beforeEach(() => {
     settlements: [{ id: "S1" }],
   } as never);
   mockApi.settlementCreate.mockResolvedValue({ id: "S-NEW" } as never);
+  mockApi.bizTypeList.mockResolvedValue({
+    bizTypes: BIZ_TYPES_21,
+    stockSubTypes: STOCK_SUB_TYPES_5,
+  } as never);
 });
 
 describe("候选单据", () => {
@@ -304,13 +345,14 @@ describe("落库与撤销", () => {
     mockApi.documentCreate.mockResolvedValue(detailOf(created) as never);
 
     const wrapper = await mountDesk();
+    await pickBizType(wrapper, "工商业安装款");
     await button(wrapper, "新建单据并核销").trigger("click");
     await flushPromises();
 
     expect(mockApi.documentCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         direction: "receivable",
-        bizType: "业务",
+        bizType: "工商业安装款",
         amountCents: 100_000,
         voucherId: 1,
         docDate: "2026-11-26",
@@ -470,6 +512,7 @@ describe("一凭证一笔收付款（唯一索引 idx_payments_voucher）", () =
     mockApi.documentCreate.mockResolvedValue(detailOf(created) as never);
 
     const wrapper = await mountDesk();
+    await pickBizType(wrapper, "材料");
     await button(wrapper, "新建单据并核销").trigger("click");
     await flushPromises();
 
@@ -740,5 +783,70 @@ describe("按凭证取行（#110 同类残留：全表 500 条截断会误报「
       ([filter]) => filter?.voucherId === 1,
     );
     expect(voucherCalls.length).toBeGreaterThanOrEqual(2); // 初次 + 落库后刷新
+  });
+});
+
+describe("业务类型 21 值（P5-h：白名单只从后端取）", () => {
+  it("字典返回 21 值 → 下拉正好 21 项（含台账新分类）", async () => {
+    const wrapper = await mountDesk();
+    const options = wrapper.findAll('select[data-field="biz-type"] option');
+    // 21 个真实选项 + 「请选择业务类型」占位一项
+    expect(options).toHaveLength(22);
+    const values = options.map((o) => o.attributes("value"));
+    expect(values).toContain("自持电站建设");
+    expect(values).toContain("职工薪酬");
+    expect(values).toContain("未分类");
+    expect(values).toContain("业务费"); // 旧「业务」已改名
+    expect(values).not.toContain("业务");
+  });
+
+  it("库存子类型只在方向为 stock 时出现", async () => {
+    const wrapper = await mountDesk();
+    expect(wrapper.find('select[data-field="sub-type"]').exists()).toBe(false);
+
+    await wrapper.find('select[data-field="direction"]').setValue("stock");
+    const sub = wrapper.find('select[data-field="sub-type"]');
+    expect(sub.exists()).toBe(true);
+    expect(sub.findAll("option").map((o) => o.attributes("value"))).toEqual([
+      "",
+      ...STOCK_SUB_TYPES_5,
+    ]);
+    // 库存方向没有收付款/核销动作
+    expect(wrapper.findAll("button").map((b) => b.text())).toContain("新建库存单（不核销）");
+    expect(wrapper.findAll("button").map((b) => b.text())).not.toContain("确认核销");
+
+    await wrapper.find('select[data-field="direction"]').setValue("receivable");
+    expect(wrapper.find('select[data-field="sub-type"]').exists()).toBe(false);
+  });
+
+  it("字典取不到 → 两个下拉都禁用、没有任何手抄项，提交被拦", async () => {
+    mockApi.bizTypeList.mockRejectedValue(new Error("biz_type_list 不可用"));
+    const wrapper = await mountDesk();
+
+    const biz = wrapper.find('select[data-field="biz-type"]');
+    expect(biz.attributes("disabled")).toBeDefined();
+    const options = biz.findAll("option");
+    expect(options).toHaveLength(1);
+    expect(options[0].text()).toBe("业务类型未取到");
+
+    await button(wrapper, "新建单据并核销").trigger("click");
+    await flushPromises();
+    expect(mockApi.documentCreate).not.toHaveBeenCalled();
+    expect(wrapper.find(".sd-msg-bad").text()).toContain("请选择业务类型");
+  });
+
+  it("选「自持电站建设」→ 原样带给 document_create（新分类不再是死角）", async () => {
+    const created = docView({ id: "NEW-INV", voucherId: 1, amountCents: 100_000 });
+    mockApi.documentCreate.mockResolvedValue(detailOf(created) as never);
+
+    const wrapper = await mountDesk();
+    await pickBizType(wrapper, "自持电站建设");
+    await button(wrapper, "新建单据并核销").trigger("click");
+    await flushPromises();
+
+    expect(mockApi.documentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ bizType: "自持电站建设", direction: "receivable" }),
+    );
+    expect(wrapper.find(".sd-msg-ok").text()).toContain("已建单 NEW-INV");
   });
 });

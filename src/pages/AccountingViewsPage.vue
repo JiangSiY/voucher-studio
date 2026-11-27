@@ -5,7 +5,7 @@
  * 定位：**纯只读**的「读业务事实」页；写口径的业务（建单/核销/投影）不在这里。
  * 数据来源（5 条命令，金额与口径全部由后端算，前端零推导）：
  * - `counterparty_arap_list` → 往来对象应收应付（余额 + 本期发生额）
- * - `project_pl_list`       → 项目收入/成本/毛利（收入**只含工程款/并网款**）
+ * - `project_pl_list`       → 项目收入/成本/毛利（收入**只含「收入」角色的业务类型**）
  * - `station_cash_list`     → 电站电费应收/已收/缺口与现金流
  * - `meter_period_list`     → 电表读数（计量侧）：表号 / 期间 / 电量 / 电费 / 分成（P3 真数据）
  * - `aggregate_totals`      → 未挂对象/未挂项目单据张数与净额合计（底部必须显式可见）
@@ -51,7 +51,11 @@ const PERIODS: { key: PeriodKey; label: string }[] = [
 
 const TABS: { key: TabKey; label: string; hint: string }[] = [
   { key: "arap", label: "往来应收应付", hint: "按往来对象看应收/应付与未结余额" },
-  { key: "pl", label: "项目毛利", hint: "收入只含工程款/并网款；电费不进这里（见电站电费）" },
+  {
+    key: "pl",
+    label: "项目毛利",
+    hint: "收入只含「收入」角色的业务类型；电费不进这里（见电站电费）",
+  },
   {
     key: "station",
     label: "电站电费",
@@ -545,7 +549,7 @@ onMounted(() => {
         "
         :desc="
           tab === 'pl'
-            ? '项目毛利只统计工程款/并网款收入与成本类单据；电费请看「电站电费」。'
+            ? '项目毛利只统计「收入」角色的业务类型与「项目成本」角色单据；电费请看「电站电费」。'
             : '换一个期间或去掉筛选再试。'
         "
       />
@@ -658,7 +662,7 @@ onMounted(() => {
       <template v-else-if="drawerRow && tab === 'pl'">
         <dl class="av-dl">
           <div>
-            <dt>收入（工程款/并网款）</dt>
+            <dt>收入（「收入」角色的业务类型）</dt>
             <dd>{{ money((drawerRow as PlRow).revenueCents) }}</dd>
           </div>
           <div>

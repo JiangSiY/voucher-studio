@@ -50,8 +50,19 @@ const props = defineProps<{
 
 const emit = defineEmits<{ changed: [] }>();
 
-/** 业务类型白名单（后端下发；失败时 `bizTypesFailed` 让选择框禁用并提示） */
-const { bizTypes: BIZ_TYPES, failed: bizTypesFailed, ensureLoaded: ensureBizTypes } = useBizTypes();
+/**
+ * 业务类型 / 库存子类型白名单（后端 `biz_type_list` 下发；21 值 + 5 子类型）。
+ *
+ * 顺序就是后端 `schema.rs` 里 `BIZ_TYPES` 的顺序（已按角色分组排好）。后端**没有**下发
+ * 角色字典（`BIZ_TYPE_ROLES` 只在 Rust 里），所以这里按后端顺序平铺，不按中文名猜分组。
+ * 失败时 `bizTypesFailed` 让选择框禁用并提示，绝不退回一份手抄表。
+ */
+const {
+  bizTypes: BIZ_TYPES,
+  stockSubTypes: STOCK_SUB_TYPES,
+  failed: bizTypesFailed,
+  ensureLoaded: ensureBizTypes,
+} = useBizTypes();
 
 const loading = ref(false);
 const busy = ref(false);
@@ -65,11 +76,14 @@ const docs = ref<DocumentView[]>([]);
 const payments = ref<PaymentView[]>([]);
 /** 本凭证对应单据的详情（含核销明细，撤销核销要行 id） */
 const ownDetail = ref<DocumentDetail | null>(null);
-const direction = ref<"receivable" | "payable">(
+const direction = ref<"receivable" | "payable" | "stock">(
   props.voucher.tags?.includes("支出") ? "payable" : "receivable",
 );
 const amountText = ref(centsToYuanInput(props.voucher.amountCents ?? 0));
-const bizType = ref("业务");
+/** 业务类型：**不预填**。预填一个旧词表里的默认值，会让人不看就提交，改词表时还会撞 CHECK。 */
+const bizType = ref("");
+/** 库存子类型（仅 `direction='stock'` 时出现） */
+const subType = ref("");
 /** 候选单据的本次核销金额（元，输入框原文，按 docId 存） */
 const allocs = ref<Record<string, string>>({});
 const revoking = ref("");
@@ -81,6 +95,13 @@ const adjReasonText = ref("");
 const adjBusy = ref(false);
 
 const isPayable = computed(() => direction.value === "payable");
+/** 库存单：只建单、不收付款、不核销（库存没有「结清」概念） */
+const isStock = computed(() => direction.value === "stock");
+
+/** 业务类型没选时不许提交（空值会被后端白名单拒绝，前端先说清楚） */
+const bizTypeError = computed(() => (bizType.value ? "" : "请选择业务类型"));
+/** 库存单必须选子类型，非 stock 方向不要求 */
+const subTypeError = computed(() => (isStock.value && !subType.value ? "请选择库存子类型" : ""));
 
 /**
  * 本凭证已挂的收付款。一张凭证最多挂一笔（唯一索引），二次核销只能在它上面追加核销，
@@ -285,6 +306,10 @@ async function load(): Promise<void> {
 /** 确认核销：没挂款时录一笔收付款（同事务核销），已挂款时在那笔款上追加核销 */
 async function settle(): Promise<void> {
   clearMessages();
+  if (isStock.value) {
+    error.value = "库存单没有收付款，不需要核销";
+    return;
+  }
   if (!ownPayment.value && amountError.value) {
     error.value = amountError.value;
     return;
@@ -332,6 +357,10 @@ async function settle(): Promise<void> {
 /** 给本凭证建一张单据，并立刻全额核销（首次使用核销台的快路径） */
 async function createDocAndSettle(): Promise<void> {
   clearMessages();
+  if (bizTypeError.value) {
+    error.value = bizTypeError.value;
+    return;
+  }
   if (!ownPayment.value && amountError.value) {
     error.value = amountError.value;
     return;
@@ -398,11 +427,54 @@ async function revoke(row: Settlement): Promise<void> {
   }
 }
 
+/**
+ * 建一张库存单（`direction='stock'`）：不录收付款、不核销。
+ *
+ * 库存单没有「结清」概念，所以这条路径只调 `document_create`；子类型只在 stock 方向出现，可选值同样来自后端白名单
+ * （这里不列名字，避免又变成一份手抄副本）。
+ */
+async function createStockDoc(): Promise<void> {
+  clearMessages();
+  if (bizTypeError.value) {
+    error.value = bizTypeError.value;
+    return;
+  }
+  if (subTypeError.value) {
+    error.value = subTypeError.value;
+    return;
+  }
+  const cents = parsedAmount.value;
+  if (cents <= 0) {
+    error.value = "库存单金额需大于 0";
+    return;
+  }
+  busy.value = true;
+  try {
+    const detail = await api.documentCreate({
+      direction: "stock",
+      bizType: bizType.value,
+      subType: subType.value,
+      docDate: dateOf(props.voucher.voucherDate),
+      amountCents: cents,
+      voucherId: props.voucher.id,
+      note: props.voucher.voucherNo ? `凭证 ${props.voucher.voucherNo}` : "",
+    });
+    notice.value = `已建库存单 ${detail.document.id}（${subType.value}，不核销）`;
+    await load();
+    emit("changed");
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
 function resetForm(): void {
   clearMessages();
   allocs.value = {};
   amountText.value = centsToYuanInput(props.voucher.amountCents ?? 0);
   direction.value = props.voucher.tags?.includes("支出") ? "payable" : "receivable";
+  subType.value = "";
 }
 
 /** 折叠/展开调整额：每次展开都用服务端当前值重填，避免残留上次输入 */
@@ -484,7 +556,13 @@ onMounted(() => {
   <section class="sd fluent-panel" :class="{ 'sd-dense': props.dense }">
     <header class="sd-head">
       <strong class="sd-title">核销台</strong>
-      <span class="sd-sub">{{ isPayable ? "付款 → 核销应付单" : "收款 → 核销应收单" }}</span>
+      <span class="sd-sub">{{
+        isStock
+          ? "库存单（出入库，只建单不核销）"
+          : isPayable
+            ? "付款 → 核销应付单"
+            : "收款 → 核销应收单"
+      }}</span>
       <span class="sd-own" :title="ownDoc ? '本凭证已建单据' : '本凭证还没建单据'">
         {{ ownDoc ? `单据 ${ownDoc.document.id}` : "未建单据" }}
       </span>
@@ -496,13 +574,16 @@ onMounted(() => {
     <div class="sd-grid">
       <label class="sd-field">
         <span class="sd-label">方向</span>
-        <select v-model="direction" class="input" :disabled="!!ownPayment">
+        <select v-model="direction" class="input" data-field="direction" :disabled="!!ownPayment">
           <option value="receivable">收款（核销应收）</option>
           <option value="payable">付款（核销应付）</option>
+          <option value="stock">库存（只建单，不核销）</option>
         </select>
       </label>
       <label class="sd-field">
-        <span class="sd-label">本次{{ isPayable ? "付款" : "收款" }}金额</span>
+        <span class="sd-label">{{
+          isStock ? "库存金额" : `本次${isPayable ? "付款" : "收款"}金额`
+        }}</span>
         <input
           v-model="amountText"
           class="input"
@@ -518,11 +599,31 @@ onMounted(() => {
         <select
           v-model="bizType"
           class="input"
+          data-field="biz-type"
           :disabled="bizTypesFailed || BIZ_TYPES.length === 0"
           :title="bizTypesFailed ? '业务类型白名单没取到（biz_type_list 失败），先点刷新重试' : ''"
         >
           <option v-if="BIZ_TYPES.length === 0" value="">业务类型未取到</option>
+          <option v-else-if="!bizType" value="">
+            请选择业务类型（共 {{ BIZ_TYPES.length }} 类）
+          </option>
           <option v-for="t in BIZ_TYPES" :key="t" :value="t">{{ t }}</option>
+        </select>
+      </label>
+      <label v-if="isStock" class="sd-field">
+        <span class="sd-label">库存子类型</span>
+        <select
+          v-model="subType"
+          class="input"
+          data-field="sub-type"
+          :disabled="bizTypesFailed || STOCK_SUB_TYPES.length === 0"
+          :title="bizTypesFailed ? '库存子类型没取到（biz_type_list 失败），先点刷新重试' : ''"
+        >
+          <option v-if="STOCK_SUB_TYPES.length === 0" value="">子类型未取到</option>
+          <option v-else-if="!subType" value="">
+            请选择子类型（{{ STOCK_SUB_TYPES.length }} 种）
+          </option>
+          <option v-for="s in STOCK_SUB_TYPES" :key="s" :value="s">{{ s }}</option>
         </select>
       </label>
     </div>
@@ -537,7 +638,7 @@ onMounted(() => {
       <span class="sd-own-pay-hint">一张凭证最多挂一笔收付款，核销直接记在这笔款上</span>
     </p>
 
-    <p class="sd-balance" :class="{ 'sd-balance-bad': overAllocated }">
+    <p v-if="!isStock" class="sd-balance" :class="{ 'sd-balance-bad': overAllocated }">
       <span
         >已分配 <b>{{ yuan(allocatedCents) }}</b></span
       >
@@ -547,7 +648,7 @@ onMounted(() => {
       <span v-if="overAllocated" class="sd-over">超额，请调低分配或提高本次金额</span>
     </p>
 
-    <div class="sd-adj">
+    <div v-if="!isStock" class="sd-adj">
       <div class="sd-adj-head">
         <strong class="sd-adj-title">调整额</strong>
         <span class="sd-adj-value" :title="adjDoc?.adjReason || '未填原因'">
@@ -617,7 +718,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="sd-actions">
+    <div v-if="!isStock" class="sd-actions">
       <button class="btn btn-sm" type="button" :disabled="busy || loading" @click="autoMatch">
         自动匹配
       </button>
@@ -641,7 +742,19 @@ onMounted(() => {
       <span v-if="loading" class="sd-hint">加载中…</span>
     </div>
 
-    <table class="sd-table">
+    <div v-if="isStock" class="sd-actions">
+      <button
+        class="btn btn-sm btn-primary"
+        type="button"
+        :disabled="busy || loading"
+        @click="createStockDoc"
+      >
+        新建库存单（不核销）
+      </button>
+      <span class="sd-hint">库存单只记出入库金额，不产生收付款与核销</span>
+    </div>
+
+    <table v-if="!isStock" class="sd-table">
       <caption class="sd-caption">
         候选单据（{{
           candidates.length
@@ -691,7 +804,7 @@ onMounted(() => {
       </tbody>
     </table>
 
-    <div class="sd-settled">
+    <div v-if="!isStock" class="sd-settled">
       <h4 class="sd-h4">已核销明细</h4>
       <p v-if="!ownDoc" class="sd-empty">本凭证还没建单据，暂无核销记录</p>
       <p v-else-if="!ownSettlements.length" class="sd-empty">还没有核销记录</p>

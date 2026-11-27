@@ -1622,7 +1622,7 @@ export interface PlFilter {
   limit?: number;
 }
 
-/** 项目毛利一行（`project_pl_list`）：收入只含工程款/并网款，电费不进这里 */
+/** 项目毛利一行（`project_pl_list`）：收入只含「收入」角色的业务类型，电费不进这里 */
 export interface PlRow {
   projectCode: string;
   projectName: string;
