@@ -131,9 +131,12 @@ fn documents_render_seventeen_columns_starting_with_date() {
     assert_eq!(row[0], "2026/11/01", "首列是日期（第 2 列），不是单据号");
     assert_eq!(row[1], "应收", "类型 ← direction");
     assert_eq!(row[2], "工商业安装款", "分类 ← biz_type（本版直传）");
-    assert_eq!(row[3], "", "去向：软件没有这个字段，留空");
+    assert_eq!(
+        row[3], "公司费用",
+        "去向：应收一律公司费用（2026-11-27 口径）"
+    );
     assert_eq!(row[4], "1234.56");
-    assert_eq!(row[5], "", "摘要：documents 没有描述列，留空不拿 note 顶替");
+    assert_eq!(row[5], "粘贴测试", "摘要 ← documents.note");
     assert_eq!(row[6], "组件");
     assert_eq!(row[7], "12", "数量 12.0 → 12");
     assert_eq!(row[8], "块");
@@ -144,7 +147,7 @@ fn documents_render_seventeen_columns_starting_with_date() {
     assert_eq!(row[13], "抹零");
     assert_eq!(row[14], "已记账", "有凭证号即已记账");
     assert_eq!(row[15], "记-001");
-    assert_eq!(row[16], "粘贴测试");
+    assert_eq!(row[16], "", "备注留空——note 已填在摘要列，一个字段只填一处");
     assert!(table.problems.is_empty(), "{:?}", table.problems);
 }
 
@@ -521,8 +524,8 @@ fn t1_note_with_newline_blocks_export() {
         table
             .problems
             .iter()
-            .any(|p| p.column == "备注" && p.message.contains("制表符或换行")),
-        "备注里的换行应进 problems：{:?}",
+            .any(|p| p.column == "摘要" && p.message.contains("制表符或换行")),
+        "摘要（note）里的换行应进 problems：{:?}",
         table.problems
     );
     assert!(table.to_tsv().is_err());
@@ -575,4 +578,172 @@ fn t1_quantity_float_tail_is_trimmed_to_three_decimals() {
     let quantity = &row[7];
     assert_eq!(quantity, "0.3", "浮点尾巴应收成 0.3，实际 {quantity:?}");
     assert!(table.problems.is_empty(), "{:?}", table.problems);
+}
+
+// ---------------------------------------------------------------------------
+// t85（P5-g）：T1 列 7 摘要 ← documents.note；列 18 备注留空；列 5 去向按方向/子类型推
+// ---------------------------------------------------------------------------
+
+/// ① 有备注 → 第 7 列出该文本、第 18 列空（一个字段只填一处）。
+#[test]
+fn t1_summary_column_carries_note_and_remark_column_stays_empty() {
+    let (_dir, ctx) = test_ctx();
+    let input = DocumentInput {
+        note: "津桓 11 月安装款".to_string(),
+        ..doc_input("receivable", "工商业安装款", "2026-11-01", 100_000)
+    };
+    ctx.db
+        .with_conn(|conn| documents::create(conn, &input))
+        .expect("建单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    let row = &table.rows[0];
+    assert_eq!(row[5], "津桓 11 月安装款", "列 7 摘要 ← documents.note");
+    assert_eq!(row[16], "", "列 18 备注留空");
+    assert!(table.problems.is_empty(), "{:?}", table.problems);
+}
+
+/// ② 无备注 → 第 7 列空串（不出 `None`/`null`）。
+#[test]
+fn t1_summary_is_empty_string_when_note_is_empty() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| {
+            documents::create(conn, &doc_input("payable", "材料", "2026-11-03", 50_000))
+        })
+        .expect("建单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    let row = &table.rows[0];
+    assert_eq!(row[5], "", "无备注时摘要列是空串");
+    assert!(
+        !row[5].contains("None") && !row[5].contains("null"),
+        "{row:?}"
+    );
+    assert_eq!(row[16], "", "备注列同样留空");
+}
+
+fn stock_doc_input(sub_type: &str, material: &str, amount_cents: i64) -> DocumentInput {
+    DocumentInput {
+        sub_type: Some(sub_type.to_string()),
+        material_name: material.to_string(),
+        ..doc_input("stock", "材料", "2026-11-05", amount_cents)
+    }
+}
+
+fn row_of(table: &voucher_core::services::paste::PasteTable, material: &str) -> Vec<String> {
+    table
+        .rows
+        .iter()
+        .find(|row| row[6] == material)
+        .unwrap_or_else(|| panic!("没找到物料「{material}」的行：{:?}", table.rows))
+        .clone()
+}
+
+/// ③ 领用出库 / 盘亏 → 去向「出库」。
+#[test]
+fn t1_stock_out_subtypes_render_outbound_destination() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| {
+            documents::create(conn, &stock_doc_input("领用出库", "出库电缆", 10_000))?;
+            documents::create(conn, &stock_doc_input("盘亏", "盘亏电缆", 20_000))
+        })
+        .expect("建两张出库单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    assert_eq!(row_of(&table, "出库电缆")[3], "出库", "领用出库 → 出库");
+    assert_eq!(row_of(&table, "盘亏电缆")[3], "出库", "盘亏 → 出库");
+}
+
+/// ④ 采购入库 / 退货入库 / 盘盈 → 去向「入库」。
+#[test]
+fn t1_stock_in_subtypes_render_inbound_destination() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| {
+            documents::create(conn, &stock_doc_input("采购入库", "入库电缆", 10_000))?;
+            documents::create(conn, &stock_doc_input("退货入库", "退库电缆", 20_000))?;
+            documents::create(conn, &stock_doc_input("盘盈", "盘盈电缆", 30_000))
+        })
+        .expect("建三张入库单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    for material in ["入库电缆", "退库电缆", "盘盈电缆"] {
+        assert_eq!(row_of(&table, material)[3], "入库", "{material} 应去入库");
+    }
+}
+
+/// ⑤ 应收与应付各一条 → 去向都是「公司费用」（用户 2026-11-27 拍板，含应收）。
+#[test]
+fn t1_receivable_and_payable_render_company_expense_destination() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| {
+            let mut receivable = doc_input("receivable", "工商业安装款", "2026-11-01", 100_000);
+            receivable.material_name = "应收物料".to_string();
+            documents::create(conn, &receivable)?;
+            let mut payable = doc_input("payable", "材料", "2026-11-02", 60_000);
+            payable.material_name = "应付物料".to_string();
+            documents::create(conn, &payable)
+        })
+        .expect("建应收应付各一张");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    assert_eq!(row_of(&table, "应收物料")[3], "公司费用", "应收 → 公司费用");
+    assert_eq!(row_of(&table, "应付物料")[3], "公司费用", "应付 → 公司费用");
+}
+
+/// ⑥ 库存单据子类型为空 → 去向进 problems 且整批拒出（不猜一个去向）。
+#[test]
+fn t1_stock_without_sub_type_blocks_export() {
+    let (_dir, ctx) = test_ctx();
+    let doc = ctx
+        .db
+        .with_conn(|conn| {
+            documents::create(conn, &stock_doc_input("采购入库", "无类型电缆", 10_000))
+        })
+        .expect("先建合法库存单");
+    // 直插把子类型置 NULL，绕开服务层「stock 必须有子类型」的写入校验——
+    // 历史脏数据/手工改库正是这个形状（CHECK 允许 NULL，不允许空串），导出这层必须自己挡住。
+    ctx.db
+        .with_conn(|conn| {
+            let doc = doc.clone();
+            conn.execute(
+                "UPDATE documents SET sub_type = NULL WHERE id = ?1",
+                [&doc.id],
+            )?;
+            Ok(())
+        })
+        .expect("清空子类型");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    assert!(
+        table
+            .problems
+            .iter()
+            .any(|p| p.column == "去向" && p.message.contains("缺少子类型")),
+        "库存无子类型应进去向 problems：{:?}",
+        table.problems
+    );
+    let err = table.to_tsv().unwrap_err();
+    assert!(err.to_string().contains("去向"), "{err}");
 }

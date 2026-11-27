@@ -145,6 +145,29 @@ pub fn biz_type_to_category(biz_type: &str) -> &str {
         .map_or(biz_type, |(_, ledger)| *ledger)
 }
 
+/// 台账 T1 列 5「去向」：库存按子类型分出入库，应收应付一律「公司费用」。
+///
+/// 用户 2026-11-27 拍板：**应收应付一律填「公司费用」**（台账这一列只有
+/// 出库/入库/公司费用 三个选项，没有「客户回款」之类的分类，别自己加）。
+/// 库存单据的子类型为空或不在 5 值内时**不猜**——返回 Err 让调用方记 problems，
+/// 猜错一个「出库」比空着更糟（台账不会替你校正）。
+fn dest_cell(direction: &str, sub_type: Option<&str>) -> std::result::Result<&'static str, String> {
+    match direction {
+        "stock" => match sub_type {
+            Some("领用出库") | Some("盘亏") => Ok("出库"),
+            Some("采购入库") | Some("退货入库") | Some("盘盈") => Ok("入库"),
+            Some(other) => Err(format!(
+                "库存单据的子类型「{other}」不在 5 值白名单（领用出库/采购入库/退货入库/盘亏/盘盈）内，无法推断去向"
+            )),
+            None => Err("库存单据缺少子类型（领用出库/采购入库/退货入库/盘亏/盘盈），无法推断去向".to_string()),
+        },
+        "receivable" | "payable" => Ok("公司费用"),
+        other => Err(format!(
+            "方向「{other}」不在 应收/应付/仓库 之内，无法推断去向"
+        )),
+    }
+}
+
 /// `direction` → 台账「4 资金流水·方向」（收 / 付）。
 fn payment_direction_to_flow(direction: &str) -> Option<&'static str> {
     match direction {
@@ -318,8 +341,18 @@ pub fn render_documents(conn: &Connection, filter: &DocumentFilter) -> Result<Pa
         }
         row.push(category.to_string());
 
-        // 列 5 去向：软件三表没有这个字段（台账里是「收入/支出/库存」的用途标记），留空由人填。
-        row.push(String::new());
+        // 列 5 去向：库存按子类型分出入库，应收应付一律「公司费用」（用户 2026-11-27 拍板）。
+        match dest_cell(&doc.direction, doc.sub_type.as_deref()) {
+            Ok(cell) => row.push(cell.to_string()),
+            Err(message) => {
+                table.problems.push(PasteProblem {
+                    row: row_no,
+                    column: "去向",
+                    message,
+                });
+                row.push(String::new());
+            }
+        }
 
         // 列 6 单据金额
         if doc.amount_cents <= 0 {
@@ -334,8 +367,8 @@ pub fn render_documents(conn: &Connection, filter: &DocumentFilter) -> Result<Pa
         }
         row.push(format_cents(doc.amount_cents));
 
-        // 列 7 摘要：documents 表没有「摘要/描述」列，留空（备注在列 18），不拿 note 顶替。
-        row.push(String::new());
+        // 列 7 摘要 ← documents.note（用户口径：软件里唯一的长文本字段用备注填）。
+        row.push(doc.note.clone());
 
         // 列 8 物料名称
         row.push(doc.material_name.clone());
@@ -406,8 +439,8 @@ pub fn render_documents(conn: &Connection, filter: &DocumentFilter) -> Result<Pa
         // 列 17 凭证号
         row.push(doc.gl_voucher_no.clone());
 
-        // 列 18 备注
-        row.push(doc.note.clone());
+        // 列 18 备注：留空——摘要已经用了 note，同一字段只填一处（否则台账里分不清哪条是原始记录）。
+        row.push(String::new());
 
         debug_assert_eq!(row.len(), DOC_COLUMNS.len());
         table.rows.push(row);
