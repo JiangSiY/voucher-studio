@@ -132,7 +132,7 @@ fn insert_voucher(ctx: &CoreContext, voucher_no: &str) -> i64 {
 #[test]
 fn counterparty_arap_reports_unsettled_and_totals_agree() {
     let (_dir, ctx) = ctx();
-    let doc = create_doc(&ctx, "receivable", "工程款", 100_000);
+    let doc = create_doc(&ctx, "receivable", "工商业安装款", 100_000);
     create_payment_with_settlement(&ctx, "in", 100_000, &doc, 60_000);
 
     let rows = call(&ctx, "counterparty_arap_list", json!({})).expect("ARAP 列表失败");
@@ -166,7 +166,7 @@ fn counterparty_arap_reports_unsettled_and_totals_agree() {
 #[test]
 fn project_pl_excludes_electricity_and_reports_gross_profit() {
     let (_dir, ctx) = ctx();
-    create_doc(&ctx, "receivable", "工程款", 100_000);
+    create_doc(&ctx, "receivable", "工商业安装款", 100_000);
     create_doc(&ctx, "payable", "材料", 60_000);
     // 电费不进项目收入（方案 Q2 的拍板结论），单独进电站页
     create_doc(&ctx, "receivable", "电费", 50_000);
@@ -233,16 +233,30 @@ fn biz_type_list_exposes_backend_whitelist() {
     let out = call(&ctx, "biz_type_list", json!({})).expect("白名单下发失败");
 
     let biz = out["bizTypes"].as_array().expect("bizTypes 应为数组");
-    assert_eq!(biz.len(), 8, "biz_type CHECK 是八值");
+    // P5-c（2026-11-27 用户拍板）：8 值 → 台账 21 分类，命令层下发必须与 schema 白名单同源。
+    assert_eq!(biz.len(), 21, "biz_type CHECK 已扩到 21 值");
     for expected in [
-        "工程款",
+        "工商业安装款",
         "并网款",
+        "运维服务",
         "材料",
-        "施工",
-        "业务",
-        "运输",
+        "施工外包",
         "上料",
+        "业务费",
+        "运费",
+        "合作方分成",
+        "自持电站建设",
+        "并网费用",
+        "电站运维成本",
+        "电站租金",
+        "职工薪酬",
+        "业务招待",
+        "车辆费用",
+        "施工意外险",
+        "其他报销",
         "电费",
+        "往来款",
+        "未分类",
     ] {
         assert!(biz.iter().any(|v| v == expected), "缺 bizType {expected}");
     }
@@ -266,7 +280,7 @@ fn document_list_filters_by_voucher_id() {
         "document_create",
         json!({
             "direction": "receivable",
-            "bizType": "工程款",
+            "bizType": "工商业安装款",
             "docDate": "2026-11-01",
             "partyCode": "01-001",
             "amountCents": 10_000,
@@ -305,7 +319,7 @@ fn document_list_filters_by_voucher_id() {
 fn payment_list_filters_by_voucher_id() {
     let (_dir, ctx) = ctx();
     let voucher_id = insert_voucher(&ctx, "V-P2-0002");
-    let doc = create_doc(&ctx, "receivable", "工程款", 10_000);
+    let doc = create_doc(&ctx, "receivable", "工商业安装款", 10_000);
 
     let attached = call(
         &ctx,
@@ -419,7 +433,7 @@ fn arap_row_carries_category_label_consistent_with_code() {
         "document_create",
         json!({
             "direction": "receivable",
-            "bizType": "工程款",
+            "bizType": "工商业安装款",
             "docDate": "2026-11-01",
             "partyCode": "01-001",
             "amountCents": 10_000,
@@ -431,7 +445,7 @@ fn arap_row_carries_category_label_consistent_with_code() {
         "document_create",
         json!({
             "direction": "receivable",
-            "bizType": "工程款",
+            "bizType": "工商业安装款",
             "docDate": "2026-11-01",
             "partyCode": "02-001",
             "amountCents": 20_000,
@@ -482,7 +496,7 @@ fn project_pl_filters_by_type_code_and_excludes_other_types() {
             "document_create",
             json!({
                 "direction": "receivable",
-                "bizType": "工程款",
+                "bizType": "工商业安装款",
                 "docDate": "2026-11-01",
                 "partyCode": "01-001",
                 "projectCode": project,
@@ -525,7 +539,7 @@ fn counterparty_arap_filters_by_category() {
             "document_create",
             json!({
                 "direction": "receivable",
-                "bizType": "工程款",
+                "bizType": "工商业安装款",
                 "docDate": "2026-11-01",
                 "partyCode": party,
                 "amountCents": 10_000,

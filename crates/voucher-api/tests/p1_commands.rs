@@ -71,7 +71,7 @@ fn s(v: &Value) -> &str {
 fn receivable_doc(amount_cents: i64) -> Value {
     json!({
         "direction": "receivable",
-        "bizType": "工程款",
+        "bizType": "工商业安装款",
         "docDate": "2026-11-26",
         "partyCode": "01-001",
         "projectCode": "GY-2026-001",
@@ -416,7 +416,7 @@ fn bad_input_maps_to_invalid_not_db_error() {
         &ctx,
         "document_create",
         json!({
-            "direction":"sideways","bizType":"工程款","docDate":"2026-11-26",
+            "direction":"sideways","bizType":"工商业安装款","docDate":"2026-11-26",
             "partyCode":"01-001","projectCode":"GY-2026-001","amountCents":1000,
         }),
     )
