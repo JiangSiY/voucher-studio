@@ -41,10 +41,20 @@ fn seed_doc(
 
 /// 建一张「库存」单据（采购入库），用来验证先例不把库存混进工程款。
 fn seed_stock_doc(ctx: &voucher_core::CoreContext, party_code: &str, amount_cents: i64) {
+    seed_stock_doc_with(ctx, party_code, amount_cents, "采购入库");
+}
+
+/// 库存单据的可配置版本：用来证明 5 个库存子类型在「先例」里同等计入。
+fn seed_stock_doc_with(
+    ctx: &voucher_core::CoreContext,
+    party_code: &str,
+    amount_cents: i64,
+    sub_type: &str,
+) {
     let input = DocumentInput {
         direction: "stock".to_string(),
         biz_type: "材料".to_string(),
-        sub_type: Some("采购入库".to_string()),
+        sub_type: Some(sub_type.to_string()),
         doc_date: "2026-03-02".to_string(),
         party_code: party_code.to_string(),
         amount_cents,
@@ -295,20 +305,39 @@ fn precedent_three_samples_inside_range_passes_and_bounds_are_inclusive() {
 }
 
 #[test]
-fn precedent_ignores_stock_documents_and_other_biz_types() {
+fn precedent_counts_stock_documents_and_keeps_biz_types_apart() {
     let (_dir, ctx) = test_ctx();
-    // 库存两笔 + 同往来不同业务类型两笔：都不该算进「工程款」的先例
-    seed_stock_doc(&ctx, "98-901", 900_000);
-    seed_stock_doc(&ctx, "98-901", 950_000);
+    // 同一往来：库存两笔「材料」+ 应收一笔「材料」+ 应收两笔「工程款」
+    // 两笔库存故意取不同子类型：先例只看 biz_type，5 个子类型同等计入
+    seed_stock_doc_with(&ctx, "98-901", 900_000, "领用出库");
+    seed_stock_doc_with(&ctx, "98-901", 950_000, "盘盈");
     seed_doc(&ctx, "98-901", 300_000, "材料");
-    seed_doc(&ctx, "98-901", 310_000, "材料");
+    seed_doc(&ctx, "98-901", 310_000, "工程款");
     seed_doc(&ctx, "98-901", 100_000, "工程款");
+    // 库存同等计入：材料 = 2 库存 + 1 应收 = 3 笔，达到门槛就进入比较
     let r = ctx
         .db
-        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", 100_000))
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "材料", 300_000))
         .expect("先例");
+    assert_eq!(
+        r.sample_size, 3,
+        "库存两笔（领用出库/盘盈）必须计入「材料」样本"
+    );
+    assert_eq!(r.min_cents, Some(300_000));
+    assert_eq!(r.max_cents, Some(950_000));
+    assert_eq!(
+        r.state,
+        CheckState::Pass,
+        "300000 落在 300000–950000 闭区间内"
+    );
+    // 不同业务类型不混算：工程款只看自己的 2 笔（材料/库存不掺进来），仍判样本不足
+    let r = ctx
+        .db
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", 310_000))
+        .expect("先例");
+    assert_eq!(r.sample_size, 2, "工程款不得吸收「材料」的 3 笔");
     assert_eq!(r.state, CheckState::Unknown);
-    assert_eq!(r.sample_size, 1, "只有一张工程款单可作先例");
+    assert!(r.message.contains("样本不足"));
     // 换个往来码：一笔都没有
     let r = ctx
         .db
@@ -316,6 +345,35 @@ fn precedent_ignores_stock_documents_and_other_biz_types() {
         .expect("先例");
     assert_eq!(r.sample_size, 0);
     assert_eq!(r.state, CheckState::Unknown);
+}
+
+#[test]
+fn precedent_two_receivables_plus_one_stock_reach_three_samples() {
+    let (_dir, ctx) = test_ctx();
+    // 2 笔应收 + 1 笔库存（同往来同 biz_type）= 3 笔：旧实现排除库存会只剩 2 笔，判样本不足
+    seed_doc(&ctx, "98-901", 300_000, "材料");
+    seed_doc(&ctx, "98-901", 310_000, "材料");
+    seed_stock_doc(&ctx, "98-901", 900_000);
+    let r = ctx
+        .db
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "材料", 500_000))
+        .expect("先例");
+    assert_eq!(r.sample_size, 3, "库存那笔必须凑满 3 笔门槛");
+    // 库存那笔把上界从 310 拉到 900：500 元只在「计入库存」的区间里才判通过
+    assert_eq!(r.min_cents, Some(300_000));
+    assert_eq!(r.max_cents, Some(900_000));
+    assert_eq!(
+        r.state,
+        CheckState::Pass,
+        "500000 落进 300000–900000 闭区间"
+    );
+    // 区间外仍然只提示：库存计入不改变「区间外才 Warn」这条
+    let r = ctx
+        .db
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "材料", 1_200_000))
+        .expect("先例");
+    assert_eq!(r.state, CheckState::Warn);
+    assert!(r.message.contains("偏离历史区间"));
 }
 
 #[test]

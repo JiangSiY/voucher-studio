@@ -468,8 +468,10 @@ fn find_project_by_name(conn: &Connection, name: &str) -> Result<Option<NameChec
 
 /// 同类先例弱校验：同 `party_code` + 同 `biz_type`、**全部历史**、闭区间。
 ///
-/// 库存单据（`direction = 'stock'`）不参与：它们的 `biz_type` 与工程款共用词表
-/// （「材料」既是采购也是材料款），混进来会把先例区间拉歪。
+/// 库存单据（`direction = 'stock'`）**同等计入**：用户 2026-11-27 拍板，同一往来、同一
+/// `biz_type` 下的库存单据也是这个客户在这类业务上的历史金额，排除它们会让「样本不足」
+/// 偏多、区间偏窄。库存的 5 个子类型（领用出库/采购入库/退货入库/盘亏/盘盈）不再细分，
+/// 一律按 `biz_type` 归组；`biz_type` 不同仍然不混算（口径未变）。
 pub fn check_precedent(
     conn: &Connection,
     party_code: &str,
@@ -492,7 +494,7 @@ pub fn check_precedent(
     }
     let (sample_size, min_cents, max_cents): (i64, Option<i64>, Option<i64>) = conn.query_row(
         "SELECT COUNT(*), MIN(amount_cents), MAX(amount_cents) FROM documents \
-          WHERE party_code = ?1 AND biz_type = ?2 AND direction <> 'stock'",
+          WHERE party_code = ?1 AND biz_type = ?2",
         params![party_code, biz_type],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
