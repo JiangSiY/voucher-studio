@@ -324,3 +324,206 @@ fn biz_type_list_exposes_roles_and_labels() {
         );
     }
 }
+
+// ---------- P5-i：filter 入参（按当前筛选导出） ----------
+
+/// 建一笔收付款，返回 id。
+fn create_payment(ctx: &CoreContext, direction: &str, amount_cents: i64, account: &str) -> String {
+    let v = call(
+        ctx,
+        "payment_create",
+        json!({
+            "direction": direction,
+            "payDate": "2026-11-26",
+            "account": account,
+            "amountCents": amount_cents,
+            "partyCode": "01-001",
+            "projectCode": "GY-2026-001",
+            "note": "首款",
+        }),
+    )
+    .unwrap();
+    v["payment"]["id"].as_str().unwrap().to_string()
+}
+
+/// ① filter 生效：3 张单据里只导出「应付」那 1 张（TSV 只有 1 行数据）。
+#[test]
+fn filter_narrows_rows_before_rendering() {
+    let (_dir, ctx) = ctx();
+    create_doc(&ctx, "receivable", "材料", 100_000, "光伏组件");
+    create_doc(&ctx, "payable", "施工外包", 60_000, "支架安装");
+    create_doc(&ctx, "receivable", "材料", 20_000, "逆变器");
+
+    let out = call(
+        &ctx,
+        "paste_render",
+        json!({"table": "documents", "filter": {"direction": "payable"}}),
+    )
+    .unwrap();
+
+    assert_eq!(out["rowCount"], 1, "filter 应筛出 1 行：{out}");
+    assert!(out.get("problems").is_none(), "不该有 problems：{out}");
+    let rows = arr(&out["rows"]);
+    assert_eq!(rows.len(), 1, "rows 也应只有 1 行：{rows:?}");
+    assert_eq!(s(&rows[0][1]), "应付", "第 2 列应为类型：{:?}", rows[0]);
+    assert_eq!(s(&rows[0][4]), "600.00", "金额应是那笔应付：{:?}", rows[0]);
+    let tsv = s(&out["tsv"]);
+    assert_eq!(tsv.lines().count(), 1, "TSV 只有 1 行数据：{tsv:?}");
+    assert!(
+        !tsv.contains("逆变器") && !tsv.contains("光伏组件"),
+        "应收行不该出现在 TSV：{tsv:?}"
+    );
+}
+
+/// ② ids 越出 filter → `invalid_args`（不静默丢弃），且点名是哪一行。
+#[test]
+fn ids_outside_filter_are_invalid_args_not_silently_dropped() {
+    let (_dir, ctx) = ctx();
+    let receivable = create_doc(&ctx, "receivable", "材料", 100_000, "光伏组件");
+    let payable = create_doc(&ctx, "payable", "施工外包", 60_000, "支架安装");
+
+    // 全越出：勾的是应付，筛的是应收。
+    let err = call(
+        &ctx,
+        "paste_render",
+        json!({
+            "table": "documents",
+            "filter": {"direction": "receivable"},
+            "ids": [payable],
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_args", "应报参数矛盾：{}", err.message);
+    assert!(
+        err.message.contains(&payable) && err.message.contains("不在本次筛选结果内"),
+        "应点名越出的那行并说明原因：{}",
+        err.message
+    );
+
+    // 部分越出：挑两个、只有一个在筛选内 → 同样拒（否则会被悄悄导成 1 行）。
+    let err = call(
+        &ctx,
+        "paste_render",
+        json!({
+            "table": "documents",
+            "filter": {"direction": "receivable"},
+            "ids": [receivable, payable],
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_args", "部分越出也要拒：{}", err.message);
+    assert!(
+        err.message.contains(&payable),
+        "应点名越出的那个 id：{}",
+        err.message
+    );
+}
+
+/// ③ ids ∩ filter：只挑筛选内的那行，导出行数与 TSV 行数一致。
+#[test]
+fn ids_intersect_filter_keeps_only_filtered_rows() {
+    let (_dir, ctx) = ctx();
+    let _first = create_doc(&ctx, "receivable", "材料", 100_000, "光伏组件");
+    let second = create_doc(&ctx, "receivable", "材料", 20_000, "逆变器");
+    let _payable = create_doc(&ctx, "payable", "施工外包", 60_000, "支架安装");
+
+    let out = call(
+        &ctx,
+        "paste_render",
+        json!({
+            "table": "documents",
+            "filter": {"direction": "receivable"},
+            "ids": [second],
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(out["rowCount"], 1, "只应挑出 1 行：{out}");
+    let rows = arr(&out["rows"]);
+    assert_eq!(s(&rows[0][4]), "200.00", "应是勾中的那笔：{:?}", rows[0]);
+    assert_eq!(s(&out["tsv"]).lines().count(), 1, "TSV 1 行：{out}");
+}
+
+/// ④ filter 缺省（含显式 null）仍取全量——与加 filter 之前行为一致。
+#[test]
+fn filter_defaults_to_full_list_when_absent() {
+    let (_dir, ctx) = ctx();
+    create_doc(&ctx, "receivable", "材料", 100_000, "光伏组件");
+    create_doc(&ctx, "payable", "施工外包", 60_000, "支架安装");
+    create_doc(&ctx, "receivable", "材料", 20_000, "逆变器");
+
+    let absent = call(&ctx, "paste_render", json!({"table": "documents"})).unwrap();
+    assert_eq!(absent["rowCount"], 3, "不带 filter 应是全量：{absent}");
+
+    let explicit_null = call(
+        &ctx,
+        "paste_render",
+        json!({"table": "documents", "filter": null}),
+    )
+    .unwrap();
+    assert_eq!(
+        explicit_null["rowCount"], 3,
+        "filter: null 视同不传（前端可选对象常见写法）：{explicit_null}"
+    );
+}
+
+/// ⑤ T2 资金流水同样吃 filter，且只导筛中的方向。
+#[test]
+fn payment_filter_applies_to_t2() {
+    let (_dir, ctx) = ctx();
+    create_payment(&ctx, "in", 60_000, "农行");
+    create_payment(&ctx, "out", 30_000, "工行");
+
+    let out = call(
+        &ctx,
+        "paste_render",
+        json!({"table": "payments", "filter": {"direction": "out"}}),
+    )
+    .unwrap();
+
+    assert_eq!(out["rowCount"], 1, "应只筛出付款那笔：{out}");
+    let rows = arr(&out["rows"]);
+    assert_eq!(arr(&rows[0]).len(), 8, "T2 仍 8 列：{:?}", rows[0]);
+    // T2 列序：0 原单号（空）/ 1 日期 / 2 方向 / 3 金额 / 4 账户 …
+    assert_eq!(s(&rows[0][2]), "付", "第 3 列是方向：{:?}", rows[0]);
+    assert_eq!(s(&rows[0][3]), "300.00", "金额是筛中那笔：{:?}", rows[0]);
+    assert_eq!(s(&out["tsv"]).lines().count(), 1, "TSV 1 行：{out}");
+}
+
+/// ⑥ filter 里的 limit 不生效（上限由命令层定，否则就是第二种静默截断）；
+///    坏 filter 仍按 `invalid_args` 报，不是 500。
+#[test]
+fn filter_limit_is_ignored_and_bad_filter_is_invalid_args() {
+    let (_dir, ctx) = ctx();
+    create_doc(&ctx, "receivable", "材料", 100_000, "光伏组件");
+    create_doc(&ctx, "receivable", "材料", 20_000, "逆变器");
+    create_doc(&ctx, "receivable", "材料", 5_000, "线缆");
+
+    let out = call(
+        &ctx,
+        "paste_render",
+        json!({"table": "documents", "filter": {"direction": "receivable", "limit": 1}}),
+    )
+    .unwrap();
+    assert_eq!(
+        out["rowCount"], 3,
+        "filter.limit 不该生效（会被当成静默截断）：{out}"
+    );
+
+    let err = call(
+        &ctx,
+        "paste_render",
+        json!({"table": "documents", "filter": {"direction": 123}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.code, "invalid_args",
+        "坏 filter 应是参数错误：{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("参数解析失败"),
+        "应复用既有解包函数的文案：{}",
+        err.message
+    );
+}

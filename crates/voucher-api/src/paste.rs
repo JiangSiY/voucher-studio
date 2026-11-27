@@ -1,7 +1,8 @@
 //! P5 台账粘贴模板命令层：把单据 / 资金流水渲染成「可粘贴进 WPS 台账」的 TSV。
 //!
 //! 边界（与 P2 `aggregate.rs`、P3 `meters.rs` 同一条铁律）：本层只做三件事——
-//! ① 解包参数（`table` / `ids`）；② 行选择（按 `ids` 挑行、按上限拦超量）；
+//! ① 解包参数（`table` / `ids` / `filter`）；② 行选择（按 `filter` 取集合、按 `ids`
+//!   挑行、按上限拦超量）；
 //! ③ 结构转换（`PasteTable` → JSON 出参）。**单元格文本、金额格式、日期归一、
 //! 列序、问题清单全部由 `voucher_core::services::paste` 产出**：TSV 也只调
 //! `PasteTable::to_tsv()` 拼，本层绝不自己 `join("\t")`、绝不复算金额。
@@ -21,6 +22,15 @@
 //! 位置挑行（两者 `ORDER BY` 同一套：`doc_date DESC, created_at DESC, id DESC`）。
 //! 行的单元格仍全部来自服务层；`problems` 的行号会按导出顺序重编（1 基），
 //! 否则界面会指向一条没被导出的行。
+//!
+//! `filter` 与 `ids` 的关系（P5-i 补的入参，语义只有一条）：
+//! - `filter` 省略 → 按默认 list 语义取全部（受上限约束），与加 `filter` 之前完全一致；
+//! - `filter` 给出 → **先按它取集合，再按 `ids` 挑行**；`ids` 里只要有一个不在筛选结果内，
+//!   就报 `invalid_args`（**不静默丢弃**——界面按筛选勾的行，悄悄少一行比报错危险）；
+//! - `filter` 里的 `limit` **不生效**：单次上限由本层 [`PASTE_MAX_ROWS`] 决定（探到
+//!   `上限 + 1` 行即停），否则「筛出 3 行却只导出 1 行」就成了第二种静默截断。
+//! - `filter` 的类型直接复用 `documents::DocumentFilter` / `payments::PaymentFilter`，
+//!   与 `document_list` / `payment_list` 同一套字段与解包逻辑（本层不另写字段定义）。
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -34,7 +44,7 @@ use crate::{input, ApiError, ApiResult, CoreContext};
 /// 单次渲染上限（与 `voucher_core::services::meters::METER_READING_MAX_ROWS` 同量级）。
 pub const PASTE_MAX_ROWS: usize = 2000;
 
-/// `paste_render` 入参。`table` 必填（两值），`ids` 可选（精确挑行）。
+/// `paste_render` 入参。`table` 必填（两值），`ids` / `filter` 可选。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PasteQuery {
@@ -42,16 +52,22 @@ pub struct PasteQuery {
     pub table: Option<String>,
     /// 要导出的行 id；不传 = 按 list 语义取全部（受上限约束）。
     pub ids: Option<Vec<String>>,
+    /// 与 `document_list` / `payment_list` 同形的筛选对象；不传 = 不筛选。
+    ///
+    /// 这里保持 `Value`：两表的字段来自各自的 `*Filter`，按 `table` 再落到具体类型，
+    /// 本层不复制一份字段定义（复制出来的第二套迟早与 core 分叉）。
+    pub filter: Option<Value>,
 }
 
 /// `paste_render`：渲染一张可粘贴的台账模板。
 pub fn render(ctx: &CoreContext, query: PasteQuery) -> ApiResult<Value> {
     let table = query.table.as_deref().unwrap_or("").trim().to_string();
     let ids = normalize_ids(query.ids)?;
+    let filter = query.filter.as_ref();
 
     match table.as_str() {
-        "documents" => render_documents(ctx, ids.as_deref()),
-        "payments" => render_payments(ctx, ids.as_deref()),
+        "documents" => render_documents(ctx, ids.as_deref(), filter),
+        "payments" => render_payments(ctx, ids.as_deref(), filter),
         other => Err(ApiError::plain(
             "invalid_args",
             format!("table 只能是 documents（3 单据）或 payments（4 资金流水）；收到「{other}」"),
@@ -81,34 +97,53 @@ fn normalize_ids(ids: Option<Vec<String>>) -> ApiResult<Option<Vec<String>>> {
     Ok(Some(ids))
 }
 
-fn render_documents(ctx: &CoreContext, ids: Option<&[String]>) -> ApiResult<Value> {
-    let filter = documents::DocumentFilter {
-        limit: Some(PASTE_MAX_ROWS + 1),
-        ..Default::default()
-    };
+fn render_documents(
+    ctx: &CoreContext,
+    ids: Option<&[String]>,
+    raw_filter: Option<&Value>,
+) -> ApiResult<Value> {
+    let mut filter: documents::DocumentFilter = unpack_filter(raw_filter)?;
+    // 命令层的上限优先：用户的 `limit` 若生效，就是「筛出 N 行只给前 M 行」的静默截断。
+    filter.limit = Some(PASTE_MAX_ROWS + 1);
     let (available, table) = ctx.db.with_conn(|conn| {
         let views = documents::list(conn, &filter)?;
         let ids: Vec<String> = views.into_iter().map(|v| v.document.id).collect();
         let table = svc::render_documents(conn, &filter)?;
         Ok((ids, table))
     })?;
-    let order = pick_rows(available, ids, "单据")?;
+    let order = pick_rows(available, ids, "单据", raw_filter.is_some())?;
     render_table(table, order)
 }
 
-fn render_payments(ctx: &CoreContext, ids: Option<&[String]>) -> ApiResult<Value> {
-    let filter = payments::PaymentFilter {
-        limit: Some(PASTE_MAX_ROWS + 1),
-        ..Default::default()
-    };
+fn render_payments(
+    ctx: &CoreContext,
+    ids: Option<&[String]>,
+    raw_filter: Option<&Value>,
+) -> ApiResult<Value> {
+    let mut filter: payments::PaymentFilter = unpack_filter(raw_filter)?;
+    filter.limit = Some(PASTE_MAX_ROWS + 1);
     let (available, table) = ctx.db.with_conn(|conn| {
         let views = payments::list(conn, &filter)?;
         let ids: Vec<String> = views.into_iter().map(|v| v.payment.id).collect();
         let table = svc::render_payments(conn, &filter)?;
         Ok((ids, table))
     })?;
-    let order = pick_rows(available, ids, "资金流水")?;
+    let order = pick_rows(available, ids, "资金流水", raw_filter.is_some())?;
     render_table(table, order)
+}
+
+/// `filter` 落到 core 的 `*Filter`：直接用 `crate::input`（与 `document_list` /
+/// `payment_list` 同一个解包函数、同一份错误码与文案前缀），本层不写字段定义。
+///
+/// `filter: null` 视同不传（前端把可选对象写成 `filter: maybe` 很常见，不该报错）。
+fn unpack_filter<T>(raw: Option<&Value>) -> ApiResult<T>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    match raw {
+        Some(value) if !value.is_null() => crate::input(value),
+        _ => Ok(T::default()),
+    }
 }
 
 /// 上限判定 + `ids` → 行下标（0 基，按用户给的顺序、去重保首）。
@@ -119,6 +154,7 @@ fn pick_rows(
     available: Vec<String>,
     wanted: Option<&[String]>,
     label: &str,
+    filtered: bool,
 ) -> ApiResult<Option<Vec<usize>>> {
     if available.len() > PASTE_MAX_ROWS {
         return Err(ApiError::plain(
@@ -138,10 +174,21 @@ fn pick_rows(
             .iter()
             .position(|candidate| candidate == id)
             .ok_or_else(|| {
-                ApiError::plain(
-                    "not_found",
-                    format!("{label} {id} 不存在（或不在当前可导出的范围内）"),
-                )
+                if filtered {
+                    // 有 filter 时「挑不到」几乎都是「这行被筛掉了」：静默丢会让用户
+                    // 以为勾中的都导出了，故按参数矛盾直接拒，且点名是哪一行。
+                    ApiError::plain(
+                        "invalid_args",
+                        format!(
+                            "{label} {id} 不在本次筛选结果内：ids 与 filter 同时给时只允许挑筛选出来的行（不静默丢弃；请去掉 filter 或改选行）"
+                        ),
+                    )
+                } else {
+                    ApiError::plain(
+                        "not_found",
+                        format!("{label} {id} 不存在（或不在当前可导出的范围内）"),
+                    )
+                }
             })?;
         if !order.contains(&position) {
             order.push(position);
