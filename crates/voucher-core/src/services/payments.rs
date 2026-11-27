@@ -17,8 +17,11 @@ use crate::{CoreError, Result};
 use super::{documents, new_id, settlements};
 
 /// `payments` 全列。
+///
+/// `original_no` 放**末尾**：P5-a 才加的列，追加在最后能让既有下标（`id`..`updated_at`）
+/// 与升级前的查询保持一一对应，新列只需多取一位。
 const PAY_COLS: &str = "id, direction, pay_date, account, amount_cents, party_code, \
-                        project_code, voucher_id, note, created_at, updated_at";
+                        project_code, voucher_id, note, created_at, updated_at, original_no";
 
 /// 一笔收付款。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +39,8 @@ pub struct Payment {
     pub note: String,
     pub created_at: String,
     pub updated_at: String,
+    /// 台账「4 资金流水」第 1 列「原单号」（P5-a；没填就是 `None`，不存空串）。
+    pub original_no: Option<String>,
 }
 
 /// 收付款录入入参。
@@ -50,6 +55,8 @@ pub struct PaymentInput {
     pub project_code: String,
     pub voucher_id: Option<i64>,
     pub note: String,
+    /// 原单号：`None` = 未填（新建时落 NULL）。改单见 [`update_original_no`]。
+    pub original_no: Option<String>,
 }
 
 /// 一笔核销分配（录入收付款时一并核销用）。
@@ -107,6 +114,7 @@ fn row_payment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Payment> {
         note: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+        original_no: r.get(11)?,
     })
 }
 
@@ -144,6 +152,16 @@ fn validate_date(value: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
+/// 「原单号」归一：去首尾空白，空串记 `None`。
+///
+/// 台账里没填就是空单元格，不是空字符串；统一记 NULL 才能让「没填」只有一种表示。
+fn normalize_original_no(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
 fn validate(input: &PaymentInput) -> Result<Payment> {
     let direction = validate_direction(&input.direction)?;
     let pay_date = validate_date(&input.pay_date)?;
@@ -166,6 +184,7 @@ fn validate(input: &PaymentInput) -> Result<Payment> {
         note: input.note.trim().to_string(),
         created_at: at.clone(),
         updated_at: at,
+        original_no: normalize_original_no(input.original_no.as_deref()),
     })
 }
 
@@ -209,8 +228,8 @@ fn insert(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
     conn.execute(
         "INSERT INTO payments
          (id, direction, pay_date, account, amount_cents, party_code, project_code, voucher_id,
-          note, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+          note, created_at, updated_at, original_no)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
         params![
             pay.id,
             pay.direction,
@@ -222,6 +241,7 @@ fn insert(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
             pay.voucher_id,
             pay.note,
             pay.updated_at,
+            pay.original_no,
         ],
     )
     .map_err(|e| readable_voucher_conflict(e, pay.voucher_id))?;
@@ -231,6 +251,27 @@ fn insert(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
 /// 录入一笔收付款（不核销；核销走 [`settlements::settle`] 或 [`create_with_settlements`]）。
 pub fn create(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
     insert(conn, input)
+}
+
+/// 只改「原单号」（P5-a：存量收付款台账回填）。
+///
+/// - `None` = 不改（沿用旧值）；`Some("")`/纯空白 = 清空为 NULL；
+/// - 金额 / 方向 / 凭证关联**不**走这条路：那是重录，已核销的还得先反核销，
+///   放它们从改单入口漏过去等于绕开核销口径。
+pub fn update_original_no(
+    conn: &Connection,
+    id: &str,
+    original_no: Option<&str>,
+) -> Result<Payment> {
+    let old = get(conn, id)?;
+    let Some(value) = original_no else {
+        return Ok(old);
+    };
+    conn.execute(
+        "UPDATE payments SET original_no = ?1, updated_at = ?2 WHERE id = ?3",
+        params![normalize_original_no(Some(value)), now(), id],
+    )?;
+    get(conn, id)
 }
 
 /// 录入一笔收付款并同时核销（核销台的「保存」路径）。
@@ -332,7 +373,7 @@ pub fn list(conn: &Connection, filter: &PaymentFilter) -> Result<Vec<PaymentView
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![direction, party, project, filter.voucher_id], |r| {
         let payment = row_payment(r)?;
-        let allocated: i64 = r.get(11)?;
+        let allocated: i64 = r.get(12)?;
         Ok(PaymentView {
             available_cents: payment.amount_cents - allocated,
             payment,

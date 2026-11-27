@@ -19,6 +19,9 @@ pub fn list(ctx: &CoreContext, filter: svc::PaymentFilter) -> ApiResult<Value> {
 ///
 /// 分配由前端在录入表单里填，所以走独立参数（`allocations` 数组），
 /// 不塞进 `PaymentInput`——收付款本体与核销明细是两张表。
+///
+/// 台账「原单号」（P5-a）随 `PaymentInput` 一起进来、随 `Payment` 一起出去：
+/// 本层不挑字段，`originalNo` 由 serde 直接透传（列表同理）。
 pub fn create(
     ctx: &CoreContext,
     input: svc::PaymentInput,

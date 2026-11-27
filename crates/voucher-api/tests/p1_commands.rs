@@ -807,3 +807,52 @@ fn project_master_update_partial_keeps_has_storage_and_defaulted_columns() {
     assert_eq!(off["hasStorage"], false);
     assert_eq!(off["capacityKw"], 150.0, "清零储能不动容量");
 }
+
+/// P5-a：台账「原单号」经命令层透传——`payment_create` 写、`payment_list` 读。
+///
+/// 前端不在本单，这里只证明「命令层不挑字段」：`originalNo` 随 `PaymentInput`
+/// 进来、随 `Payment` 出去，没填就是 `null`。
+#[test]
+fn payment_original_no_round_trips_through_commands() {
+    let (_d, ctx) = ctx();
+
+    let created = call(
+        &ctx,
+        "payment_create",
+        json!({
+            "direction":"in","payDate":"2026-11-27","account":"农行","amountCents":12_345,
+            "partyCode":"01-001","projectCode":"GY-2026-001","originalNo":"YD-2026-0042",
+        }),
+    )
+    .unwrap();
+    assert_eq!(created["payment"]["originalNo"], "YD-2026-0042");
+
+    let plain = call(
+        &ctx,
+        "payment_create",
+        json!({
+            "direction":"out","payDate":"2026-11-27","account":"农行","amountCents":6_000,
+            "partyCode":"01-001","projectCode":"GY-2026-001",
+        }),
+    )
+    .unwrap();
+    assert!(
+        plain["payment"]["originalNo"].is_null(),
+        "没填原单号应回 null，实际 {}",
+        plain["payment"]["originalNo"]
+    );
+
+    let list = call(&ctx, "payment_list", json!({})).unwrap();
+    let rows = arr(&list);
+    let row = |id: &str| {
+        rows.iter()
+            .find(|r| r["payment"]["id"] == id)
+            .cloned()
+            .expect("listed payment")
+    };
+    assert_eq!(
+        row(s(&created["payment"]["id"]))["payment"]["originalNo"],
+        "YD-2026-0042"
+    );
+    assert!(row(s(&plain["payment"]["id"]))["payment"]["originalNo"].is_null());
+}

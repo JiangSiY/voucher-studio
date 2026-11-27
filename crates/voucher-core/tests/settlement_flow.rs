@@ -53,6 +53,26 @@ fn payment_input(direction: &str, amount_cents: i64) -> payments::PaymentInput {
     }
 }
 
+/// `payments` 一行的指纹：除 `original_no` 与 `updated_at` 外，每列都 `quote()` 拼起来。
+///
+/// 用 `quote()` 而不是 `CAST(... AS TEXT)`：它会区分 NULL 与空串（NULL → `NULL`、
+/// 空串 → `''`），字段被悄悄改成另一种「空」也能一眼看出来。
+fn payment_fingerprint(ctx: &CoreContext, id: &str) -> String {
+    ctx.db
+        .with_conn(|c| {
+            Ok::<_, voucher_core::CoreError>(c.query_row(
+                "SELECT quote(direction) || '|' || quote(pay_date) || '|' || quote(account) \
+                       || '|' || quote(amount_cents) || '|' || quote(party_code) \
+                       || '|' || quote(project_code) || '|' || quote(COALESCE(voucher_id, -1)) \
+                       || '|' || quote(note) || '|' || quote(created_at) \
+                       FROM payments WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .expect("payments fingerprint")
+}
+
 /// 一行状态的服务层出口。
 fn status_of(ctx: &CoreContext, id: &str) -> documents::DocumentStatus {
     ctx.db
@@ -952,4 +972,144 @@ fn bulk_status_rejects_over_limit_and_dedupes() {
     );
     assert!(map.contains_key(&a) && map.contains_key(&b));
     assert!(!map.contains_key(&99_999));
+}
+
+// ---------------------------------------------------------------------------
+// P5-a：资金流水补「原单号」（2026-11-27 用户拍板：软件侧先补全、台账侧不动）
+// ---------------------------------------------------------------------------
+
+/// 幂等加列：重复 `schema::init` 不报错，列只加一次，`SCHEMA_VERSION` 仍是 4。
+///
+/// bump 版本会触发「v<4 清库」分支，把用户的库清空——这是本用例真正守的东西。
+#[test]
+fn original_no_column_is_idempotent_and_schema_version_stays_4() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(voucher_core::db::schema::init)
+        .expect("重复 schema::init 应幂等（has_column 探测后再加列）");
+
+    let (columns, version) = ctx
+        .db
+        .with_conn(|c| {
+            let mut stmt =
+                c.prepare("SELECT name FROM pragma_table_info('payments') ORDER BY cid")?;
+            let names = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            Ok::<_, voucher_core::CoreError>((names, version))
+        })
+        .expect("pragma_table_info");
+
+    assert_eq!(
+        version,
+        voucher_core::db::schema::SCHEMA_VERSION,
+        "库版本应与常量一致"
+    );
+    assert_eq!(version, 4, "P5-a 只加列，bump 版本会触发清库分支");
+    assert_eq!(
+        columns.last().map(String::as_str),
+        Some("original_no"),
+        "新列应追加在末位（既有下标不变）：{columns:?}"
+    );
+    assert_eq!(columns.len(), 12, "payments 应为 12 列：{columns:?}");
+}
+
+/// 建单带原单号能回读；没填的落 NULL（不是空串）。
+#[test]
+fn payment_original_no_round_trips_and_absent_stays_null() {
+    let (_dir, ctx) = test_ctx();
+
+    let mut input = payment_input("in", 60_000);
+    input.original_no = Some("  原-sd-001  ".to_string());
+    let created = ctx
+        .db
+        .with_conn(|c| payments::create(c, &input))
+        .expect("create with original_no");
+    assert_eq!(
+        created.original_no.as_deref(),
+        Some("原-sd-001"),
+        "首尾空白应去掉"
+    );
+
+    let plain = ctx
+        .db
+        .with_conn(|c| payments::create(c, &payment_input("in", 5_000)))
+        .expect("create without original_no");
+    assert_eq!(plain.original_no, None);
+
+    let stored: Option<String> = ctx
+        .db
+        .with_conn(|c| {
+            Ok::<_, voucher_core::CoreError>(c.query_row(
+                "SELECT original_no FROM payments WHERE id = ?1",
+                params![plain.id],
+                |r| r.get(0),
+            )?)
+        })
+        .expect("read raw original_no");
+    assert_eq!(stored, None, "没填原单号，库里应是 NULL 而不是空串");
+
+    let listed = ctx
+        .db
+        .with_conn(|c| payments::list(c, &payments::PaymentFilter::default()))
+        .expect("list");
+    assert_eq!(listed.len(), 2);
+    let row = |id: &str| {
+        listed
+            .iter()
+            .find(|v| v.payment.id == id)
+            .cloned()
+            .expect("listed row")
+    };
+    assert_eq!(
+        row(&created.id).payment.original_no.as_deref(),
+        Some("原-sd-001")
+    );
+    assert_eq!(row(&plain.id).payment.original_no, None);
+}
+
+/// 给已存在的一笔只改原单号，金额/方向/凭证关联/备注/创建时间一个都不许动。
+#[test]
+fn setting_only_original_no_keeps_other_columns_untouched() {
+    let (_dir, ctx) = test_ctx();
+    let voucher_id = insert_voucher(&ctx, "PZ-P5A-0001");
+
+    let mut input = payment_input("out", 88_800);
+    input.voucher_id = Some(voucher_id);
+    input.note = "付供应商首款".to_string();
+    let created = ctx
+        .db
+        .with_conn(|c| payments::create(c, &input))
+        .expect("create");
+    let before = payment_fingerprint(&ctx, &created.id);
+
+    let updated = ctx
+        .db
+        .with_conn(|c| payments::update_original_no(c, &created.id, Some("YSD-2026-0007")))
+        .expect("set original_no");
+    assert_eq!(updated.original_no.as_deref(), Some("YSD-2026-0007"));
+    assert_eq!(updated.amount_cents, 88_800);
+    assert_eq!(updated.direction, "out");
+    assert_eq!(updated.voucher_id, Some(voucher_id));
+    assert_eq!(
+        payment_fingerprint(&ctx, &created.id),
+        before,
+        "只改原单号：其余列（quote() 逐列比对）必须一字不变"
+    );
+
+    // None = 不改：沿用旧值，不回退成 NULL。
+    let same = ctx
+        .db
+        .with_conn(|c| payments::update_original_no(c, &created.id, None))
+        .expect("None is a no-op");
+    assert_eq!(same.original_no.as_deref(), Some("YSD-2026-0007"));
+
+    // 空白 = 清空为 NULL（与建单的归一规则一致）。
+    let cleared = ctx
+        .db
+        .with_conn(|c| payments::update_original_no(c, &created.id, Some("   ")))
+        .expect("blank clears");
+    assert_eq!(cleared.original_no, None);
+    assert_eq!(payment_fingerprint(&ctx, &created.id), before);
 }

@@ -84,6 +84,7 @@ fn new_pay(
                     project_code: project_code.to_string(),
                     voucher_id,
                     note: String::new(),
+                    original_no: None,
                 },
             )
         })

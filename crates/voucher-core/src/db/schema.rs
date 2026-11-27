@@ -1282,6 +1282,9 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_AGGREGATE)?;
     // P3 电表与电费：meters / meter_readings + v_meter_period（只增，不 bump SCHEMA_VERSION）
     conn.execute_batch(SCHEMA_METER)?;
+    // P5-a（2026-11-27 用户拍板）：软件侧补台账「4 资金流水」第 1 列「原单号」，
+    // 台账侧本轮不动、后期重建台账时一次性对齐；同样幂等只增、不 bump `SCHEMA_VERSION`。
+    apply_payments_v5(conn)?;
     // v0.28 WPS 台账同步：独立表，幂等只增，不 bump SCHEMA_VERSION。
     apply_wps_schema(conn)?;
     Ok(())
@@ -1407,6 +1410,19 @@ fn apply_projects_v2(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_projects_parent
              ON projects(parent_code);",
     )?;
+    Ok(())
+}
+
+/// `payments` 扩列（P5-a：台账「4 资金流水」第 1 列「原单号」）。
+///
+/// 用户 2026-11-27 拍板：**软件侧先补全、台账侧不动**，后期重建台账时一次性对齐。
+/// 故这里只加列，不改台账导出、不动 `SCHEMA_VERSION`：
+/// - 允许 NULL——存量收付款本来就没有原单号，新建时没填也是 NULL（不是空串）；
+/// - `ALTER TABLE ... ADD COLUMN` 不幂等，故先 `has_column` 探测，可重复执行。
+fn apply_payments_v5(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "payments", "original_no")? {
+        conn.execute_batch("ALTER TABLE payments ADD COLUMN original_no TEXT")?;
+    }
     Ok(())
 }
 
