@@ -46,6 +46,7 @@ pub mod ocr_layout;
 pub mod ocr_validate;
 pub mod pack;
 pub mod parties;
+pub mod paste;
 pub mod payments;
 pub mod pdf;
 pub mod period;
