@@ -1,0 +1,14 @@
+ok
+user_version|4
+vouchers|368
+parties|74
+projects|63
+documents|0
+payments|0
+settlements|0
+bizrole_rows|21
+views|v_biz_type_role,v_counterparty_arap,v_document_status,v_meter_period,v_project_pl,v_station_cash
+documents_indexes|5
+original_no|1
+fk|0
+leftover|0

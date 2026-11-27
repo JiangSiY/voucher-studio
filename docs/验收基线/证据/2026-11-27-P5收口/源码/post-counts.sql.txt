@@ -1,0 +1,9 @@
+pragma user_version;
+select 'vouchers', count(*) from vouchers;
+select 'parties', count(*) from parties;
+select 'projects', count(*) from projects;
+select 'documents', count(*) from documents;
+select 'payments', count(*) from payments;
+select 'settlements', count(*) from settlements;
+select 'v_biz_type_role', count(*) from v_biz_type_role;
+select 'tables', count(*) from sqlite_master where type='table';

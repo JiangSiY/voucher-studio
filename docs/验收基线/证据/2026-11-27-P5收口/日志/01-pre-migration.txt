@@ -1,0 +1,13 @@
+4
+vouchers|368
+parties|74
+projects|63
+documents|0
+payments|0
+settlements|0
+meters|0
+meter_readings|0
+distinct_biz_type|
+tables|50
+views|v_document_status,v_biz_type_role,v_counterparty_arap,v_project_pl,v_station_cash,v_meter_period
+v_biz_type_role_rows|8

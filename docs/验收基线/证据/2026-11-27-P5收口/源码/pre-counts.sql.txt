@@ -1,0 +1,13 @@
+pragma user_version;
+select 'vouchers', count(*) from vouchers;
+select 'parties', count(*) from parties;
+select 'projects', count(*) from projects;
+select 'documents', count(*) from documents;
+select 'payments', count(*) from payments;
+select 'settlements', count(*) from settlements;
+select 'meters', count(*) from meters;
+select 'meter_readings', count(*) from meter_readings;
+select 'distinct_biz_type', group_concat(distinct biz_type) from documents;
+select 'tables', count(*) from sqlite_master where type='table';
+select 'views', group_concat(name, ',') from sqlite_master where type='view';
+select 'v_biz_type_role_rows', count(*) from v_biz_type_role;

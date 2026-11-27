@@ -1,0 +1,11 @@
+idx_documents_biz_type
+idx_documents_date
+idx_documents_party
+idx_documents_project
+idx_documents_voucher
+idx_payments_date
+idx_payments_party
+idx_payments_project
+idx_payments_voucher
+idx_settlements_document
+idx_settlements_payment

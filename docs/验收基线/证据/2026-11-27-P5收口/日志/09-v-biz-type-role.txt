@@ -1,0 +1,23 @@
+  biz_type        role
+------------  ------------
+上料          cost
+业务费        cost
+合作方分成    cost
+施工外包      cost
+材料          cost
+运费          cost
+电费          electricity
+业务招待      expense
+其他报销      expense
+并网费用      expense
+施工意外险    expense
+电站租金      expense
+电站运维成本  expense
+职工薪酬      expense
+车辆费用      expense
+自持电站建设  investment
+工商业安装款  revenue
+并网款        revenue
+运维服务      revenue
+往来款        transfer
+未分类        unclassified

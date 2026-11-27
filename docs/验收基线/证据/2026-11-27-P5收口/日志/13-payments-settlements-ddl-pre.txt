@@ -1,0 +1,22 @@
+CREATE TABLE payments (
+    id           TEXT PRIMARY KEY,
+    direction    TEXT NOT NULL CHECK (direction IN ('in','out')),
+    pay_date     TEXT NOT NULL,
+    account      TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    party_code   TEXT NOT NULL DEFAULT '',
+    project_code TEXT NOT NULL DEFAULT '',
+    voucher_id   INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+)
+CREATE TABLE settlements (
+    id          TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents(id),
+    payment_id  TEXT NOT NULL REFERENCES payments(id),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    settled_at  TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    UNIQUE (document_id, payment_id)
+)

@@ -1,0 +1,11 @@
+4
+vouchers|368
+parties|74
+projects|63
+documents|0
+payments|0
+settlements|0
+v_biz_type_role|21
+tables|50
+leftover_migrate|0
+leftover_legacy_check|0
