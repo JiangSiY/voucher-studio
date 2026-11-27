@@ -18,7 +18,7 @@ use voucher_core::CoreContext;
 fn doc_input(amount_cents: i64) -> DocumentInput {
     DocumentInput {
         direction: "receivable".to_string(),
-        biz_type: "工程款".to_string(),
+        biz_type: "工商业安装款".to_string(),
         doc_date: "2026-11-01".to_string(),
         party_code: "CUST-001".to_string(),
         project_code: "GY-2026-001".to_string(),

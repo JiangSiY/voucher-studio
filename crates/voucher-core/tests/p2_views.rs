@@ -204,7 +204,7 @@ fn arap_totals_match_document_status() {
                 conn,
                 "d1",
                 "receivable",
-                "工程款",
+                "工商业安装款",
                 "01-009",
                 "GY-2024-001",
                 100_000,
@@ -307,7 +307,7 @@ fn electricity_is_never_project_revenue() {
                 conn,
                 "e1",
                 "receivable",
-                "工程款",
+                "工商业安装款",
                 "01-001",
                 "GY-2026-001",
                 100_000,
@@ -348,7 +348,7 @@ fn electricity_is_never_project_revenue() {
                                              FROM v_document_status
                                              WHERE project_code = 'GY-2026-001'
                                                AND direction = 'receivable'
-                                               AND biz_type IN ('工程款','并网款'))"
+                                               AND biz_type IN ('工商业安装款','并网款'))"
                 ),
                 0
             );
@@ -387,7 +387,7 @@ fn business_type_counts_as_cost() {
                 conn,
                 "b1",
                 "receivable",
-                "工程款",
+                "工商业安装款",
                 "01-002",
                 "GY-2026-002",
                 500_000,
@@ -397,7 +397,7 @@ fn business_type_counts_as_cost() {
                 conn,
                 "b2",
                 "payable",
-                "业务",
+                "业务费",
                 "01-002",
                 "GY-2026-002",
                 100_000,
@@ -436,7 +436,7 @@ fn business_type_counts_as_cost() {
 }
 
 #[test]
-fn biz_type_role_map_covers_all_eight_types() {
+fn biz_type_role_map_covers_all_twenty_one_types() {
     let (_tmp, ctx) = test_ctx();
     ctx.db
         .with_conn(|conn| {
@@ -448,12 +448,21 @@ fn biz_type_role_map_covers_all_eight_types() {
                 .unwrap()
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap();
-            assert_eq!(rows.len(), 8, "映射表必须覆盖 biz_type 八值");
+            assert_eq!(rows.len(), 21, "映射表必须覆盖台账 21 分类（P5-c）");
 
             let types: Vec<String> = rows.iter().map(|(t, _)| t.clone()).collect();
             let expected: Vec<String> = schema::BIZ_TYPES.iter().map(|s| s.to_string()).collect();
             for t in &expected {
                 assert!(types.contains(t), "映射表缺 {t}");
+            }
+            // 视图与 Rust 常量必须一字不差（两个真源会各自漂）
+            for (t, role) in &rows {
+                let want = schema::BIZ_TYPE_ROLES
+                    .iter()
+                    .find(|(name, _)| name == t)
+                    .unwrap_or_else(|| panic!("BIZ_TYPE_ROLES 缺 {t}"))
+                    .1;
+                assert_eq!(role, want, "{t} 的角色与 BIZ_TYPE_ROLES 不一致");
             }
             let revenue: Vec<&str> = rows
                 .iter()
@@ -462,8 +471,8 @@ fn biz_type_role_map_covers_all_eight_types() {
                 .collect();
             assert_eq!(
                 revenue,
-                vec!["工程款", "并网款"],
-                "收入只有工程款/并网款（Q2）"
+                vec!["工商业安装款", "并网款", "运维服务"],
+                "收入三值：工商业安装款/并网款/运维服务（Q2）"
             );
             let electricity: Vec<&str> = rows
                 .iter()
@@ -473,8 +482,28 @@ fn biz_type_role_map_covers_all_eight_types() {
             assert_eq!(electricity, vec!["电费"], "电费单列，既不进收入也不进成本");
             assert_eq!(
                 rows.iter().filter(|(_, r)| r == "cost").count(),
-                5,
-                "成本五值：材料/施工/运输/上料/业务"
+                6,
+                "成本六值：材料/施工外包/上料/业务费/运费/合作方分成"
+            );
+            assert_eq!(
+                rows.iter().filter(|(_, r)| r == "investment").count(),
+                1,
+                "投资单列一值：自持电站建设（不进成本、不进毛利）"
+            );
+            assert_eq!(
+                rows.iter().filter(|(_, r)| r == "expense").count(),
+                8,
+                "期间费用八值（不摊到单个项目毛利）"
+            );
+            assert_eq!(
+                rows.iter().filter(|(_, r)| r == "transfer").count(),
+                1,
+                "往来款不进损益"
+            );
+            assert_eq!(
+                rows.iter().filter(|(_, r)| r == "unclassified").count(),
+                1,
+                "未分类不参与任何统计"
             );
             Ok(())
         })
@@ -522,7 +551,11 @@ fn view_labels_match_master_data_constants() {
                 vec!["biz_type", "role"]
             );
             assert_eq!(column_names(conn, "v_counterparty_arap").len(), 17);
-            assert_eq!(column_names(conn, "v_project_pl").len(), 14);
+            assert_eq!(
+                column_names(conn, "v_project_pl").len(),
+                15,
+                "P5-c 新增 investment_cents 一列（投资单列、不进毛利）"
+            );
             assert_eq!(column_names(conn, "v_station_cash").len(), 13);
             Ok(())
         })

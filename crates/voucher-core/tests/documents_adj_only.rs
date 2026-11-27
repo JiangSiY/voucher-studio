@@ -21,7 +21,7 @@ use voucher_core::CoreContext;
 fn full_doc() -> DocumentInput {
     DocumentInput {
         direction: "receivable".to_string(),
-        biz_type: "工程款".to_string(),
+        biz_type: "工商业安装款".to_string(),
         sub_type: None,
         doc_date: "2026-11-01".to_string(),
         due_date: Some("2026-12-01".to_string()),

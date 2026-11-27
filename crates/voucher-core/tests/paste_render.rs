@@ -79,7 +79,7 @@ fn insert_raw_adj_document(
                    (id, direction, biz_type, doc_date, party_code, project_code,
                     amount_cents, adj_cents, adj_reason, invoice_no, ticket_type,
                     gl_voucher_no, note, created_at, updated_at)
-                 VALUES (?1, 'receivable', '工程款', ?2, 'CUST-PASTE', '',
+                 VALUES (?1, 'receivable', '工商业安装款', ?2, 'CUST-PASTE', '',
                          ?3, ?4, '', '', '', '', '', '2026-11-27T00:00:00.000Z',
                          '2026-11-27T00:00:00.000Z')",
                 params![id, date, amount_cents, adj_cents],
@@ -104,7 +104,7 @@ fn documents_render_seventeen_columns_starting_with_date() {
         adj_cents: -20000,
         adj_reason: "抹零".to_string(),
         gl_voucher_no: "记-001".to_string(),
-        ..doc_input("receivable", "工程款", "2026-11-01", 123456)
+        ..doc_input("receivable", "工商业安装款", "2026-11-01", 123456)
     };
     ctx.db
         .with_conn(|conn| documents::create(conn, &input))
@@ -130,7 +130,7 @@ fn documents_render_seventeen_columns_starting_with_date() {
     assert_eq!(row.len(), 17, "每行 17 格");
     assert_eq!(row[0], "2026/11/01", "首列是日期（第 2 列），不是单据号");
     assert_eq!(row[1], "应收", "类型 ← direction");
-    assert_eq!(row[2], "工程款", "分类 ← biz_type（本版直传）");
+    assert_eq!(row[2], "工商业安装款", "分类 ← biz_type（本版直传）");
     assert_eq!(row[3], "", "去向：软件没有这个字段，留空");
     assert_eq!(row[4], "1234.56");
     assert_eq!(row[5], "", "摘要：documents 没有描述列，留空不拿 note 顶替");
@@ -214,7 +214,7 @@ fn invalid_rows_are_reported_with_row_and_column_and_block_export() {
         .with_conn(|conn| {
             documents::create(
                 conn,
-                &doc_input("receivable", "工程款", "2026-11-05", 100000),
+                &doc_input("receivable", "工商业安装款", "2026-11-05", 100000),
             )?;
             documents::create(conn, &doc_input("payable", "材料", "2026-11-06", 50000))
         })
@@ -264,7 +264,7 @@ fn special_vat_invoice_no_and_adj_reason_are_checked() {
                 &DocumentInput {
                     ticket_type: "增值税专票".to_string(),
                     invoice_no: "12345".to_string(),
-                    ..doc_input("receivable", "工程款", "2026-11-08", 100000)
+                    ..doc_input("receivable", "工商业安装款", "2026-11-08", 100000)
                 },
             )?;
             Ok::<_, voucher_core::CoreError>(())
@@ -313,9 +313,12 @@ fn tsv_has_no_header_and_uses_tabs() {
         .with_conn(|conn| {
             documents::create(
                 conn,
-                &doc_input("receivable", "工程款", "2026-11-10", 100000),
+                &doc_input("receivable", "工商业安装款", "2026-11-10", 100000),
             )?;
-            documents::create(conn, &doc_input("payable", "施工", "2026-11-09", 200000))
+            documents::create(
+                conn,
+                &doc_input("payable", "施工外包", "2026-11-09", 200000),
+            )
         })
         .expect("建单");
 
@@ -341,12 +344,12 @@ fn tsv_has_no_header_and_uses_tabs() {
 #[test]
 fn category_mapping_is_passthrough_until_user_confirms_the_table() {
     for biz_type in [
-        "工程款",
+        "工商业安装款",
         "并网款",
         "材料",
-        "施工",
-        "业务",
-        "运输",
+        "施工外包",
+        "业务费",
+        "运费",
         "上料",
         "电费",
     ] {

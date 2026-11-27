@@ -260,11 +260,11 @@ fn master_data_project_missing_is_warn_and_existing_project_passes() {
 #[test]
 fn precedent_two_samples_is_unknown_not_pass() {
     let (_dir, ctx) = test_ctx();
-    seed_doc(&ctx, "98-901", 100_000, "工程款");
-    seed_doc(&ctx, "98-901", 120_000, "工程款");
+    seed_doc(&ctx, "98-901", 100_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 120_000, "工商业安装款");
     let r = ctx
         .db
-        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", 110_000))
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工商业安装款", 110_000))
         .expect("先例");
     assert_eq!(r.state, CheckState::Unknown);
     assert_eq!(r.sample_size, 2);
@@ -275,12 +275,12 @@ fn precedent_two_samples_is_unknown_not_pass() {
 #[test]
 fn precedent_three_samples_outside_range_warns_with_range() {
     let (_dir, ctx) = test_ctx();
-    seed_doc(&ctx, "98-901", 100_000, "工程款");
-    seed_doc(&ctx, "98-901", 120_000, "工程款");
-    seed_doc(&ctx, "98-901", 150_000, "工程款");
+    seed_doc(&ctx, "98-901", 100_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 120_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 150_000, "工商业安装款");
     let r = ctx
         .db
-        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", 500_000))
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工商业安装款", 500_000))
         .expect("先例");
     assert_eq!(r.state, CheckState::Warn);
     assert_eq!(r.sample_size, 3);
@@ -292,13 +292,13 @@ fn precedent_three_samples_outside_range_warns_with_range() {
 #[test]
 fn precedent_three_samples_inside_range_passes_and_bounds_are_inclusive() {
     let (_dir, ctx) = test_ctx();
-    seed_doc(&ctx, "98-901", 100_000, "工程款");
-    seed_doc(&ctx, "98-901", 120_000, "工程款");
-    seed_doc(&ctx, "98-901", 150_000, "工程款");
+    seed_doc(&ctx, "98-901", 100_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 120_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 150_000, "工商业安装款");
     for amount in [110_000_i64, 100_000, 150_000] {
         let r = ctx
             .db
-            .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", amount))
+            .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工商业安装款", amount))
             .expect("先例");
         assert_eq!(r.state, CheckState::Pass, "amount={amount}");
     }
@@ -312,8 +312,8 @@ fn precedent_counts_stock_documents_and_keeps_biz_types_apart() {
     seed_stock_doc_with(&ctx, "98-901", 900_000, "领用出库");
     seed_stock_doc_with(&ctx, "98-901", 950_000, "盘盈");
     seed_doc(&ctx, "98-901", 300_000, "材料");
-    seed_doc(&ctx, "98-901", 310_000, "工程款");
-    seed_doc(&ctx, "98-901", 100_000, "工程款");
+    seed_doc(&ctx, "98-901", 310_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 100_000, "工商业安装款");
     // 库存同等计入：材料 = 2 库存 + 1 应收 = 3 笔，达到门槛就进入比较
     let r = ctx
         .db
@@ -333,7 +333,7 @@ fn precedent_counts_stock_documents_and_keeps_biz_types_apart() {
     // 不同业务类型不混算：工程款只看自己的 2 笔（材料/库存不掺进来），仍判样本不足
     let r = ctx
         .db
-        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工程款", 310_000))
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-901", "工商业安装款", 310_000))
         .expect("先例");
     assert_eq!(r.sample_size, 2, "工程款不得吸收「材料」的 3 笔");
     assert_eq!(r.state, CheckState::Unknown);
@@ -341,7 +341,7 @@ fn precedent_counts_stock_documents_and_keeps_biz_types_apart() {
     // 换个往来码：一笔都没有
     let r = ctx
         .db
-        .with_conn(|conn| ocr_check::check_precedent(conn, "98-999", "工程款", 100_000))
+        .with_conn(|conn| ocr_check::check_precedent(conn, "98-999", "工商业安装款", 100_000))
         .expect("先例");
     assert_eq!(r.sample_size, 0);
     assert_eq!(r.state, CheckState::Unknown);
@@ -379,7 +379,7 @@ fn precedent_two_receivables_plus_one_stock_reach_three_samples() {
 #[test]
 fn precedent_missing_party_or_biz_type_is_unknown() {
     let (_dir, ctx) = test_ctx();
-    for (party, biz) in [("", "工程款"), ("98-901", "")] {
+    for (party, biz) in [("", "工商业安装款"), ("98-901", "")] {
         let r = ctx
             .db
             .with_conn(|conn| ocr_check::check_precedent(conn, party, biz, 100_000))
@@ -395,12 +395,12 @@ fn precedent_missing_party_or_biz_type_is_unknown() {
 fn report_combines_three_checks_without_writing_anything() {
     let (_dir, ctx) = test_ctx();
     seed_party(&ctx, "98-901", "安国市津桓商贸有限公司", "津桓商贸");
-    seed_doc(&ctx, "98-901", 100_000, "工程款");
-    seed_doc(&ctx, "98-901", 120_000, "工程款");
+    seed_doc(&ctx, "98-901", 100_000, "工商业安装款");
+    seed_doc(&ctx, "98-901", 120_000, "工商业安装款");
     let mut input = base_input(Some(120_000), "价税合计（大写）：壹仟元整");
     input.counterparty = "收款方：安国市津桓商贸有限公司".to_string();
     input.party_code = "98-901".to_string();
-    input.biz_type = "工程款".to_string();
+    input.biz_type = "工商业安装款".to_string();
     input.project_name = "查无此项目".to_string();
 
     let report = ctx

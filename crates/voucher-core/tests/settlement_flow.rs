@@ -27,7 +27,7 @@ use voucher_core::{CoreContext, CoreError};
 fn doc_input(direction: &str, amount_cents: i64) -> DocumentInput {
     DocumentInput {
         direction: direction.to_string(),
-        biz_type: "工程款".to_string(),
+        biz_type: "工商业安装款".to_string(),
         doc_date: "2026-11-01".to_string(),
         amount_cents,
         ..Default::default()
@@ -303,7 +303,7 @@ fn whitelists_are_enforced_in_service_layer() {
         .expect_err("业务类型必须白名单");
     let text = error_text(&err);
     assert!(text.contains("未知的业务类型"), "{text}");
-    assert!(text.contains("工程款"), "错误里要列出可用值：{text}");
+    assert!(text.contains("工商业安装款"), "错误里要列出可用值：{text}");
 
     // 库存单必须填子类型，且子类型必须白名单
     let mut stock = doc_input("stock", 100);
@@ -603,7 +603,7 @@ fn assert_adj_ceiling_case(direction: &str, adj_cents: i64) {
     input.biz_type = if direction == "payable" {
         "材料".to_string()
     } else {
-        "工程款".to_string()
+        "工商业安装款".to_string()
     };
     input.party_code = "CUST-001".to_string();
     input.project_code = "GY-2026-001".to_string();

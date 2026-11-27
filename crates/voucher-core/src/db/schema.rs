@@ -17,7 +17,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::Result;
 
@@ -754,7 +754,12 @@ CREATE TABLE IF NOT EXISTS documents (
     id                TEXT PRIMARY KEY,
     direction         TEXT NOT NULL CHECK (direction IN ('receivable','payable','stock')),
     biz_type          TEXT NOT NULL CHECK (biz_type IN
-                          ('工程款','并网款','材料','施工','业务','运输','上料','电费')),
+                          ('工商业安装款','并网款','运维服务',
+                           '材料','施工外包','上料','业务费','运费','合作方分成',
+                           '自持电站建设',
+                           '并网费用','电站运维成本','电站租金','职工薪酬','业务招待',
+                           '车辆费用','施工意外险','其他报销',
+                           '电费','往来款','未分类')),
     sub_type          TEXT CHECK (sub_type IS NULL OR sub_type IN
                           ('领用出库','采购入库','退货入库','盘亏','盘盈')),
     doc_date          TEXT NOT NULL,
@@ -868,16 +873,89 @@ LEFT JOIN (
 ) s ON s.document_id = d.id;
 "#;
 
-/// `documents.biz_type` 白名单（8 值，P1 强制；与 [`SCHEMA_SETTLE`] 的 CHECK 同源）。
+/// `documents.biz_type` 白名单（**21 值**，2026-11-27 用户拍板把软件「业务类型」扩成
+/// 台账「分类」的 21 个值；与 [`SCHEMA_SETTLE`] 的 CHECK、[`v_biz_type_role`] 的三处必须同源）。
+///
+/// 顺序按角色分组，方便人读，也方便 [`BIZ_TYPE_ROLES`] 一一对照：
+/// 收入 3 / 项目成本 6 / 投资 1 / 期间费用 8 / 电费 1 / 不进损益 1 / 未分类 1。
+///
+/// 与台账命名有两处**有意不同**（粘贴模板负责映射回旧名）：
+/// 软件 `并网费用` ↔ 台账 `并网费`；软件 `未分类` ↔ 台账 `其他`。
 pub const BIZ_TYPES: &[&str] = &[
-    "工程款",
+    // 收入（revenue）
+    "工商业安装款",
     "并网款",
+    "运维服务",
+    // 项目成本（cost）
     "材料",
-    "施工",
-    "业务",
-    "运输",
+    "施工外包",
     "上料",
+    "业务费",
+    "运费",
+    "合作方分成",
+    // 投资（investment）：计入成本口径之外，只用于回本率/现金回流
+    "自持电站建设",
+    // 期间费用（expense）
+    "并网费用",
+    "电站运维成本",
+    "电站租金",
+    "职工薪酬",
+    "业务招待",
+    "车辆费用",
+    "施工意外险",
+    "其他报销",
+    // 电费（electricity）
     "电费",
+    // 不进损益（transfer）
+    "往来款",
+    // 未分类（unclassified）
+    "未分类",
+];
+
+/// 21 个业务类型 → 七个角色（与 [`SCHEMA_AGGREGATE`] 的 `v_biz_type_role` 同源）。
+///
+/// 角色含义：
+/// - `revenue`：项目收入（进 `v_project_pl` 收入）；
+/// - `cost`：项目成本（进 `v_project_pl` 成本，参与毛利）；
+/// - `investment`：自持电站建设等资本性支出——**进项目投资额，不进成本、不进毛利**，
+///   只用于 `v_station_cash` 的回本率；
+/// - `expense`：期间费用（公司层面支出，不摊到单个项目毛利）；
+/// - `electricity`：电费（只在 `v_station_cash` 单列，绝不进项目收入）；
+/// - `transfer`：往来款（不进损益）；
+/// - `unclassified`：未分类（用户还没归类，先不参与任何统计口径）。
+pub const BIZ_TYPE_ROLES: &[(&str, &str)] = &[
+    ("工商业安装款", "revenue"),
+    ("并网款", "revenue"),
+    ("运维服务", "revenue"),
+    ("材料", "cost"),
+    ("施工外包", "cost"),
+    ("上料", "cost"),
+    ("业务费", "cost"),
+    ("运费", "cost"),
+    ("合作方分成", "cost"),
+    ("自持电站建设", "investment"),
+    ("并网费用", "expense"),
+    ("电站运维成本", "expense"),
+    ("电站租金", "expense"),
+    ("职工薪酬", "expense"),
+    ("业务招待", "expense"),
+    ("车辆费用", "expense"),
+    ("施工意外险", "expense"),
+    ("其他报销", "expense"),
+    ("电费", "electricity"),
+    ("往来款", "transfer"),
+    ("未分类", "unclassified"),
+];
+
+/// 旧 8 值 → 新值：**表重建迁移时逐个映射**，其余 4 个（材料/上料/并网款/电费）同名不动。
+///
+/// SQLite 改不了 CHECK，只能重建表；改名若漏一个，历史行会留在旧值上，
+/// 之后 `v_biz_type_role` 的 JOIN 就静默丢行——所以映射写在常量里、用例逐条断言。
+pub const BIZ_TYPE_RENAMES: &[(&str, &str)] = &[
+    ("工程款", "工商业安装款"),
+    ("施工", "施工外包"),
+    ("业务", "业务费"),
+    ("运输", "运费"),
 ];
 
 /// `documents.sub_type` 白名单（5 值，仅 `direction='stock'` 使用）。
@@ -897,15 +975,21 @@ pub const PAYMENT_DIRECTIONS: &[&str] = &["in", "out"];
 /// - **余额唯一真源 `v_document_status`**：除 `v_station_cash` 的现金流（`payments` 原表，
 ///   本身没有派生公式）外，一律 `FROM v_document_status` 取 `settled_cents`/`unsettled_cents`，
 ///   **禁止**在这里再写一遍 `amount_cents - adj_cents - settled_cents`；
-/// - **电费不进项目毛利**（Q2）：`v_biz_type_role` 把八值映射成
-///   `revenue`（工程款/并网款）/ `cost`（材料/施工/运输/上料/业务）/ `electricity`（电费）；
-///   `v_project_pl` 的收入只取 `role='revenue'`，电费的应收/已收/缺口只在 `v_station_cash`
-///   单列一次（电费是独资/合资的投资现金回流、持续性收入，与项目毛利两张口径各管一段）；
+/// - **电费不进项目毛利**（Q2）：`v_biz_type_role` 把 21 值映射成七个角色
+///   （`revenue` 3 / `cost` 6 / `investment` 1 / `expense` 8 / `electricity` 1 /
+///   `transfer` 1 / `unclassified` 1，与 [`BIZ_TYPE_ROLES`] 同源）；
+///   `v_project_pl` 的收入只取 `role='revenue'`、成本只取 `role='cost'`，
+///   电费的应收/已收/缺口只在 `v_station_cash` 单列一次（电费是独资/合资的投资现金回流、
+///   持续性收入，与项目毛利两张口径各管一段）；
+/// - **投资单独成列、不进毛利**：`role='investment'`（自持电站建设）在 `v_project_pl`
+///   只作为 `investment_cents` 展示，毛利公式里没有它——「投了多少钱」与「赚了多少钱」
+///   混在一起算，会让自持电站永远显示巨亏；
 /// - **金额一律整数分**；收入/成本一律**净额** `amount_cents - adj_cents`（Q3）；
 ///   比率列一律整数万分比 `*_bp`（Q7，`4000` = 40.00%），`NULL` = 不适用。
 ///
-/// `payback_bp` 恒 `NULL`：`payments` 没有分类列、`projects` 没有 `invest_ratio`，
-/// 「全部进账 ÷ 项目成本」会把客户货款/股东打款也算成回流，P4 再算（Q4）。
+/// `payback_bp` = 现金回流 ÷ 投资额（2026-11-27 用户拍板从「恒 NULL」放开）：
+/// 分子是 `payments` 的实际进账、分母是 `role='investment'` 的应付合计，
+/// 投资额 0/NULL 时仍给 NULL（不除零、也不给 0）。
 /// `v_counterparty_arap` 不含 `party_code=''` 的单据（未挂往来对象），单独由
 /// `aggregate::unassigned_documents()` 计数，否则「未收合计」会被无名金额污染。
 ///
@@ -925,18 +1009,33 @@ pub const PAYMENT_DIRECTIONS: &[&str] = &["in", "out"];
 /// FROM meter_readings r JOIN meters m ON m.id = r.meter_id;
 /// ```
 pub const SCHEMA_AGGREGATE: &str = r#"
--- 1) 八值 → 收入/成本/中性：P2 唯一一处定义「什么算项目收入、什么算成本」。
---    电费为 'electricity'（既不是收入也不是成本），因此不会被任何 role='revenue' 的
---    聚合捞进项目毛利；八值全覆盖，缺值会被 A 用例断言发现。
+-- 1) 21 值 → 七个角色：唯一一处定义「什么算项目收入、什么算成本、什么只是投资」。
+--    与 [`BIZ_TYPES`] / [`BIZ_TYPE_ROLES`] 同源（用例逐条比对，缺值/多值即红）。
+--    investment 单列一级：自持电站建设不计入成本、不进毛利，只用于回本率；
+--    expense 是期间费用，不摊到单个项目；transfer/unclassified 不参与任何统计；
+--    electricity 只进 v_station_cash，绝不进项目收入。
 CREATE VIEW IF NOT EXISTS v_biz_type_role AS
-SELECT '工程款' AS biz_type, 'revenue' AS role
+SELECT '工商业安装款' AS biz_type, 'revenue' AS role
 UNION ALL SELECT '并网款', 'revenue'
+UNION ALL SELECT '运维服务', 'revenue'
 UNION ALL SELECT '材料', 'cost'
-UNION ALL SELECT '施工', 'cost'
-UNION ALL SELECT '运输', 'cost'
+UNION ALL SELECT '施工外包', 'cost'
 UNION ALL SELECT '上料', 'cost'
-UNION ALL SELECT '业务', 'cost'
-UNION ALL SELECT '电费', 'electricity';
+UNION ALL SELECT '业务费', 'cost'
+UNION ALL SELECT '运费', 'cost'
+UNION ALL SELECT '合作方分成', 'cost'
+UNION ALL SELECT '自持电站建设', 'investment'
+UNION ALL SELECT '并网费用', 'expense'
+UNION ALL SELECT '电站运维成本', 'expense'
+UNION ALL SELECT '电站租金', 'expense'
+UNION ALL SELECT '职工薪酬', 'expense'
+UNION ALL SELECT '业务招待', 'expense'
+UNION ALL SELECT '车辆费用', 'expense'
+UNION ALL SELECT '施工意外险', 'expense'
+UNION ALL SELECT '其他报销', 'expense'
+UNION ALL SELECT '电费', 'electricity'
+UNION ALL SELECT '往来款', 'transfer'
+UNION ALL SELECT '未分类', 'unclassified';
 
 -- 2) 往来对象应收应付（17 列）。四组金额与两张单据数全部来自 v_document_status；
 --    net_unsettled = 应收未收 - 应付未付（正数=净应收）。
@@ -1000,8 +1099,10 @@ LEFT JOIN (
 ) y ON y.party_code = p.code
 WHERE p.code IS NOT NULL;
 
--- 3) 项目收入/成本/毛利（14 列）。收入 = 工程款/并网款（净额），成本 = 材料/施工/运输/
---    上料/业务（净额）；电费不在收入也不在成本里（role='electricity' 被两个 JOIN 同时排除）。
+-- 3) 项目收入/成本/投资/毛利（15 列）。收入 = role='revenue'（净额），成本 = role='cost'
+--    （净额），investment_cents = role='investment'（自持电站建设等，净额）。
+--    **investment 不进成本、不进毛利**：它是资本性支出，只看回本率（v_station_cash），
+--    与「项目赚没赚钱」是两张口径；电费/期间费用/往来款/未分类同理都不进毛利。
 --    project_code='' 的单据不进本视图（未挂项目）。
 CREATE VIEW IF NOT EXISTS v_project_pl AS
 SELECT
@@ -1023,6 +1124,8 @@ SELECT
     COALESCE(inv.adj_cents, 0)                      AS revenue_adj_cents,
     COALESCE(cst.amount_cents, 0)                   AS cost_cents,
     COALESCE(cst.adj_cents, 0)                      AS cost_adj_cents,
+    COALESCE(invst.amount_cents, 0) - COALESCE(invst.adj_cents, 0)
+                                                    AS investment_cents,
     (COALESCE(inv.amount_cents, 0) - COALESCE(inv.adj_cents, 0))
         - (COALESCE(cst.amount_cents, 0) - COALESCE(cst.adj_cents, 0))
                                                     AS gross_profit_cents,
@@ -1057,10 +1160,25 @@ LEFT JOIN (
     WHERE d.direction = 'payable' AND b.role = 'cost' AND d.project_code <> ''
     GROUP BY d.project_code
 ) cst ON cst.project_code = pr.code
+LEFT JOIN (
+    SELECT d.project_code,
+           SUM(d.amount_cents) AS amount_cents,
+           SUM(d.adj_cents)    AS adj_cents,
+           COUNT(*)            AS docs
+    FROM v_document_status d
+    JOIN v_biz_type_role b ON b.biz_type = d.biz_type
+    WHERE d.direction = 'payable' AND b.role = 'investment' AND d.project_code <> ''
+    GROUP BY d.project_code
+) invst ON invst.project_code = pr.code
 WHERE pr.code IS NOT NULL;
 
--- 4) 电站现金（13 列）：电费应收/已收/缺口 + 现金流 + 项目成本 + 回本率（P4 前恒 NULL）。
+-- 4) 电站现金（13 列）：电费应收/已收/缺口 + 现金流 + 项目成本 + 回本率。
 --    电费组只出现在本视图；现金流直读 payments（无派生公式）。
+--    payback_bp = 现金回流 ÷ 投资额，单位万分比（Q7：`600` = 6.00%）：
+--    · 分子 = 本项目**实际进账** `cash_in_cents`（payments.direction='in'，电费收款也在里面，
+--      不再叠加电费已收，否则同一笔钱算两次）；
+--    · 分母 = `v_project_pl.investment_cents`（role='investment' 的应付单据净额）；
+--    · 投资额 0 / NULL 时给 NULL，**不除零、也不给 0**——「还没投钱」与「回本 0%」是两回事。
 CREATE VIEW IF NOT EXISTS v_station_cash AS
 SELECT
     pr.code                                         AS project_code,
@@ -1084,7 +1202,12 @@ SELECT
     COALESCE(c.in_cents, 0)                         AS cash_in_cents,
     COALESCE(c.out_cents, 0)                        AS cash_out_cents,
     COALESCE(pl.cost_cents - pl.cost_adj_cents, 0)  AS project_cost_cents,
-    NULL                                            AS payback_bp
+    CASE
+        WHEN COALESCE(pl.investment_cents, 0) > 0
+        THEN CAST(ROUND(COALESCE(c.in_cents, 0) * 10000.0
+                        / pl.investment_cents) AS INTEGER)
+        ELSE NULL
+    END                                             AS payback_bp
 FROM projects pr
 LEFT JOIN v_project_pl pl ON pl.project_code = pr.code
 LEFT JOIN (
@@ -1276,7 +1399,21 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_PARTIES)?;
     apply_projects_v2(conn)?;
     // P1 核销三表 + v_document_status（幂等只增；同不动 SCHEMA_VERSION）
+    // 重建必须在建表/建视图之前：老库的 documents 带着旧的 8 值 CHECK，
+    // 而 `CREATE TABLE IF NOT EXISTS` 不会改它；重建过程中会摘掉引用 documents 的视图，
+    // 由下面的 SCHEMA_SETTLE / SCHEMA_AGGREGATE 按新定义建回来。
+    rebuild_documents_biz_type_check(conn)?;
     conn.execute_batch(SCHEMA_SETTLE)?;
+    // P5-c（2026-11-27 用户拍板）：业务类型 8 值 → 台账 21 分类。
+    // SQLite 改不了 CHECK，旧库只能重建 documents（幂等：已经是 21 值就跳过，不丢行）；
+    // 视图定义也变了，`CREATE VIEW IF NOT EXISTS` 不会替换旧定义，故先探再 DROP。
+    if aggregate_views_need_rebuild(conn)? {
+        conn.execute_batch(
+            "DROP VIEW IF EXISTS v_station_cash;
+             DROP VIEW IF EXISTS v_project_pl;
+             DROP VIEW IF EXISTS v_biz_type_role;",
+        )?;
+    }
     // P2 聚合视图（只读；v_biz_type_role → v_counterparty_arap → v_project_pl → v_station_cash，
     // 后者 JOIN 前者，故顺序不可换；同样不 bump SCHEMA_VERSION）
     conn.execute_batch(SCHEMA_AGGREGATE)?;
@@ -1424,6 +1561,188 @@ fn apply_payments_v5(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE payments ADD COLUMN original_no TEXT")?;
     }
     Ok(())
+}
+
+/// `'工商业安装款','并网款',…` —— 21 值 CHECK 的 SQL 片段，从 [`BIZ_TYPES`] 生成。
+///
+/// 重建表时用它拼 DDL，保证「常量改一处、CHECK 跟着变」；`SCHEMA_SETTLE` 里那份
+/// 字面量是给新库直接建表用的，两者一致性由用例 `documents_check_lists_every_biz_type` 兜底。
+fn biz_type_check_sql() -> String {
+    BIZ_TYPES
+        .iter()
+        .map(|v| format!("'{v}'"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 旧库的 `documents` 是否还停在 8 值 CHECK。
+fn documents_need_biz_type_rebuild(conn: &Connection) -> Result<bool> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='documents'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match sql {
+        // 表还没建：SCHEMA_SETTLE 会用新 CHECK 建，不需要搬。
+        None => false,
+        Some(sql) => BIZ_TYPES.iter().any(|v| !sql.contains(&format!("'{v}'"))),
+    })
+}
+
+/// 21 值业务类型的表重建（幂等；P5-c，2026-11-27 用户拍板）。
+///
+/// SQLite 不能 `ALTER TABLE … DROP CONSTRAINT`，改白名单只能走官方十二步里的
+/// 「建新表 → 复制（改名）→ 删旧表 → 改名 → 重建索引」：
+/// - **幂等**：先读 `sqlite_master`，21 个新值全在 DDL 里就原样返回 `false`，
+///   二次 `init` 不重建、不丢行、不重复插；
+/// - **改名**：`CASE` 按 [`BIZ_TYPE_RENAMES`] 逐个映射；漏一个历史行会留在旧值上，
+///   之后 `v_biz_type_role` 的 JOIN 静默丢行（用例 `legacy_documents_are_renamed` 逐个断言）；
+/// - **外键**：`settlements.document_id` 指着 `documents(id)`，而 `PRAGMA foreign_keys`
+///   是连接级开关、事务里改不动，所以先关再进事务，收尾用 `pragma_foreign_key_check` 兜底；
+/// - **索引**：`DROP TABLE` 会连带删掉 5 个索引（含 `idx_documents_voucher` 部分唯一索引），
+///   改名后按原名重建（`IF NOT EXISTS`，重复执行无害）；
+/// - **不动 `SCHEMA_VERSION`**：清库式升级会丢用户数据，这里只在 DDL 层搬一次。
+fn rebuild_documents_biz_type_check(conn: &Connection) -> Result<bool> {
+    if !documents_need_biz_type_rebuild(conn)? {
+        return Ok(false);
+    }
+    let case = BIZ_TYPE_RENAMES
+        .iter()
+        .map(|(old, new)| format!("WHEN '{old}' THEN '{new}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ddl = format!(
+        r#"
+CREATE TABLE documents__biz_type_new (
+    id                TEXT PRIMARY KEY,
+    direction         TEXT NOT NULL CHECK (direction IN ('receivable','payable','stock')),
+    biz_type          TEXT NOT NULL CHECK (biz_type IN ({check})),
+    sub_type          TEXT CHECK (sub_type IS NULL OR sub_type IN
+                          ('领用出库','采购入库','退货入库','盘亏','盘盈')),
+    doc_date          TEXT NOT NULL,
+    due_date          TEXT,
+    party_code        TEXT NOT NULL DEFAULT '',
+    project_code      TEXT NOT NULL DEFAULT '',
+    amount_cents      INTEGER NOT NULL CHECK (amount_cents >= 0),
+    adj_cents         INTEGER NOT NULL DEFAULT 0,
+    adj_reason        TEXT NOT NULL DEFAULT '',
+    invoice_no        TEXT NOT NULL DEFAULT '',
+    invoice_date      TEXT,
+    ticket_type       TEXT NOT NULL DEFAULT '',
+    quantity          REAL,
+    unit              TEXT NOT NULL DEFAULT '',
+    material_name     TEXT NOT NULL DEFAULT '',
+    gl_voucher_no     TEXT NOT NULL DEFAULT '',
+    archive_status    TEXT NOT NULL DEFAULT '',
+    archive_date      TEXT,
+    archive_location  TEXT NOT NULL DEFAULT '',
+    voucher_id        INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    source_doc_ref    TEXT NOT NULL DEFAULT '',
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+)"#,
+        check = biz_type_check_sql(),
+    );
+    let copy = format!(
+        "INSERT INTO documents__biz_type_new
+         SELECT id, direction,
+                CASE biz_type {case} ELSE biz_type END,
+                sub_type, doc_date, due_date, party_code, project_code,
+                amount_cents, adj_cents, adj_reason, invoice_no, invoice_date,
+                ticket_type, quantity, unit, material_name, gl_voucher_no,
+                archive_status, archive_date, archive_location, voucher_id,
+                source_doc_ref, note, created_at, updated_at
+         FROM documents"
+    );
+
+    // PRAGMA 不能在事务里改，所以先关外键，再开事务。
+    conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+    let result = (|| -> Result<()> {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        conn.execute_batch(&ddl)?;
+        conn.execute_batch(&copy)?;
+        // 先摘掉引用 documents 的视图：`DROP TABLE` + `RENAME` 会让 SQLite 重新解析整个
+        // schema，此时 `v_document_status` 还指着已被删掉的表，会报
+        // `error in view v_document_status: no such table: main.documents`。
+        // 视图随后由 `SCHEMA_SETTLE` / `SCHEMA_AGGREGATE` 按新定义重建（`IF NOT EXISTS`）。
+        conn.execute_batch(
+            "DROP VIEW IF EXISTS v_station_cash;
+             DROP VIEW IF EXISTS v_project_pl;
+             DROP VIEW IF EXISTS v_counterparty_arap;
+             DROP VIEW IF EXISTS v_document_status;",
+        )?;
+        conn.execute_batch("DROP TABLE documents")?;
+        conn.execute_batch("ALTER TABLE documents__biz_type_new RENAME TO documents")?;
+        conn.execute_batch(DOCUMENTS_INDEXES)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            let violations: i64 =
+                conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })?;
+            conn.execute_batch("PRAGMA foreign_keys = ON")?;
+            if violations > 0 {
+                return Err(crate::CoreError::Invalid(format!(
+                    "documents 重建后外键校验失败：{violations} 处不满足（settlements 指向了不存在的单据）"
+                )));
+            }
+            Ok(true)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            let _ = conn.execute_batch("PRAGMA foreign_keys = ON");
+            Err(e)
+        }
+    }
+}
+
+/// `documents` 的五个索引（与 [`SCHEMA_SETTLE`] 里那组同源；重建表后按原名补回）。
+const DOCUMENTS_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_documents_date
+    ON documents(direction, doc_date);
+CREATE INDEX IF NOT EXISTS idx_documents_party
+    ON documents(party_code);
+CREATE INDEX IF NOT EXISTS idx_documents_project
+    ON documents(project_code);
+CREATE INDEX IF NOT EXISTS idx_documents_biz_type
+    ON documents(biz_type, doc_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_voucher
+    ON documents(voucher_id) WHERE voucher_id IS NOT NULL;
+"#;
+
+/// 聚合视图是否还停在 8 值口径（`v_biz_type_role` 行数不对，或 `v_project_pl` 没有
+/// `investment_cents`）。`CREATE VIEW IF NOT EXISTS` 不会替换已有定义，所以旧库要靠这个
+/// 探测先 DROP 再建；新库视图还不存在时返回 `false`（直接建）。
+fn aggregate_views_need_rebuild(conn: &Connection) -> Result<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='v_biz_type_role'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(false);
+    }
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM v_biz_type_role", [], |r| r.get(0))?;
+    if rows as usize != BIZ_TYPES.len() {
+        return Ok(true);
+    }
+    let pl_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_project_pl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match pl_sql {
+        Some(sql) => !sql.contains("investment_cents"),
+        None => true,
+    })
 }
 
 /// 建 WPS 同步表（事务内；失败回滚，库仍保持 v4）。

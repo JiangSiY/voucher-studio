@@ -22,7 +22,7 @@ fn insert_document(conn: &Connection, id: &str, amount: i64, adj: i64, date: &st
     conn.execute(
         "INSERT INTO documents
              (id, direction, biz_type, doc_date, amount_cents, adj_cents, created_at, updated_at)
-         VALUES (?1, 'receivable', '工程款', ?2, ?3, ?4, ?5, ?5)",
+         VALUES (?1, 'receivable', '工商业安装款', ?2, ?3, ?4, ?5, ?5)",
         params![id, date, amount, adj, ts()],
     )
     .unwrap();
@@ -436,7 +436,7 @@ fn whitelists_and_positive_amounts_are_enforced_by_the_db() {
             let bad_direction = conn.execute(
                 "INSERT INTO documents
                      (id, direction, biz_type, doc_date, amount_cents, created_at, updated_at)
-                 VALUES ('bad-1', 'unknown', '工程款', '2026-11-01', 100, 't', 't')",
+                 VALUES ('bad-1', 'unknown', '工商业安装款', '2026-11-01', 100, 't', 't')",
                 [],
             );
             assert!(bad_direction.is_err(), "direction 白名单必须由 DB 拦下");
@@ -460,7 +460,7 @@ fn whitelists_and_positive_amounts_are_enforced_by_the_db() {
             let negative = conn.execute(
                 "INSERT INTO documents
                      (id, direction, biz_type, doc_date, amount_cents, created_at, updated_at)
-                 VALUES ('bad-4', 'receivable', '工程款', '2026-11-01', -1, 't', 't')",
+                 VALUES ('bad-4', 'receivable', '工商业安装款', '2026-11-01', -1, 't', 't')",
                 [],
             );
             assert!(negative.is_err(), "单据金额恒为正（方向由 direction 表达）");

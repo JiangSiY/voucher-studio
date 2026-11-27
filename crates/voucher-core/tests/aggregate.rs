@@ -172,7 +172,15 @@ fn station_row(ctx: &voucher_core::CoreContext, project: &str) -> aggregate::Sta
 #[test]
 fn a1_full_settlement_view_agrees() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let p1 = new_pay(&ctx, "in", 60_000, PROJECT, None);
     let p2 = new_pay(&ctx, "in", 40_000, PROJECT, None);
     settle(&ctx, &doc, &p1, 60_000);
@@ -201,7 +209,15 @@ fn a1_full_settlement_view_agrees() {
 #[test]
 fn a2_partial_settlement_keeps_unsettled() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let pay = new_pay(&ctx, "in", 30_000, PROJECT, None);
     settle(&ctx, &doc, &pay, 30_000);
 
@@ -215,7 +231,15 @@ fn a2_partial_settlement_keeps_unsettled() {
 #[test]
 fn a3_over_settle_rejected_and_view_unchanged() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let pay = new_pay(&ctx, "in", 120_000, PROJECT, None);
     let err = ctx
         .db
@@ -237,7 +261,15 @@ fn a3_over_settle_rejected_and_view_unchanged() {
 #[test]
 fn a4_rounding_tolerance_keeps_200_cents() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let pay = new_pay(&ctx, "in", 99_800, PROJECT, None);
     settle(&ctx, &doc, &pay, 99_800);
 
@@ -258,7 +290,15 @@ fn a4_rounding_tolerance_keeps_200_cents() {
 #[test]
 fn a5_overpaid_negative_unsettled_flows_to_view() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let pay = new_pay(&ctx, "in", 100_000, PROJECT, None);
     let extra = new_pay(&ctx, "in", 20_000, PROJECT, None);
     settle(&ctx, &doc, &pay, 100_000);
@@ -290,7 +330,15 @@ fn a5_overpaid_negative_unsettled_flows_to_view() {
 #[test]
 fn a6_period_occurrences() {
     let (_dir, ctx) = test_ctx();
-    let doc = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let doc = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let pay = new_pay(&ctx, "in", 40_000, PROJECT, None);
     settle(&ctx, &doc, &pay, 40_000);
 
@@ -342,7 +390,15 @@ fn a6_period_occurrences() {
 #[test]
 fn a7_views_agree_with_document_status() {
     let (_dir, ctx) = test_ctx();
-    let d1 = new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 100_000, 0);
+    let d1 = new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        100_000,
+        0,
+    );
     let d2 = new_doc(
         &ctx,
         "receivable",
@@ -398,7 +454,7 @@ fn a7_views_agree_with_document_status() {
 #[test]
 fn a8_unassigned_documents_excluded_from_view_but_counted() {
     let (_dir, ctx) = test_ctx();
-    let _d = new_doc(&ctx, "receivable", "工程款", "", "", 50_000, 0);
+    let _d = new_doc(&ctx, "receivable", "工商业安装款", "", "", 50_000, 0);
     let _p = new_doc(&ctx, "payable", "材料", PARTY, "", 10_000, 0);
 
     let totals = ctx.db.with_conn(aggregate::totals).expect("合计");
@@ -418,7 +474,15 @@ fn a8_unassigned_documents_excluded_from_view_but_counted() {
 #[test]
 fn a9_project_gross_profit() {
     let (_dir, ctx) = test_ctx();
-    new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 200_000, 0);
+    new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        200_000,
+        0,
+    );
     new_doc(&ctx, "payable", "材料", "05-001", PROJECT, 120_000, 0);
 
     let row = pl_row(&ctx, PROJECT);
@@ -434,7 +498,7 @@ fn a9_project_gross_profit() {
 #[test]
 fn a10_cost_only_has_no_margin() {
     let (_dir, ctx) = test_ctx();
-    new_doc(&ctx, "payable", "施工", "05-001", PROJECT, 60_000, 0);
+    new_doc(&ctx, "payable", "施工外包", "05-001", PROJECT, 60_000, 0);
 
     let row = pl_row(&ctx, PROJECT);
     assert_eq!(row.revenue_cents, 0);
@@ -504,12 +568,20 @@ fn voucher_id_filter_on_documents() {
                 conn,
                 &documents::DocumentInput {
                     voucher_id: Some(vid),
-                    ..doc_input("receivable", "工程款", PARTY, PROJECT, 100_000, 0)
+                    ..doc_input("receivable", "工商业安装款", PARTY, PROJECT, 100_000, 0)
                 },
             )
         })
         .expect("建单");
-    new_doc(&ctx, "receivable", "工程款", PARTY, PROJECT, 20_000, 0);
+    new_doc(
+        &ctx,
+        "receivable",
+        "工商业安装款",
+        PARTY,
+        PROJECT,
+        20_000,
+        0,
+    );
 
     let hit = ctx
         .db
