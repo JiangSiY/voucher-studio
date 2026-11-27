@@ -174,7 +174,7 @@ fn payments_render_eight_columns_starting_with_source_doc_no() {
     assert_eq!(table.rows.len(), 1);
     let row = &table.rows[0];
     assert_eq!(row.len(), 8);
-    assert_eq!(row[0], "", "首列是原单号：软件没有，留空由人补");
+    assert_eq!(row[0], "", "首列是原单号：这笔没填，就该是空单元格");
     assert_eq!(row[1], "2026/11/03");
     assert_eq!(row[2], "收", "in → 收");
     assert_eq!(row[3], "600.00");
@@ -356,4 +356,59 @@ fn category_mapping_is_passthrough_until_user_confirms_the_table() {
             "TODO(P5 分类映射)：对照表未定前不许自己编"
         );
     }
+}
+
+/// P5-e：T2 首列「原单号」取 `payments.original_no`——填了就有值。
+#[test]
+fn t2_first_column_is_the_payment_original_no() {
+    let (_dir, ctx) = test_ctx();
+    let mut input = pay_input("out", "2026-11-04", 88800);
+    input.original_no = Some("YSD-2026-0007".to_string());
+    ctx.db
+        .with_conn(|conn| payments::create(conn, &input))
+        .expect("建付款（带原单号）");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_payments(conn, &pay_filter()))
+        .expect("渲染 T2");
+
+    assert_eq!(table.rows.len(), 1);
+    let row = &table.rows[0];
+    assert_eq!(row.len(), 8, "列数不因接线而变");
+    assert_eq!(row[0], "YSD-2026-0007", "首列应是付款的原单号");
+    // 其余列一字不动：方向/金额/账户都还是原来那套格式。
+    assert_eq!(row[1], "2026/11/04");
+    assert_eq!(row[2], "付");
+    assert_eq!(row[3], "888.00");
+    assert_eq!(row[4], "银行转账");
+    assert!(table.problems.is_empty(), "{:?}", table.problems);
+}
+
+/// P5-e：没有原单号（NULL）时首列是**空串**，绝不能出现字面 `None`/`null`。
+#[test]
+fn t2_first_column_is_empty_string_when_original_no_is_null() {
+    let (_dir, ctx) = test_ctx();
+    ctx.db
+        .with_conn(|conn| payments::create(conn, &pay_input("in", "2026-11-05", 10000)))
+        .expect("建收款（无原单号）");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_payments(conn, &pay_filter()))
+        .expect("渲染 T2");
+
+    let row = &table.rows[0];
+    assert!(row[0].is_empty(), "空单元格，实际 {:?}", row[0]);
+    assert_ne!(row[0], "None", "不许把 Option 的 Debug 输出粘进台账");
+    assert_ne!(row[0], "null", "不许把 JSON 的 null 粘进台账");
+
+    // TSV 路径同样：首列后面紧跟制表符，不能是 "None\t"。
+    let tsv = table.to_tsv().expect("可导出");
+    let first_line = tsv.lines().next().expect("有数据行");
+    assert!(
+        first_line.starts_with('\t'),
+        "第一格应直接是空的，实际 {:?}",
+        first_line
+    );
 }

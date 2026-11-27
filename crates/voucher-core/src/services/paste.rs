@@ -387,8 +387,10 @@ pub fn render_payments(conn: &Connection, filter: &PaymentFilter) -> Result<Past
         let pay = &view.payment;
         let mut row = Vec::with_capacity(PAYMENT_COLUMNS.len());
 
-        // 列 1 原单号：软件里没有「原单号」（台账里是纸质/外部单据的编号），留空由人补。
-        row.push(String::new());
+        // 列 1 原单号：由 `payments.original_no` 提供（P5-a 加的列，t83 接线）。
+        // NULL 出空串——台账里就是一个空单元格；不能写成字面 `None`/`null`，
+        // 否则粘贴进 WPS 会变成文本 "None"，比留空更难发现。
+        row.push(pay.original_no.clone().unwrap_or_default());
 
         // 列 2 日期
         match format_ledger_date(&pay.pay_date) {
