@@ -63,6 +63,10 @@ pub const PAYMENT_COLUMNS: [&str; 8] = [
     "凭证号",
 ];
 
+/// 含制表符/换行时的统一文案（三处粘贴路径共用一套说法）。
+const CONTROL_CHAR_MESSAGE: &str =
+    "该字段含制表符或换行，粘进台账会串列/多出一行；请先去掉换行与制表符";
+
 /// 一处不能粘贴的问题：哪一行、哪一列、为什么。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,12 +131,18 @@ pub fn direction_to_doc_type(direction: &str) -> Option<&'static str> {
 
 /// `biz_type` → 台账「3 单据·分类」。
 ///
-/// TODO(P5 分类映射)：台账「分类」是 21 值的单选（工商业安装款/电费/材料/施工外包…），
-/// 用户还没给出软件 8 值 `biz_type` 到那 21 值的正式对照表，所以这一版**原样直传**
-/// ——不自己编映射，免得把「施工」错写成「施工外包」这类只有用户能定的口径固化进代码。
-/// 用户给出对照表后，**只改这一个函数**（其余调用点不动），并补一条逐值对照的用例。
+/// `biz_type` → 台账「3 单据·分类」（21 值单选）。
+///
+/// 软件与台账**只有两处名字不同**（其余 19 值同名）：台账 21 选项里写的是
+/// `并网费` / `其他`，软件 `BIZ_TYPES` 里叫 `并网费用` / `未分类`。用户已拍板
+/// 「软件用新名、台账侧不动」，故改名只发生在导出这一层——台账里永远是它自己的词。
 pub fn biz_type_to_category(biz_type: &str) -> &str {
-    biz_type
+    /// (软件值, 台账值)：台账 21 选项里这 2 个名字与软件不同。
+    const LEDGER_RENAMES: &[(&str, &str)] = &[("并网费用", "并网费"), ("未分类", "其他")];
+    LEDGER_RENAMES
+        .iter()
+        .find(|(software, _)| *software == biz_type)
+        .map_or(biz_type, |(_, ledger)| *ledger)
 }
 
 /// `direction` → 台账「4 资金流水·方向」（收 / 付）。
@@ -157,7 +167,11 @@ fn booked_label(booked: bool) -> &'static str {
 ///
 /// `-20050` → `"-200.50"`，`123456` → `"1234.56"`，`0` → `"0.00"`。
 pub fn format_cents(cents: i64) -> String {
-    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+    // 先取符号、再对绝对值取整取余：`cents / 100` 对 -50 是 0（截断），
+    // 直接拼会得到 "0.50"——抹零 -0.50 元粘进台账就变成加价 +0.50 了。
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
 }
 
 /// 台账日期：`yyyy/MM/dd`（零填充）。
@@ -195,18 +209,49 @@ fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
     ))
 }
 
-/// 数量：整数不带小数点（`12.0` → `"12"`），小数按最短可逆文本（`12.50` → `"12.5"`）。
+/// 数量：整数不带小数点（`12.0` → `"12"`），小数最多 3 位并去掉尾零（`12.50` → `"12.5"`）。
+///
+/// 浮点尾巴（`0.30000000000000004`）直接 `format!("{q}")` 会把 17 位小数写进台账；
+/// 组件功率/长度这类数量到 0.001 已经够用，故固定收成 3 位再去尾零。
 fn format_quantity(q: f64) -> String {
-    if q.fract() == 0.0 {
-        format!("{}", q as i64)
-    } else {
-        format!("{q}")
+    if !q.is_finite() {
+        return format!("{q}");
     }
+    if q.fract() == 0.0 {
+        return format!("{}", q as i64);
+    }
+    let fixed = format!("{q:.3}");
+    fixed
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
 /// 20 位纯数字（增值税专票的发票号格式，方案 §5.5）。
 fn is_20_digits(text: &str) -> bool {
     text.len() == 20 && text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// 逐格检查制表符与换行：命中即记问题，整批拒出。
+///
+/// **不做静默清洗**：台账粘贴没有事务也没有撤销——替用户删掉备注里的换行，
+/// 他看到的是「粘成功了」，实际少了一行字；而一个 `\t` 会把该行后面所有列右移。
+/// 宁可整批不导出，让他回去改源数据。`row.join("\t")` 本身不做任何转义，
+/// 所以这层必须在拼 TSV 之前把脏单元格挡下来。
+fn check_control_chars(table: &mut PasteTable) {
+    let mut found = Vec::new();
+    for (index, row) in table.rows.iter().enumerate() {
+        for (col, cell) in row.iter().enumerate() {
+            if cell.chars().any(|c| matches!(c, '\t' | '\r' | '\n')) {
+                found.push(PasteProblem {
+                    row: index + 1,
+                    column: table.header.get(col).copied().unwrap_or("单元格"),
+                    message: CONTROL_CHAR_MESSAGE.to_string(),
+                });
+            }
+        }
+    }
+    table.problems.extend(found);
 }
 
 /// 渲染 T1「3 单据」模板（10 行表头 + 17 列数据）。
@@ -368,6 +413,7 @@ pub fn render_documents(conn: &Connection, filter: &DocumentFilter) -> Result<Pa
         table.rows.push(row);
     }
 
+    check_control_chars(&mut table);
     Ok(table)
 }
 
@@ -456,6 +502,7 @@ pub fn render_payments(conn: &Connection, filter: &PaymentFilter) -> Result<Past
         table.rows.push(row);
     }
 
+    check_control_chars(&mut table);
     Ok(table)
 }
 
@@ -497,9 +544,11 @@ mod tests {
         assert_eq!(direction_to_doc_type("in"), None);
         assert_eq!(direction_to_doc_type(""), None);
 
-        // TODO(P5 分类映射)：在用户给出对照表前直传，改映射只改这一处。
-        assert_eq!(biz_type_to_category("施工"), "施工");
+        // 只有两处名字与台账不同，其余原样。
+        assert_eq!(biz_type_to_category("施工外包"), "施工外包");
         assert_eq!(biz_type_to_category("电费"), "电费");
+        assert_eq!(biz_type_to_category("并网费用"), "并网费");
+        assert_eq!(biz_type_to_category("未分类"), "其他");
 
         assert_eq!(payment_direction_to_flow("in"), Some("收"));
         assert_eq!(payment_direction_to_flow("out"), Some("付"));
@@ -510,6 +559,14 @@ mod tests {
     fn quantities_and_digits_are_trimmed() {
         assert_eq!(format_quantity(12.0), "12");
         assert_eq!(format_quantity(12.5), "12.5");
+        assert_eq!(format_quantity(12.50), "12.5", "去尾零");
+        assert_eq!(
+            format_quantity(0.30000000000000004),
+            "0.3",
+            "浮点尾巴收成 3 位"
+        );
+        assert_eq!(format_quantity(1.23456), "1.235", "最多 3 位，四舍五入");
+        assert_eq!(format_quantity(0.001), "0.001");
         assert!(is_20_digits("12345678901234567890"));
         assert!(!is_20_digits("1234567890123456789"), "19 位不算");
         assert!(!is_20_digits("1234567890123456789a"), "非纯数字不算");

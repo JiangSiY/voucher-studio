@@ -341,24 +341,39 @@ fn tsv_has_no_header_and_uses_tabs() {
 }
 
 /// 分类映射的现状：这一版**直传** biz_type，映射表等用户拍板（TODO(P5 分类映射)）。
+/// B3：21 值逐个过一遍——只有两处按台账词表改名，其余原样，且输出都在台账选项里。
 #[test]
-fn category_mapping_is_passthrough_until_user_confirms_the_table() {
-    for biz_type in [
-        "工商业安装款",
-        "并网款",
-        "材料",
-        "施工外包",
-        "业务费",
-        "运费",
-        "上料",
-        "电费",
-    ] {
-        assert_eq!(
-            biz_type_to_category(biz_type),
-            biz_type,
-            "TODO(P5 分类映射)：对照表未定前不许自己编"
+fn category_mapping_uses_ledger_names_for_all_21_types() {
+    let software = voucher_core::db::schema::BIZ_TYPES;
+    assert_eq!(software.len(), 21, "t81 之后软件侧就是 21 值");
+
+    // 台账 21 选项 = 软件 21 值里换掉那两个改名（台账侧不动，故它写旧名）。
+    let ledger: Vec<&str> = software
+        .iter()
+        .map(|v| match *v {
+            "并网费用" => "并网费",
+            "未分类" => "其他",
+            other => other,
+        })
+        .collect();
+
+    for biz_type in software {
+        let out = biz_type_to_category(biz_type);
+        assert!(
+            ledger.contains(&out),
+            "「{biz_type}」映射成「{out}」，不在台账 21 选项里"
         );
+        match *biz_type {
+            "并网费用" => assert_eq!(out, "并网费", "软件叫并网费用，台账叫并网费"),
+            "未分类" => assert_eq!(out, "其他", "软件叫未分类，台账叫其他"),
+            other => assert_eq!(out, other, "其余 19 值原样直传"),
+        }
     }
+    assert!(
+        !ledger.contains(&"并网费用"),
+        "台账侧没有「并网费用」这个选项"
+    );
+    assert!(!ledger.contains(&"未分类"), "台账侧没有「未分类」这个选项");
 }
 
 /// P5-e：T2 首列「原单号」取 `payments.original_no`——填了就有值。
@@ -414,4 +429,150 @@ fn t2_first_column_is_empty_string_when_original_no_is_null() {
         "第一格应直接是空的，实际 {:?}",
         first_line
     );
+}
+
+// ---------------------------------------------------------------------------
+// t82 复核三处阻塞（P5-f）：B1 负数丢号 / B2 tab 换行串列 / B3 分类映射
+// 外加数量浮点尾巴（建议级）。
+// ---------------------------------------------------------------------------
+
+/// B1：`-1` 分是 `-0.01`，不是 `0.01`（截断会把负号吞掉）。
+#[test]
+fn format_cents_keeps_sign_for_minus_one_cent() {
+    assert_eq!(format_cents(-1), "-0.01");
+}
+
+/// B1：`-50` 分是 `-0.50`——抹零的典型值，丢了负号就变成加价。
+#[test]
+fn format_cents_keeps_sign_for_minus_fifty_cents() {
+    assert_eq!(format_cents(-50), "-0.50");
+}
+
+/// B1：`-99` 分是 `-0.99`。
+#[test]
+fn format_cents_keeps_sign_for_minus_ninety_nine_cents() {
+    assert_eq!(format_cents(-99), "-0.99");
+}
+
+/// B1：`-100` 分是 `-1.00`（整数位为负）。
+#[test]
+fn format_cents_keeps_sign_for_minus_one_yuan() {
+    assert_eq!(format_cents(-100), "-1.00");
+}
+
+/// B1：`-123456` 分是 `-1234.56`。
+#[test]
+fn format_cents_keeps_sign_for_minus_large_amount() {
+    assert_eq!(format_cents(-123456), "-1234.56");
+}
+
+/// B1：`0` 分是 `"0.00"`（不能出现 `-0.00`）。
+#[test]
+fn format_cents_renders_zero_without_sign() {
+    assert_eq!(format_cents(0), "0.00");
+}
+
+/// B2：T1 物料名含制表符 → 整批拒出（该行会从 17 段变 18 段）。
+#[test]
+fn t1_material_name_with_tab_blocks_export() {
+    let (_dir, ctx) = test_ctx();
+    let input = DocumentInput {
+        sub_type: Some("采购入库".to_string()),
+        material_name: "电缆\t2 米".to_string(),
+        ..doc_input("stock", "材料", "2026-11-01", 100)
+    };
+    ctx.db
+        .with_conn(|conn| documents::create(conn, &input))
+        .expect("建库存单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    assert!(
+        table
+            .problems
+            .iter()
+            .any(|p| p.column == "物料名称" && p.message.contains("制表符或换行")),
+        "物料名里的 tab 应进 problems：{:?}",
+        table.problems
+    );
+    let err = table.to_tsv().unwrap_err();
+    assert!(err.to_string().contains("制表符或换行"), "{err}");
+}
+
+/// B2：T1 备注含换行 → 整批拒出（WPS 会把换行当成一条新记录）。
+#[test]
+fn t1_note_with_newline_blocks_export() {
+    let (_dir, ctx) = test_ctx();
+    let input = DocumentInput {
+        note: "第一行\n第二行".to_string(),
+        ..doc_input("receivable", "工商业安装款", "2026-11-01", 100)
+    };
+    ctx.db
+        .with_conn(|conn| documents::create(conn, &input))
+        .expect("建单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    assert!(
+        table
+            .problems
+            .iter()
+            .any(|p| p.column == "备注" && p.message.contains("制表符或换行")),
+        "备注里的换行应进 problems：{:?}",
+        table.problems
+    );
+    assert!(table.to_tsv().is_err());
+}
+
+/// B2：T2 备注含制表符 → 整批拒出（该行会从 8 段变 9 段）。
+#[test]
+fn t2_note_with_tab_blocks_export() {
+    let (_dir, ctx) = test_ctx();
+    let mut input = pay_input("in", "2026-11-06", 5000);
+    input.note = "备注\t多一列".to_string();
+    ctx.db
+        .with_conn(|conn| payments::create(conn, &input))
+        .expect("建收款");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_payments(conn, &pay_filter()))
+        .expect("渲染 T2");
+    assert!(
+        table
+            .problems
+            .iter()
+            .any(|p| p.column == "备注" && p.message.contains("制表符或换行")),
+        "备注里的 tab 应进 problems：{:?}",
+        table.problems
+    );
+    assert!(table.to_tsv().is_err());
+}
+
+/// 顺带：数量 `0.30000000000000004` 收成 `0.3`，不能把 17 位浮点尾巴写进台账。
+#[test]
+fn t1_quantity_float_tail_is_trimmed_to_three_decimals() {
+    let (_dir, ctx) = test_ctx();
+    let input = DocumentInput {
+        quantity: Some(0.30000000000000004),
+        unit: "米".to_string(),
+        material_name: "电缆".to_string(),
+        ..doc_input("receivable", "材料", "2026-11-01", 100)
+    };
+    ctx.db
+        .with_conn(|conn| documents::create(conn, &input))
+        .expect("建单");
+
+    let table = ctx
+        .db
+        .with_conn(|conn| render_documents(conn, &doc_filter()))
+        .expect("渲染 T1");
+    let row = &table.rows[0];
+    let quantity = &row[7];
+    assert_eq!(quantity, "0.3", "浮点尾巴应收成 0.3，实际 {quantity:?}");
+    assert!(table.problems.is_empty(), "{:?}", table.problems);
 }
