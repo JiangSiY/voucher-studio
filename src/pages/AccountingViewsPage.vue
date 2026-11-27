@@ -279,6 +279,18 @@ function drawerSubtitle(): string {
 }
 
 /**
+ * 「复制流水模板」的取数范围：**当前选中的往来对象**（本页没有行勾选）。
+ *
+ * 只传 `partyCode`——与 `payment_list` 同形的唯一筛选项，方向不加（页面没有方向选择，
+ * 硬加一个会把应付对象的收款行漏掉）。没选对象就不导，避免以为导了全量。
+ */
+const pastePartyCode = computed<string>(() => {
+  if (tab.value !== "arap") return "";
+  const r = selected.value;
+  return r && "partyCode" in r ? r.partyCode : "";
+});
+
+/**
  * 下钻到数据页：数据页的筛选参数是 `counterparty`（精确）与 `keyword`（服务端模糊）。
  * 不重写一遍筛选逻辑——只带参数跳过去（方案 §6.2）。
  */
@@ -406,9 +418,15 @@ onMounted(() => {
         </label>
         <span class="av-spacer" />
         <PasteCopyButton
+          v-if="tab === 'arap'"
           table="payments"
-          label="复制流水模板"
-          hint="生成台账「4 资金流水」的粘贴模板（无表头、制表符分隔）"
+          :label="
+            pastePartyCode ? `复制流水模板（往来 ${pastePartyCode}）` : '复制流水模板（先选往来）'
+          "
+          :filter="pastePartyCode ? { partyCode: pastePartyCode } : undefined"
+          :disabled="!pastePartyCode"
+          block-reason="先选一个往来对象"
+          hint="生成台账「4 资金流水」的粘贴模板：只导当前选中往来对象的收付款（无表头、制表符分隔）"
         />
         <button class="btn btn-sm" type="button" :disabled="loading" @click="load()">
           <FluentIcon name="refresh" :size="14" />

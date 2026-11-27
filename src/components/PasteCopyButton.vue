@@ -2,10 +2,11 @@
 /**
  * 「复制台账模板」按钮 + 结果面板（数据页 T1 单据 / 核算页 T2 流水共用）。
  *
- * 只管三件事：调命令、写剪贴板、把「为什么不能复制」说清楚。
- * 有问题的行整批不导出（服务端口径），所以这里没有「只复制好的行」的按钮。
+ * 取数口径：**勾选行才导**。调用方通过 `ids`（勾选凭证映射出的单据 id）或
+ * `filter`（当前往来对象）告诉它导哪些行；`disabled` 时按钮不给点，`blockReason`
+ * 说明为什么不能导（例如「勾选的凭证都没有单据」）。
  */
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import {
   PASTE_MAX_PROBLEMS_SHOWN,
   problemText,
@@ -16,15 +17,34 @@ import {
 const props = defineProps<{
   table: PasteTableKey;
   label: string;
-  /** 悬停说明：告诉用户这批模板对应台账哪张表 */
+  /** 悬停说明：告诉用户这批模板对应台账哪张表、取数范围是什么 */
   hint?: string;
+  /** 勾选行映射出的单据 id（数据页 T1） */
+  ids?: string[];
+  /** 当前往来对象（核算页 T2：只传 partyCode） */
+  filter?: { partyCode?: string };
+  disabled?: boolean;
+  /** 按钮禁用时的原因，直接显示在按钮下面 */
+  blockReason?: string;
+  /** 常驻说明（例如「已跳过 N 张无单据的凭证」），不随点击消失 */
+  note?: string;
 }>();
 
-const { busy, problems, error, notice, fallbackTsv, fallbackBox, copy, selectFallback } =
+const { busy, problems, error, notice, fallbackTsv, fallbackBox, copy, selectFallback, clear } =
   usePasteTemplate(props.table);
+
+// 选择范围一变，上一批的结果就不再对应当前勾选：清掉，别让人以为刚导的是眼下这批
+watch(
+  () => [props.ids, props.filter, props.disabled],
+  () => clear(),
+);
 
 const shownProblems = computed(() => problems.value.slice(0, PASTE_MAX_PROBLEMS_SHOWN));
 const restCount = computed(() => Math.max(0, problems.value.length - shownProblems.value.length));
+
+function start(): void {
+  void copy({ ids: props.ids, filter: props.filter });
+}
 </script>
 
 <template>
@@ -32,13 +52,15 @@ const restCount = computed(() => Math.max(0, problems.value.length - shownProble
     <button
       class="btn"
       type="button"
-      :disabled="busy"
-      :title="hint ?? ''"
+      :disabled="busy || disabled"
+      :title="disabled ? (blockReason ?? '') : (hint ?? '')"
       data-paste-copy
-      @click="copy()"
+      @click.stop="start()"
     >
       <span>{{ busy ? "生成中…" : label }}</span>
     </button>
+    <p v-if="note" class="pc-note" data-paste-note>{{ note }}</p>
+    <p v-if="disabled && blockReason" class="pc-block" data-paste-block>{{ blockReason }}</p>
 
     <div v-if="error || notice || fallbackTsv" class="pc-panel" data-paste-panel>
       <p v-if="notice" class="pc-ok" role="status" data-paste-ok>{{ notice }}</p>
@@ -75,6 +97,17 @@ const restCount = computed(() => Math.max(0, problems.value.length - shownProble
   flex-direction: column;
   gap: var(--s-2);
   align-items: stretch;
+}
+.pc-note,
+.pc-block {
+  margin: 0;
+  max-width: 260px;
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.pc-block {
+  color: var(--danger);
 }
 .pc-panel {
   max-width: 420px;

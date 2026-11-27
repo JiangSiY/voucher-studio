@@ -351,6 +351,8 @@ async function load() {
   try {
     const res = await api.listVouchers(query.value);
     items.value = res.items;
+    // 换页/换筛选后旧勾选不再对应屏幕上的行：一律清掉，避免「看不见的行被导出」
+    if (selectedVouchers.value.size) selectedVouchers.value = new Set();
     thumbs.value = res.thumbs;
     meta.value = res.meta ?? {};
     total.value = res.total;
@@ -560,6 +562,60 @@ async function loadDocStatuses(list: Voucher[]) {
     for (const id of ids) docStatusInFlight.delete(id);
   }
 }
+
+/**
+ * 勾选导出的凭证行（只服务「复制单据模板」，与展开行、批量改状态无关）。
+ *
+ * 勾选的是**凭证**，`paste_render` 要的是 **document id**：用 `docStatusMap`（来自
+ * `document_status_bulk`，每行都问过）把凭证映射成单据 id。没有单据的凭证（状态「—」）
+ * 跳过并在按钮下如实提示——不因为一张没挂单据的历史凭证就整批不给导。
+ */
+const selectedVouchers = ref<Set<number>>(new Set());
+
+function isPicked(id: number): boolean {
+  return selectedVouchers.value.has(id);
+}
+
+function togglePick(id: number): void {
+  const next = new Set(selectedVouchers.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedVouchers.value = next;
+}
+
+/** 勾选的凭证里，能映射出单据 id 的那些（顺序按勾选先后，稳定可测） */
+const pickedDocIds = computed<string[]>(() => {
+  const out: string[] = [];
+  for (const id of selectedVouchers.value) {
+    const documentId = docStatusMap.value[id]?.documentId;
+    if (documentId) out.push(documentId);
+  }
+  return out;
+});
+
+/** 勾了但没单据的凭证数（状态「—」） */
+const pickedWithoutDoc = computed(() =>
+  [...selectedVouchers.value].filter((id) => !docStatusMap.value[id]?.documentId),
+);
+
+const pickedCount = computed(() => selectedVouchers.value.size);
+const pickedAllWithoutDoc = computed(
+  () => pickedCount.value > 0 && pickedDocIds.value.length === 0,
+);
+const pasteDisabled = computed(() => pickedDocIds.value.length === 0);
+const pasteLabel = computed(() =>
+  pickedCount.value ? `复制单据模板（已选 ${pickedCount.value}）` : "复制单据模板（已选 0）",
+);
+const pasteNote = computed(() =>
+  pickedWithoutDoc.value.length ? `已跳过 ${pickedWithoutDoc.value.length} 张无单据的凭证` : "",
+);
+const pasteBlockReason = computed(() => {
+  if (!pickedCount.value) return "先勾选要导出的凭证行";
+  if (pickedAllWithoutDoc.value) {
+    return `勾选的 ${pickedCount.value} 张凭证都没有单据（状态「—」），没有可导出的单据行`;
+  }
+  return "";
+});
 
 /** 某行的单据状态徽标（文案/语气/提示一次给全；没有单据时四项都回退到「—」） */
 function docStatusBadge(id: number): {
@@ -1089,8 +1145,12 @@ watch(query, load);
         </button>
         <PasteCopyButton
           table="documents"
-          label="复制单据模板"
-          hint="生成台账「3 单据」的粘贴模板：全部单据（单次上限 2000 行），无表头、制表符分隔"
+          :label="pasteLabel"
+          :ids="pickedDocIds"
+          :disabled="pasteDisabled"
+          :block-reason="pasteBlockReason"
+          :note="pasteNote"
+          hint="生成台账「3 单据」的粘贴模板：只导勾选的凭证（单次上限 2000 行），无表头、制表符分隔"
         />
         <button
           class="btn btn-icon"
@@ -1311,7 +1371,13 @@ watch(query, load);
                 @keydown.enter="toggle(item.row.id)"
               >
                 <td class="data-check" @click.stop>
-                  <input type="checkbox" :aria-label="`选择 ${item.row.voucherNo}`" />
+                  <input
+                    type="checkbox"
+                    :aria-label="`选择 ${item.row.voucherNo}`"
+                    :checked="isPicked(item.row.id)"
+                    :data-pick="item.row.id"
+                    @change="togglePick(item.row.id)"
+                  />
                 </td>
                 <td
                   v-for="col in visibleColumns"

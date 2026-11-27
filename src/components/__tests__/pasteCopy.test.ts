@@ -2,7 +2,7 @@
 /**
  * 「复制台账模板」按钮（数据页 T1 / 核算页 T2 共用）。
  *
- * 能证什么：命令入参只有 `table`、成功时剪贴板拿到**原样的 TSV**、`problems` 非空时
+ * 能证什么：命令入参只带调用方给的 `ids`（勾选行）、成功时剪贴板拿到**原样的 TSV**、`problems` 非空时
  * 整批不导出（只列前 5 条、不写剪贴板、不给半截文本）、剪贴板不可用时退化成可全选文本框。
  * 不能证什么：模板内容本身（列序 / 分类映射 / 脏数据判定）在 Rust `services::paste` 与
  * 命令层用例里，这里 mock 掉 api 只验接线与文案。
@@ -29,9 +29,12 @@ function render(problems?: unknown) {
   );
 }
 
+/** 勾选两行的范围（P5-j 起按钮只认勾选行：没有 ids 就不发请求） */
+const IDS = ["doc-2026-001", "doc-2026-002"];
+
 async function mountBtn() {
   const wrapper = mount(PasteCopyButton, {
-    props: { table: "documents", label: "复制单据模板" },
+    props: { table: "documents", label: "复制单据模板（已选 2）", ids: IDS },
   });
   await flushPromises();
   return wrapper;
@@ -55,7 +58,10 @@ describe("复制台账模板", () => {
 
     await clickCopy(wrapper);
 
-    expect(mockApi.pasteRender).toHaveBeenCalledWith({ table: "documents" });
+    expect(mockApi.pasteRender).toHaveBeenCalledWith({
+      table: "documents",
+      ids: IDS,
+    });
     expect(writeText).toHaveBeenCalledWith(TSV);
     expect(wrapper.find("[data-paste-ok]").text()).toBe("已复制 1 行，去台账粘贴");
     expect(wrapper.find("[data-paste-err]").exists()).toBe(false);
@@ -112,6 +118,20 @@ describe("复制台账模板", () => {
 
     expect(writeText).toHaveBeenCalledWith(TSV);
     expect((wrapper.find("[data-paste-tsv]").element as HTMLTextAreaElement).value).toBe(TSV);
+    vi.unstubAllGlobals();
+  });
+
+  it("改了勾选范围：上一批的结果面板清掉，不冒充当前这批", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const wrapper = await mountBtn();
+    await clickCopy(wrapper);
+    expect(wrapper.find("[data-paste-ok]").exists()).toBe(true);
+
+    await wrapper.setProps({ ids: ["doc-2026-009"] });
+    await flushPromises();
+    expect(wrapper.find("[data-paste-panel]").exists()).toBe(false);
+    expect(wrapper.find("[data-paste-ok]").exists()).toBe(false);
     vi.unstubAllGlobals();
   });
 

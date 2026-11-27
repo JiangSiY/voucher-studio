@@ -1720,6 +1720,19 @@ export interface PasteRenderResult {
 }
 
 /**
+ * `paste_render` 的入参（P5-i 起支持 `filter`）：**先按 `filter` 取集合，再按 `ids` 挑行**。
+ *
+ * 前端只用 `partyCode` 这一个筛选项（与 `payment_list` 同形，字段名不在前端另起一套）；
+ * 不给 `ids` 也不给 `filter` 就是全量（受后端 2000 行上限约束）——界面不允许走到这条路径。
+ */
+export interface PasteRenderInput {
+  table: "documents" | "payments";
+  /** 精确挑行；空数组是非法入参（后端会拒），调用方要么不传要么至少一行 */
+  ids?: string[];
+  filter?: { partyCode?: string };
+}
+
+/**
  * 字典项（`party_category_list` / `project_type_list`）。
  * 标签的全仓唯一来源是 Rust `parties::CATEGORIES` / `projects::TYPES`，
  * 前端只负责显示（B2/B3：删掉手抄的 11 项类别与 7 项类型词表）。
@@ -2133,8 +2146,7 @@ export const api = {
    * 不传 `ids` 取全部（服务端上限 2000 行，超了报错不截断）；传空数组是非法入参。
    * 有问题时整批不导出（返回里没有 `tsv`），界面按 `problems` 逐条提示。
    */
-  pasteRender: (input: { table: "documents" | "payments"; ids?: string[] }) =>
-    invoke<PasteRenderResult>("paste_render", { ...input }),
+  pasteRender: (input: PasteRenderInput) => invoke<PasteRenderResult>("paste_render", { ...input }),
 
   // ---- P3：电表与电费读数（电量 / 电费 / 分成只在 `v_meter_period` 里算，前端不重算） ----
   /** 电表列表：`readingCount` / `lastPeriod` 由服务层一条聚合给出（无 N+1） */
