@@ -1,0 +1,20 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/paste_render.rs (/tmp/t82-target/debug/deps/paste_render-d3b52ce92598335f)
+
+running 10 tests
+test category_mapping_is_passthrough_until_user_confirms_the_table ... ok
+test t2_first_column_is_the_payment_original_no ... ok
+test invalid_rows_are_reported_with_row_and_column_and_block_export ... ok
+test empty_data_renders_empty_table_without_error ... ok
+test cents_are_rendered_as_two_decimal_yuan ... ok
+test payments_render_eight_columns_starting_with_source_doc_no ... ok
+test t2_first_column_is_empty_string_when_original_no_is_null ... ok
+test special_vat_invoice_no_and_adj_reason_are_checked ... ok
+test documents_render_seventeen_columns_starting_with_date ... ok
+test tsv_has_no_header_and_uses_tabs ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+verify_exit=0

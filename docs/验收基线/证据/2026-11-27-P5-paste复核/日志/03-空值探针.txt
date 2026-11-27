@@ -1,0 +1,10 @@
+     Running `/tmp/p82probe2/target/debug/nulls`
+problems=0 row_len=17
+  数量 -> ""
+  物料名称 -> ""
+  单位 -> ""
+  开票日期 -> ""
+  摘要 -> ""
+  备注 -> ""
+  凭证号 -> ""
+TSV 含字面 null/None/Option ? false

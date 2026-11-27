@@ -1,0 +1,31 @@
+use voucher_core::services::paste;
+use voucher_core::CoreContext;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("p82g-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let ctx = CoreContext::init(Some(dir.clone()))?;
+    ctx.db.with_conn(|conn| {
+        conn.execute_batch(
+            r#"
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents, created_at, updated_at)
+            VALUES ('d-zero','receivable','材料','2026-11-27','01-001','GY-2026-001',0,'2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents, created_at, updated_at)
+            VALUES ('d-baddate','receivable','材料','2026-02-30','01-001','GY-2026-001',50000,'2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents, created_at, updated_at)
+            VALUES ('d-emptydate','receivable','材料','','01-001','GY-2026-001',50000,'2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents, ticket_type, invoice_no, created_at, updated_at)
+            VALUES ('d-vat','receivable','材料','2026-11-27','01-001','GY-2026-001',50000,'增值税专票','123','2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents, adj_cents, adj_reason, created_at, updated_at)
+            VALUES ('d-adj','payable','施工','2026-11-27','01-001','GY-2026-001',50000,-30000,'','2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            "#,
+        )?;
+        Ok::<_, voucher_core::CoreError>(())
+    })?;
+    let t1 = ctx.db.with_conn(|conn| paste::render_documents(conn, &Default::default()))?;
+    println!("rows={} problems={} exportable={}", t1.rows.len(), t1.problems.len(), t1.is_exportable());
+    for p in &t1.problems { println!("[row {}] 「{}」 {}", p.row, p.column, p.message); }
+    match t1.to_tsv() { Ok(_) => println!("to_tsv=Ok（本轮仍导出）"), Err(e) => println!("to_tsv=Err: {e}") }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -1,0 +1,4 @@
+     Running `/tmp/p82probe2/target/debug/t2orig`
+原单号="" 方向="付" 金额="300.00"
+原单号="YD-2026-001" 方向="收" 金额="500.00"
+problems=0 每行段数=[8, 8]

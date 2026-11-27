@@ -1,0 +1,28 @@
+use voucher_core::services::paste;
+use voucher_core::CoreContext;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("p82n-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let ctx = CoreContext::init(Some(dir.clone()))?;
+    ctx.db.with_conn(|conn| {
+        // a: 三列 NULL（quantity / invoice_date / due_date）；b: 三列空串
+        conn.execute_batch(
+            r#"
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code, amount_cents,
+                                   quantity, invoice_date, due_date, material_name, unit, note, created_at, updated_at)
+            VALUES ('d-null','receivable','材料','2026-11-27','01-001','GY-2026-001',50000,
+                    NULL, NULL, NULL, '', '', '','2026-11-27T00:00:00Z','2026-11-27T00:00:00Z');
+            "#)?;
+        Ok::<_, voucher_core::CoreError>(())
+    })?;
+    let t = ctx.db.with_conn(|conn| paste::render_documents(conn, &Default::default()))?;
+    let row = &t.rows[0];
+    println!("problems={} row_len={}", t.problems.len(), row.len());
+    for (name, idx) in [("数量",7usize),("物料名称",6),("单位",8),("开票日期",10),("摘要",5),("备注",16),("凭证号",15)] {
+        println!("  {name} -> {:?}", row[idx]);
+    }
+    let tsv = t.to_tsv()?;
+    println!("TSV 含字面 null/None/Option ? {}", tsv.contains("null")||tsv.contains("None")||tsv.contains("Option"));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

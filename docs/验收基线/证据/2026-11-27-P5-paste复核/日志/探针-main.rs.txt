@@ -1,0 +1,78 @@
+use voucher_core::services::{documents, paste};
+use voucher_core::CoreContext;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("### A format_cents（分 → 元）");
+    for c in [123456i64, 0, 5, 50, 100, -1, -50, -99, -100, -20050, 99999999999, i64::MAX] {
+        println!("  {c:>20} -> {:?}", paste::format_cents(c));
+    }
+    println!("### B format_ledger_date");
+    for d in ["2026-11-27", "2026/11/27", "2026-3-1", "2026-02-30", "2026-13-01", "", "abc"] {
+        println!("  {d:>14} -> {:?}", paste::format_ledger_date(d));
+    }
+
+    let dir = std::env::temp_dir().join(format!("p82b-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let ctx = CoreContext::init(Some(dir.clone()))?;
+
+    ctx.db.with_conn(|conn| {
+        // 正常单（对照） + tab/换行脏单 + 负调整额单
+        conn.execute_batch(
+            r#"
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code,
+                                   amount_cents, adj_cents, adj_reason, quantity, invoice_date,
+                                   created_at, updated_at)
+            VALUES ('doc-ok', 'receivable', '材料', '2026-11-27', '01-001', 'GY-2026-001',
+                    123456, 0, '', 12.0, NULL, '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code,
+                                   amount_cents, adj_cents, adj_reason, material_name, note,
+                                   created_at, updated_at)
+            VALUES ('doc-dirty', 'receivable', '材料', '2026-11-27', '01-001', 'GY-2026-001',
+                    50000, 0, '', '带	制表符', '第一行
+第二行', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code,
+                                   amount_cents, adj_cents, adj_reason,
+                                   created_at, updated_at)
+            VALUES ('doc-negadj', 'payable', '施工', '2026-11-27', '01-001', 'GY-2026-001',
+                    100000, -50, '抹零', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z');
+            INSERT INTO documents (id, direction, biz_type, doc_date, party_code, project_code,
+                                   amount_cents, quantity, created_at, updated_at)
+            VALUES ('doc-float', 'receivable', '材料', '2026-11-27', '01-001', 'GY-2026-001',
+                    50000, 0.30000000000000004, '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z');
+            INSERT INTO payments (id, direction, pay_date, account, amount_cents, party_code,
+                                  project_code, note, created_at, updated_at)
+            VALUES ('pay-dirty', 'in', '2026-11-27', '农行', 50000, '01-001', 'GY-2026-001',
+                    '前段	后段', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z');
+            "#,
+        )?;
+        Ok::<_, voucher_core::CoreError>(())
+    })?;
+
+    let t1 = ctx.db.with_conn(|conn| paste::render_documents(conn, &Default::default()))?;
+    println!("### C T1 header({})={:?}", t1.header.len(), t1.header);
+    println!("  rows={} problems={} exportable={}", t1.rows.len(), t1.problems.len(), t1.is_exportable());
+    for p in &t1.problems { println!("  problem [row {}] 「{}」 {}", p.row, p.column, p.message); }
+    match t1.to_tsv() {
+        Ok(t) => {
+            println!("  to_tsv = Ok（问题清单为空，直接可粘）");
+            for (i, line) in t.split('\n').enumerate() {
+                println!("    line{}: {} 段 | {}", i + 1, line.split('\t').count(), line.replace('\t', "<TAB>"));
+            }
+        }
+        Err(e) => println!("  to_tsv = Err: {e}"),
+    }
+    for row in &t1.rows {
+        println!("    分类={:?} 金额={:?} 调整额={:?} 数量={:?} 物料={:?}", row[2], row[4], row[12], row[7], row[6]);
+    }
+
+    let t2 = ctx.db.with_conn(|conn| paste::render_payments(conn, &Default::default()))?;
+    println!("### D T2 header({})={:?}", t2.header.len(), t2.header);
+    match t2.to_tsv() {
+        Ok(t) => {
+            println!("  problems={} to_tsv=Ok，按 \\t 切 {} 段（应为 {}）：{}", t2.problems.len(), t.split('\t').count(), t2.header.len(), t.replace('\t', "<TAB>"));
+        }
+        Err(e) => println!("  to_tsv=Err: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
