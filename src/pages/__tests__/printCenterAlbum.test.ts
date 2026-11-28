@@ -203,4 +203,41 @@ describe("打印导出页：按月中册", () => {
     expect(wrapper.find("[data-album-estimate]").exists()).toBe(false);
     expect(wrapper.find("[data-album-build]").attributes("disabled")).toBeDefined();
   });
+
+  it("空月：算完在「生成」旁边常驻一句提示，但不拦生成", async () => {
+    mockApi.albumPlan.mockResolvedValue(
+      plan({ totalPages: 1, voucherCount: 0, attachmentCount: 0, estimatedBytes: 3000 }) as never,
+    );
+    const wrapper = await mountPage();
+    // 还没算，不该先吓人一跳
+    expect(wrapper.find("[data-album-empty-month]").exists()).toBe(false);
+
+    await wrapper.find("[data-album-plan]").trigger("click");
+    await flushPromises();
+
+    const hint = wrapper.find("[data-album-empty-month]");
+    expect(hint.exists()).toBe(true);
+    expect(flat(hint.text())).toBe("该月没有凭证，生成只会得到封面一页");
+    // 提示是常驻文本，不是 toast
+    expect(wrapper.find(".toast, [data-toast]").exists()).toBe(false);
+    // 不擅自拦：按钮依旧可点
+    const build = wrapper.find("[data-album-build]");
+    expect(build.attributes("disabled")).toBeUndefined();
+    await build.trigger("click");
+    await flushPromises();
+    expect(mockApi.albumBuild).toHaveBeenCalledTimes(1);
+
+    // 换个月份（参数一改）→ 上一份「算一下」作废，提示跟着消失，不留残影
+    await wrapper.find("[data-album-month]").setValue("2026-12");
+    await flushPromises();
+    expect(wrapper.find("[data-album-empty-month]").exists()).toBe(false);
+  });
+
+  it("非空月：不出现空月提示", async () => {
+    const wrapper = await mountPage();
+    await wrapper.find("[data-album-plan]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-album-estimate]").exists()).toBe(true);
+    expect(wrapper.find("[data-album-empty-month]").exists()).toBe(false);
+  });
 });

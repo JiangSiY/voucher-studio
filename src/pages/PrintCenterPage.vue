@@ -380,6 +380,8 @@ const albumBusy = computed(() => albumPlanning.value || albumBuilding.value);
 const albumCanPlan = computed(
   () => albumMonthOk.value && !albumSectionsOff.value && !albumBusy.value,
 );
+/** 空月：算出来 0 张凭证——不拦生成，但按钮旁要说明只会出一页封面 */
+const albumEmptyMonth = computed(() => albumPlan.value?.voucherCount === 0);
 
 // 参数一改，上一份「算一下」就作废：否则用户会拿 A 参数的页数去生成 B 参数的册子
 watch(albumSpec, () => {
@@ -619,6 +621,13 @@ onUnmounted(() => {
         <!-- 后端按月固定文件名（album-YYYY-MM.pdf），覆盖是现状——这句必须一直在按钮旁 -->
         <span class="album-note" data-album-overwrite>
           同月再生成会覆盖上一本（文件名固定为 album-{{ albumMonth }}.pdf）
+        </span>
+        <!--
+          空月不拦（有人就是要一张封面存档），但十几秒换一页纸得在点生成之前就知道；
+          提示常驻在按钮旁，不放结果区底部，也不用 toast（一闪就没了）
+        -->
+        <span v-if="albumEmptyMonth" class="album-empty-month" data-album-empty-month>
+          该月没有凭证，生成只会得到封面一页
         </span>
       </div>
 
@@ -1251,6 +1260,10 @@ onUnmounted(() => {
 .album-note {
   font: var(--type-caption);
   color: var(--label-secondary);
+}
+.album-empty-month {
+  font: var(--type-caption);
+  color: var(--warning);
 }
 .album-warn {
   margin: 0;
