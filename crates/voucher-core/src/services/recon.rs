@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::services::ingestion::{
@@ -717,4 +717,166 @@ fn strip_one_prefix(raw: &str) -> Option<String> {
 
 fn yuan(cents: i64) -> String {
     format!("{}.{:02}", cents / 100, (cents % 100).abs())
+}
+
+// ---------------------------------------------------------------------------
+// P6 自动认领：从 WPS 索引把台账编号回填到单据/流水
+// ---------------------------------------------------------------------------
+
+/// 台账「3 单据」在 WPS 侧的 sheet_id（`business_key` = 单据号）。
+pub const SHEET_DOCUMENTS: i64 = 3;
+/// 台账「4 资金流水」在 WPS 侧的 sheet_id（`business_key` = 流水序号）。
+pub const SHEET_PAYMENTS: i64 = 4;
+
+/// 一条没能自动回填的冲突（不覆盖既有值，留给人确认）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimConflict {
+    /// 单据 / 收付款 id。
+    pub id: String,
+    /// 行上已有的台账编号（`None` = 还没回填）。
+    pub current: Option<String>,
+    /// WPS 侧给出的目标编号。
+    pub target: String,
+    /// 如果目标号已被另一行占用，这里是占用者 id。
+    pub holder: Option<String>,
+    /// 给人看的一句话原因。
+    pub reason: String,
+}
+
+/// 自动认领的结果计数（写库的只有 `ledger_no` / `ledger_seq` 与 `updated_at`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimOutcome {
+    /// 本次成功回填的行数。
+    pub claimed: usize,
+    /// 已有号且与 WPS 一致（幂等跳过）。
+    pub skipped_existing: usize,
+    /// 已有号与 WPS 不一致、或目标号被别行占用——不覆盖，列明细。
+    pub conflicts: Vec<ClaimConflict>,
+    /// 走过 WPS 拉取但没有可用索引（没有 `wps_links` / `wps_record_index` / 键为空）。
+    pub no_index: usize,
+}
+
+/// 从 `wps_record_index.business_key` 把台账编号回填到单据/流水（单事务）。
+///
+/// 链路：`documents.voucher_id` / `payments.voucher_id` → `wps_links.voucher_id`
+/// → (`sheet_id`, `record_id`) → `wps_record_index.business_key`。
+/// 只认本域对应的 sheet（单据 3 / 流水 4）；键值只能来自台账回读，软件不自造。
+///
+/// 语义：
+/// - 没有号 → 写入（`claimed`）；
+/// - 已有且相同 → 跳过（`skipped_existing`，幂等）；
+/// - 已有且不同 / 目标被别行占用 → 记冲突，**不覆盖**；
+/// - 取不到索引或键为空 → `no_index`。
+pub fn claim_ledger_keys_from_wps_index(conn: &Connection, scope: Scope) -> Result<ClaimOutcome> {
+    let (table, key_column, sheet_id) = match scope {
+        Scope::Document => ("documents", "ledger_no", SHEET_DOCUMENTS),
+        Scope::Payment => ("payments", "ledger_seq", SHEET_PAYMENTS),
+    };
+
+    // 事务：调用方可能已在事务里（测试/上层编排），那就跟着走，不嵌套。
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    }
+
+    let result = (|| -> Result<ClaimOutcome> {
+        let sql = format!(
+            "SELECT t.id, t.{key_column}, i.business_key
+               FROM {table} t
+               LEFT JOIN wps_links l
+                      ON l.voucher_id = t.voucher_id AND l.sheet_id = ?1
+               LEFT JOIN wps_record_index i
+                      ON i.sheet_id = l.sheet_id AND i.record_id = l.record_id
+              WHERE t.voucher_id IS NOT NULL
+              ORDER BY t.id"
+        );
+        let rows = {
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map([sheet_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut outcome = ClaimOutcome::default();
+        for (id, current, target) in rows {
+            let current = current
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let target = target
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let Some(target) = target else {
+                outcome.no_index += 1;
+                continue;
+            };
+
+            match current {
+                Some(ref existing) if existing == &target => {
+                    outcome.skipped_existing += 1;
+                }
+                Some(existing) => {
+                    outcome.conflicts.push(ClaimConflict {
+                        id,
+                        current: Some(existing.clone()),
+                        target: target.clone(),
+                        holder: None,
+                        reason: format!(
+                            "已有台账单号 {existing}，WPS 侧给出 {target}，未覆盖，请人工确认"
+                        ),
+                    });
+                }
+                None => {
+                    // 目标号是否已被另一行占用（部分唯一索引只放行 NULL，这里先查给出人话原因）。
+                    let holder: Option<String> = conn
+                        .query_row(
+                            &format!(
+                                "SELECT id FROM {table} WHERE {key_column} = ?1 AND id <> ?2 LIMIT 1"
+                            ),
+                            rusqlite::params![target, id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(holder) = holder {
+                        outcome.conflicts.push(ClaimConflict {
+                            id,
+                            current: None,
+                            target: target.clone(),
+                            holder: Some(holder.clone()),
+                            reason: format!("台账单号 {target} 已被 {holder} 认领，未覆盖"),
+                        });
+                    } else {
+                        conn.execute(
+                            &format!(
+                                "UPDATE {table} SET {key_column} = ?1, updated_at = ?2 WHERE id = ?3"
+                            ),
+                            rusqlite::params![target, now_iso(), id],
+                        )?;
+                        outcome.claimed += 1;
+                    }
+                }
+            }
+        }
+        Ok(outcome)
+    })();
+
+    if own_tx {
+        match &result {
+            Ok(_) => conn.execute_batch("COMMIT")?,
+            Err(_) => {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+        }
+    }
+    result
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
