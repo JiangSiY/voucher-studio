@@ -654,3 +654,54 @@ fn recon_claim_payment_scope_backfills_ledger_seq() {
     // 单据域的列没被动过
     assert_eq!(key_snapshot(&ctx, "documents", "ledger_no").len(), 0);
 }
+
+/// O1（t104）：命令层 `document_update` 里 `"ledgerNo": ""` 才表示清空。
+///
+/// 修前：服务层把空串归一成 `None`，而 `None` = 「沿用旧值」——界面传空串清不掉
+/// 误认领的号。这里锁命令层两条路：不传 / 传 `null` 保持原值；传空串清成 NULL，
+/// 且清空后号码能被另一张单据认领。
+#[test]
+fn document_update_clears_or_keeps_ledger_no_explicitly() {
+    let (_dir, ctx) = ctx();
+    let doc_id = create_doc(&ctx, "WHOLE-CMD-1", "2026-11-01", 100_000, "命令层清号用例");
+    let base = json!({
+        "id": doc_id,
+        "direction": "receivable",
+        "bizType": "材料",
+        "docDate": "2026-11-01",
+        "partyCode": "01-001",
+        "projectCode": "GY-2026-001",
+        "amountCents": 100_000,
+        "materialName": "命令层清号用例",
+        "quantity": 1.0,
+        "unit": "块",
+    });
+
+    // ① 不传 → 不改。
+    let kept = call(&ctx, "document_update", base.clone()).unwrap();
+    assert_eq!(kept["document"]["ledgerNo"], json!("WHOLE-CMD-1"));
+
+    // ② 传 null → 不改（null 等价于「没传」，不是清空）。
+    let mut with_null = base.clone();
+    with_null["ledgerNo"] = Value::Null;
+    let kept_null = call(&ctx, "document_update", with_null).unwrap();
+    assert_eq!(kept_null["document"]["ledgerNo"], json!("WHOLE-CMD-1"));
+
+    // ③ 传空串 → 清成 NULL。
+    let mut with_empty = base;
+    with_empty["ledgerNo"] = json!("");
+    let cleared = call(&ctx, "document_update", with_empty).unwrap();
+    assert!(
+        cleared["document"]["ledgerNo"].is_null(),
+        "空串应清空：{}",
+        cleared["document"]["ledgerNo"]
+    );
+    assert_eq!(ledger_of(&ctx, "documents", "ledger_no", &doc_id), None);
+
+    // ④ 清空后号码可被另一张再认领（部分唯一索引放过多 NULL）。
+    let other = create_doc(&ctx, "WHOLE-CMD-1", "2026-11-02", 200_000, "接号用例");
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &other).as_deref(),
+        Some("WHOLE-CMD-1")
+    );
+}

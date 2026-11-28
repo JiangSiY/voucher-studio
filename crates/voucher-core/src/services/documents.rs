@@ -394,11 +394,23 @@ fn validate(input: &DocumentInput) -> Result<Document> {
     })
 }
 
-/// 台账单据号归一：去首尾空白，空串记 `None`。
+/// 台账单据号归一：只去首尾空白，**保留**「空串 = 显式清空」这一意图。
+///
+/// - `None`（没传 / 传 null）= 这次改单没碰台账号，[`update`] 会沿用旧值；
+/// - `Some("")` / 纯空白 = 调用方要清空，写入时落 NULL（见 [`stored_ledger_no`]）；
+/// - 其余 = 去空白后的新号。
+///
+/// 「空串」与「不传」必须能分辨：都归一成 `None` 的话，界面传 `ledgerNo: ""` 清不掉
+/// 已认领的号（误认领之后只能直连库改）。
+fn normalize_ledger_no(value: Option<&str>) -> Option<String> {
+    value.map(|text| text.trim().to_string())
+}
+
+/// 写入数据库的形态：空白（含空串）记 NULL，其余保留。
 ///
 /// 台账里没回填就是空单元格，不是空字符串；统一记 NULL，让「没回填」只有一种表示，
 /// 部分唯一索引也才能放过多条未回填的行。
-fn normalize_ledger_no(value: Option<&str>) -> Option<String> {
+fn stored_ledger_no(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|text| !text.is_empty())
@@ -433,6 +445,8 @@ pub fn get(conn: &Connection, id: &str) -> Result<Document> {
 pub fn create(conn: &Connection, input: &DocumentInput) -> Result<Document> {
     let mut doc = validate(input)?;
     doc.id = new_id("doc");
+    // 建单时「空串」没有「清空」的含义，按台账口径落 NULL。
+    doc.ledger_no = stored_ledger_no(doc.ledger_no.as_deref());
     conn.execute(
         "INSERT INTO documents
          (id, direction, biz_type, sub_type, doc_date, due_date, party_code, project_code,
@@ -569,10 +583,12 @@ pub fn update(
     doc.id = old.id.clone();
     doc.created_at = old.created_at.clone();
     // `None` = 这次改单没碰台账编号 → 沿用旧值（整体替换语义下，不能因为调用方没传就清空）；
-    // `Some("")` 已被 validate 归一成 None 之外的空值分支，见 normalize_ledger_no。
-    if doc.ledger_no.is_none() {
-        doc.ledger_no = old.ledger_no.clone();
-    }
+    // `Some("")` = 调用方显式清空 → 落 NULL。两者必须能分辨，否则界面清不掉误认领的号。
+    doc.ledger_no = match doc.ledger_no {
+        None => old.ledger_no.clone(),
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => Some(text),
+    };
     conn.execute(
         "UPDATE documents SET
             direction = ?2, biz_type = ?3, sub_type = ?4, doc_date = ?5, due_date = ?6,
@@ -667,7 +683,7 @@ pub fn update_ledger_no(conn: &Connection, id: &str, ledger_no: Option<&str>) ->
     let Some(value) = ledger_no else {
         return Ok(old);
     };
-    let normalized = normalize_ledger_no(Some(value));
+    let normalized = stored_ledger_no(Some(value));
     conn.execute(
         "UPDATE documents SET ledger_no = ?1, updated_at = ?2 WHERE id = ?3",
         params![normalized, now(), id],

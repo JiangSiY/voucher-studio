@@ -360,3 +360,62 @@ fn payment_ledger_seq_is_unique_and_reclaimable() {
     assert_eq!(reclaimed.ledger_seq.as_deref(), Some("1024"));
     drop(dir);
 }
+
+/// O1（t104）：整单改单（`documents::update`）里 `Some("")` 才是「显式清空」，`None` 仍是「不改」。
+///
+/// 旧实现把空串也归一成 `None`，而 `None` = 沿用旧值 → 界面传 `ledgerNo: ""` 清不掉
+/// 误认领的号，用户只能直连库改。这里锁两条：清空必须落 NULL 且号码能被别行再认领；
+/// 不传则原值纹丝不动（不能因为修清空就顺手把 None 当清空）。
+#[test]
+fn whole_update_clears_ledger_no_only_when_explicitly_empty() {
+    let (dir, ctx) = test_ctx();
+    let mut input = doc_input(100_000);
+    input.ledger_no = Some("WHOLE-1".to_string());
+    let doc = ctx
+        .db
+        .with_conn(|c| documents::create(c, &input))
+        .expect("建单");
+
+    // ① 不传 ledger_no（None）→ 沿用旧值。
+    let mut keep = doc_input(100_000);
+    keep.note = "只改备注".to_string();
+    let kept = ctx
+        .db
+        .with_conn(|c| documents::update(c, &ctx.paths, &doc.id, &keep))
+        .expect("不传 ledgerNo 的改单");
+    assert_eq!(
+        kept.ledger_no.as_deref(),
+        Some("WHOLE-1"),
+        "不传台账编号时不得清空"
+    );
+
+    // ② 显式空串（Some("")）→ 清成 NULL。
+    let mut clear = doc_input(100_000);
+    clear.ledger_no = Some(String::new());
+    let cleared = ctx
+        .db
+        .with_conn(|c| documents::update(c, &ctx.paths, &doc.id, &clear))
+        .expect("显式清空");
+    assert_eq!(cleared.ledger_no, None, "空串应清成 NULL 而不是空串");
+    let quoted: String = ctx
+        .db
+        .with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT quote(ledger_no) FROM documents WHERE id = ?1",
+                (doc.id.as_str(),),
+                |r| r.get(0),
+            )?)
+        })
+        .expect("读库值");
+    assert_eq!(quoted, "NULL", "库里必须是 NULL，不能留空字符串");
+
+    // ③ 清空后号码可被另一张单据认领（部分唯一索引放过多 NULL）。
+    let mut second = doc_input(200_000);
+    second.ledger_no = Some("WHOLE-1".to_string());
+    let taken = ctx
+        .db
+        .with_conn(|c| documents::create(c, &second))
+        .expect("清空后号码应可被另一张占用");
+    assert_eq!(taken.ledger_no.as_deref(), Some("WHOLE-1"));
+    drop(dir);
+}

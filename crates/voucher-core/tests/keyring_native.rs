@@ -17,6 +17,18 @@ fn keyring_secret_roundtrip() -> voucher_core::Result<()> {
     let store = voucher_core::SecretStore::new("VoucherStudioTest");
     // 沙箱/无 GUI 会话里 Keychain 不可访问（UNIX[Operation not permitted]）：
     // 这是环境限制而非逻辑缺陷，跳过而不是让 CI 红。
+    //
+    // 幂等：上一轮若在断言中途失败、或两次测试进程并行，条目会残留；Keychain 的
+    // `set` 对已存在条目报 -25299（The specified item already exists），整轮 workspace
+    // 就会长红。先删一次再写；`delete` 对「本就不存在」返回 Ok(false)，不是错误。
+    if let Err(e) = store.delete("test_account") {
+        let msg = e.to_string();
+        if msg.contains("Operation not permitted") {
+            eprintln!("跳过：当前进程无权访问 Keychain（{msg}）");
+            return Ok(());
+        }
+        return Err(e);
+    }
     if let Err(e) = store.set("test_account", "s3cret-value") {
         let msg = e.to_string();
         if msg.contains("Operation not permitted") {
