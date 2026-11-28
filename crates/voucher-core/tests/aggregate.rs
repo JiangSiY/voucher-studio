@@ -85,6 +85,7 @@ fn new_pay(
                     voucher_id,
                     note: String::new(),
                     original_no: None,
+                    ledger_seq: None,
                 },
             )
         })

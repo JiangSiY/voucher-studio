@@ -812,6 +812,8 @@ fn doc_input_with_amount(doc: &Document, amount_cents: i64) -> DocumentInput {
         voucher_id: doc.voucher_id,
         source_doc_ref: doc.source_doc_ref.clone(),
         note: doc.note.clone(),
+        // P6：台账编号随单搬（改单整体替换时不带会丢），与 doc.ledger_no 保持同值。
+        ledger_no: doc.ledger_no.clone(),
     }
 }
 

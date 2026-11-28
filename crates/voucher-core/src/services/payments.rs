@@ -20,8 +20,10 @@ use super::{documents, new_id, settlements};
 ///
 /// `original_no` 放**末尾**：P5-a 才加的列，追加在最后能让既有下标（`id`..`updated_at`）
 /// 与升级前的查询保持一一对应，新列只需多取一位。
+/// `ledger_seq` 同理（P6），排在 `original_no` 之后。
 const PAY_COLS: &str = "id, direction, pay_date, account, amount_cents, party_code, \
-                        project_code, voucher_id, note, created_at, updated_at, original_no";
+                        project_code, voucher_id, note, created_at, updated_at, original_no, \
+                        ledger_seq";
 
 /// 一笔收付款。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +43,8 @@ pub struct Payment {
     pub updated_at: String,
     /// 台账「4 资金流水」第 1 列「原单号」（P5-a；没填就是 `None`，不存空串）。
     pub original_no: Option<String>,
+    /// 台账「4 资金流水」的流水序号（P6；WPS AutoNumber，回填前为 `None`）。
+    pub ledger_seq: Option<String>,
 }
 
 /// 收付款录入入参。
@@ -57,6 +61,8 @@ pub struct PaymentInput {
     pub note: String,
     /// 原单号：`None` = 未填（新建时落 NULL）。改单见 [`update_original_no`]。
     pub original_no: Option<String>,
+    /// 台账流水序号：`None` = 不改（新建时落 NULL）；`Some("")` = 清空。见 [`update_ledger_seq`]。
+    pub ledger_seq: Option<String>,
 }
 
 /// 一笔核销分配（录入收付款时一并核销用）。
@@ -115,6 +121,7 @@ fn row_payment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Payment> {
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
         original_no: r.get(11)?,
+        ledger_seq: r.get(12)?,
     })
 }
 
@@ -185,6 +192,7 @@ fn validate(input: &PaymentInput) -> Result<Payment> {
         created_at: at.clone(),
         updated_at: at,
         original_no: normalize_original_no(input.original_no.as_deref()),
+        ledger_seq: normalize_original_no(input.ledger_seq.as_deref()),
     })
 }
 
@@ -228,8 +236,8 @@ fn insert(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
     conn.execute(
         "INSERT INTO payments
          (id, direction, pay_date, account, amount_cents, party_code, project_code, voucher_id,
-          note, created_at, updated_at, original_no)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+          note, created_at, updated_at, original_no, ledger_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)",
         params![
             pay.id,
             pay.direction,
@@ -242,9 +250,17 @@ fn insert(conn: &Connection, input: &PaymentInput) -> Result<Payment> {
             pay.note,
             pay.updated_at,
             pay.original_no,
+            pay.ledger_seq,
         ],
     )
-    .map_err(|e| readable_voucher_conflict(e, pay.voucher_id))?;
+    .map_err(|e| {
+        let error = readable_voucher_conflict(e, pay.voucher_id);
+        match error {
+            CoreError::Invalid(_) => error,
+            CoreError::Db(e) => readable_ledger_seq_conflict(conn, e, pay.ledger_seq.as_deref()),
+            other => other,
+        }
+    })?;
     get(conn, &pay.id)
 }
 
@@ -272,6 +288,55 @@ pub fn update_original_no(
         params![normalize_original_no(Some(value)), now(), id],
     )?;
     get(conn, id)
+}
+
+/// 只改「台账流水序号」（P6 对账回填）。
+///
+/// - `None` = 不改；`Some("")` / 纯空白 = 清空为 NULL；
+/// - 撞车（同一台账行被两笔认领）翻成人话，不抛 sqlite 原文。
+pub fn update_ledger_seq(conn: &Connection, id: &str, ledger_seq: Option<&str>) -> Result<Payment> {
+    let old = get(conn, id)?;
+    let Some(value) = ledger_seq else {
+        return Ok(old);
+    };
+    let normalized = normalize_original_no(Some(value));
+    conn.execute(
+        "UPDATE payments SET ledger_seq = ?1, updated_at = ?2 WHERE id = ?3",
+        params![normalized, now(), id],
+    )
+    .map_err(|e| readable_ledger_seq_conflict(conn, e, normalized.as_deref()))?;
+    get(conn, id)
+}
+
+/// 台账流水序号撞车兜底：把 `UNIQUE constraint failed: payments.ledger_seq` 翻成人话。
+fn readable_ledger_seq_conflict(
+    conn: &Connection,
+    e: rusqlite::Error,
+    requested: Option<&str>,
+) -> CoreError {
+    let Some(seq) = requested else {
+        return CoreError::Db(e);
+    };
+    if let rusqlite::Error::SqliteFailure(err, Some(message)) = &e {
+        if err.code == rusqlite::ErrorCode::ConstraintViolation
+            && err.extended_code == 2067
+            && message.contains("payments.ledger_seq")
+        {
+            let holder: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM payments WHERE ledger_seq = ?1",
+                    params![seq],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            let holder = holder.unwrap_or_else(|| "未知".to_string());
+            return CoreError::Invalid(format!(
+                "台账流水序号 {seq} 已被另一笔收付款认领（收付款 {holder}）；一个台账行只能对一笔"
+            ));
+        }
+    }
+    CoreError::Db(e)
 }
 
 /// 录入一笔收付款并同时核销（核销台的「保存」路径）。
@@ -373,7 +438,8 @@ pub fn list(conn: &Connection, filter: &PaymentFilter) -> Result<Vec<PaymentView
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![direction, party, project, filter.voucher_id], |r| {
         let payment = row_payment(r)?;
-        let allocated: i64 = r.get(12)?;
+        // `PAY_COLS` 现在 13 列（P6 末尾加了 `ledger_seq`），派生的 allocated 排在其后。
+        let allocated: i64 = r.get(13)?;
         Ok(PaymentView {
             available_cents: payment.amount_cents - allocated,
             payment,

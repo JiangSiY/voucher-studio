@@ -27,11 +27,14 @@ use super::logbook;
 use super::new_id;
 
 /// `documents` 全列（与 [`crate::db::schema::SCHEMA_SETTLE`] 的建表顺序一致）。
+///
+/// `ledger_no` 放**末尾**：P6 才加的列，追加在最后能让既有下标（`id`..`updated_at`）
+/// 与升级前的查询保持一一对应，新列只需多取一位。
 const DOC_COLS: &str = "id, direction, biz_type, sub_type, doc_date, due_date, party_code, \
                         project_code, amount_cents, adj_cents, adj_reason, invoice_no, \
                         invoice_date, ticket_type, quantity, unit, material_name, gl_voucher_no, \
                         archive_status, archive_date, archive_location, voucher_id, \
-                        source_doc_ref, note, created_at, updated_at";
+                        source_doc_ref, note, created_at, updated_at, ledger_no";
 
 /// 抹零容差：正余额 ≤ 200 分（2 元）视为待抹零，不必再走收款。
 pub const ROUNDING_TOLERANCE_CENTS: i64 = 200;
@@ -143,6 +146,8 @@ pub struct Document {
     pub note: String,
     pub created_at: String,
     pub updated_at: String,
+    /// 台账「3 单据」单据号（P6 甲案；没回填就是 `None`，不存空串）。
+    pub ledger_no: Option<String>,
 }
 
 /// 建单 / 改单入参（改单是**整体替换**：未填的字段按空值落库，不做「空 = 不改」）。
@@ -172,6 +177,9 @@ pub struct DocumentInput {
     pub voucher_id: Option<i64>,
     pub source_doc_ref: String,
     pub note: String,
+    /// 台账单据号：`None` = 不改（改单时沿用旧值、新建时落 NULL）；
+    /// `Some("")` = 清空；其余按去空白后的值写入。走 [`update_ledger_no`] 只改这一列。
+    pub ledger_no: Option<String>,
 }
 
 /// 单据 + 派生状态（`settled/unsettled/status` 全部现算，不读视图的 CASE）。
@@ -253,6 +261,7 @@ fn row_document(r: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
         note: r.get(23)?,
         created_at: r.get(24)?,
         updated_at: r.get(25)?,
+        ledger_no: r.get(26)?,
     })
 }
 
@@ -381,7 +390,19 @@ fn validate(input: &DocumentInput) -> Result<Document> {
         note: input.note.trim().to_string(),
         created_at: at.clone(),
         updated_at: at,
+        ledger_no: normalize_ledger_no(input.ledger_no.as_deref()),
     })
+}
+
+/// 台账单据号归一：去首尾空白，空串记 `None`。
+///
+/// 台账里没回填就是空单元格，不是空字符串；统一记 NULL，让「没回填」只有一种表示，
+/// 部分唯一索引也才能放过多条未回填的行。
+fn normalize_ledger_no(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// 一张单据已核销的金额合计（`settlements` 之和）。
@@ -417,9 +438,9 @@ pub fn create(conn: &Connection, input: &DocumentInput) -> Result<Document> {
          (id, direction, biz_type, sub_type, doc_date, due_date, party_code, project_code,
           amount_cents, adj_cents, adj_reason, invoice_no, invoice_date, ticket_type, quantity,
           unit, material_name, gl_voucher_no, archive_status, archive_date, archive_location,
-          voucher_id, source_doc_ref, note, created_at, updated_at)
+          voucher_id, source_doc_ref, note, created_at, updated_at, ledger_no)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         params![
             doc.id,
             doc.direction,
@@ -447,9 +468,18 @@ pub fn create(conn: &Connection, input: &DocumentInput) -> Result<Document> {
             doc.note,
             doc.created_at,
             doc.updated_at,
+            doc.ledger_no,
         ],
     )
-    .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
+    .map_err(|e| {
+        let error = readable_voucher_conflict(e, doc.voucher_id);
+        match error {
+            // 凭证冲突已翻成人话，就别再回头看台账编号。
+            CoreError::Invalid(_) => error,
+            CoreError::Db(e) => readable_ledger_no_conflict(conn, e, doc.ledger_no.as_deref()),
+            other => other,
+        }
+    })?;
     get(conn, &doc.id)
 }
 
@@ -468,6 +498,41 @@ fn readable_voucher_conflict(e: rusqlite::Error, voucher_id: Option<i64>) -> Cor
                     "凭证 {vid} 已挂过一张单据（一张凭证最多挂一张单据），请先解绑"
                 ));
             }
+        }
+    }
+    CoreError::Db(e)
+}
+
+/// 台账单据号撞车兜底（P6）：`documents.ledger_no` 的部分唯一索引报错时翻成人话。
+///
+/// `UNIQUE constraint failed: documents.ledger_no` 对着用户没有任何意义，
+/// 得说清「这个号码已经被谁认领了」——否则只能一条条去翻。
+fn readable_ledger_no_conflict(
+    conn: &Connection,
+    e: rusqlite::Error,
+    requested: Option<&str>,
+) -> CoreError {
+    let Some(no) = requested else {
+        return CoreError::Db(e);
+    };
+    if let rusqlite::Error::SqliteFailure(err, Some(message)) = &e {
+        // 2067 = SQLITE_CONSTRAINT_UNIQUE：部分唯一索引报错时消息里带索引列名。
+        if err.code == rusqlite::ErrorCode::ConstraintViolation
+            && err.extended_code == 2067
+            && message.contains("documents.ledger_no")
+        {
+            let holder: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM documents WHERE ledger_no = ?1",
+                    params![no],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            let holder = holder.unwrap_or_else(|| "未知".to_string());
+            return CoreError::Invalid(format!(
+                "台账单据号 {no} 已被另一张单据认领（单据 {holder}）；一个台账行只能对一张单据"
+            ));
         }
     }
     CoreError::Db(e)
@@ -503,6 +568,11 @@ pub fn update(
     }
     doc.id = old.id.clone();
     doc.created_at = old.created_at.clone();
+    // `None` = 这次改单没碰台账编号 → 沿用旧值（整体替换语义下，不能因为调用方没传就清空）；
+    // `Some("")` 已被 validate 归一成 None 之外的空值分支，见 normalize_ledger_no。
+    if doc.ledger_no.is_none() {
+        doc.ledger_no = old.ledger_no.clone();
+    }
     conn.execute(
         "UPDATE documents SET
             direction = ?2, biz_type = ?3, sub_type = ?4, doc_date = ?5, due_date = ?6,
@@ -510,7 +580,7 @@ pub fn update(
             adj_reason = ?11, invoice_no = ?12, invoice_date = ?13, ticket_type = ?14,
             quantity = ?15, unit = ?16, material_name = ?17, gl_voucher_no = ?18,
             archive_status = ?19, archive_date = ?20, archive_location = ?21, voucher_id = ?22,
-            source_doc_ref = ?23, note = ?24, updated_at = ?25
+            source_doc_ref = ?23, note = ?24, updated_at = ?25, ledger_no = ?26
           WHERE id = ?1",
         params![
             doc.id,
@@ -538,9 +608,17 @@ pub fn update(
             doc.source_doc_ref,
             doc.note,
             doc.updated_at,
+            doc.ledger_no,
         ],
     )
-    .map_err(|e| readable_voucher_conflict(e, doc.voucher_id))?;
+    .map_err(|e| {
+        let error = readable_voucher_conflict(e, doc.voucher_id);
+        match error {
+            CoreError::Invalid(_) => error,
+            CoreError::Db(e) => readable_ledger_no_conflict(conn, e, doc.ledger_no.as_deref()),
+            other => other,
+        }
+    })?;
     let updated = get(conn, id)?;
     audit_adj_change(paths, &old, &updated);
     Ok(updated)
@@ -583,6 +661,21 @@ fn audit_adj_change(paths: &AppPaths, old: &Document, updated: &Document) {
 ///
 /// 校验与 [`update`] 同源：`adj_cents != 0` 必须写原因；调整后的核销上限
 /// （`amount_cents - adj_cents`）不得低于已核销金额，否则存量核销会变成「超额」。
+pub fn update_ledger_no(conn: &Connection, id: &str, ledger_no: Option<&str>) -> Result<Document> {
+    let old = get(conn, id)?;
+    // `None` = 不改（沿用旧值）；`Some("")` / 纯空白 = 清空为 NULL。
+    let Some(value) = ledger_no else {
+        return Ok(old);
+    };
+    let normalized = normalize_ledger_no(Some(value));
+    conn.execute(
+        "UPDATE documents SET ledger_no = ?1, updated_at = ?2 WHERE id = ?3",
+        params![normalized, now(), id],
+    )
+    .map_err(|e| readable_ledger_no_conflict(conn, e, normalized.as_deref()))?;
+    get(conn, id)
+}
+
 pub fn update_adj(
     conn: &Connection,
     paths: &AppPaths,
@@ -662,7 +755,8 @@ pub fn list(conn: &Connection, filter: &DocumentFilter) -> Result<Vec<DocumentVi
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![direction, party, project, filter.voucher_id], |r| {
         let doc = row_document(r)?;
-        let settled: i64 = r.get(26)?;
+        // `DOC_COLS` 现在 27 列（P6 末尾加了 `ledger_no`），派生的 settled 排在其后。
+        let settled: i64 = r.get(27)?;
         Ok((doc, settled))
     })?;
 

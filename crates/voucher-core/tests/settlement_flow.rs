@@ -1010,9 +1010,10 @@ fn original_no_column_is_idempotent_and_schema_version_stays_4() {
     assert_eq!(
         columns.last().map(String::as_str),
         Some("original_no"),
-        "新列应追加在末位（既有下标不变）：{columns:?}"
+        "P5-a 的 `original_no` 仍是末列（P6 的 `ledger_seq` 排在它前面）：{columns:?}"
     );
-    assert_eq!(columns.len(), 12, "payments 应为 12 列：{columns:?}");
+    // P6 地基又加了一列 `ledger_seq`（台账「4 资金流水」流水序号），12 → 13。
+    assert_eq!(columns.len(), 13, "payments 应为 13 列：{columns:?}");
 }
 
 /// 建单带原单号能回读；没填的落 NULL（不是空串）。

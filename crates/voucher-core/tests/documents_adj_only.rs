@@ -43,6 +43,7 @@ fn full_doc() -> DocumentInput {
         voucher_id: None,
         source_doc_ref: "SRC-2026-11-01-01".to_string(),
         note: "一期工程款（满字段）".to_string(),
+        ledger_no: Some("TZ-0007".to_string()),
     }
 }
 

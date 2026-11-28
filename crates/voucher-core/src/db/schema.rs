@@ -783,7 +783,11 @@ CREATE TABLE IF NOT EXISTS documents (
     source_doc_ref    TEXT NOT NULL DEFAULT '',
     note              TEXT NOT NULL DEFAULT '',
     created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL,
+    -- P6（2026-11-28 用户拍板「甲案」）：台账「3 单据」的单据号（WPS AutoNumber）。
+    -- 粘贴进台账后由人工回填一次，此后「软件单据 ↔ 台账行」可精确对上，不再靠金额+日期猜。
+    -- 允许 NULL：没回填就是没回填；唯一性用部分索引表达（多 NULL 不冲突）。
+    ledger_no         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_documents_date
     ON documents(direction, doc_date);
@@ -796,6 +800,8 @@ CREATE INDEX IF NOT EXISTS idx_documents_biz_type
 -- 一张凭证最多挂一张单据（1 : 0..1）；NULL 不参与唯一性
 CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_voucher
     ON documents(voucher_id) WHERE voucher_id IS NOT NULL;
+-- 台账单据号的唯一索引不写在这里：老库要先补列（见 `apply_ledger_keys`），
+-- 放在这个批次里会报 no such column: ledger_no。
 
 CREATE TABLE IF NOT EXISTS payments (
     id           TEXT PRIMARY KEY,
@@ -808,7 +814,9 @@ CREATE TABLE IF NOT EXISTS payments (
     voucher_id   INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
     note         TEXT NOT NULL DEFAULT '',
     created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL
+    updated_at   TEXT NOT NULL,
+    -- P6：台账「4 资金流水」的流水序号（WPS AutoNumber），回填后用于双向对账
+    ledger_seq   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_payments_date
     ON payments(direction, pay_date);
@@ -818,6 +826,7 @@ CREATE INDEX IF NOT EXISTS idx_payments_project
     ON payments(project_code);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_voucher
     ON payments(voucher_id) WHERE voucher_id IS NOT NULL;
+-- 流水序号唯一索引同理由 `apply_ledger_keys` 建（老库先补列）。
 
 CREATE TABLE IF NOT EXISTS settlements (
     id          TEXT PRIMARY KEY,
@@ -1404,6 +1413,10 @@ pub fn init(conn: &Connection) -> Result<()> {
     // 由下面的 SCHEMA_SETTLE / SCHEMA_AGGREGATE 按新定义建回来。
     rebuild_documents_biz_type_check(conn)?;
     conn.execute_batch(SCHEMA_SETTLE)?;
+    // P6 地基（2026-11-28 用户拍板「甲案」）：`documents.ledger_no` = 台账「3 单据」单据号、
+    // `payments.ledger_seq` = 「4 资金流水」流水序号 + 两条部分唯一索引。
+    // 放在建表之后：新库两列已随 DDL 建好（这里只补索引），老库在这里补列再建索引。
+    apply_ledger_keys(conn)?;
     // P5-c（2026-11-27 用户拍板）：业务类型 8 值 → 台账 21 分类。
     // SQLite 改不了 CHECK，旧库只能重建 documents（幂等：已经是 21 值就跳过，不丢行）；
     // 视图定义也变了，`CREATE VIEW IF NOT EXISTS` 不会替换旧定义，故先探再 DROP。
@@ -1563,6 +1576,32 @@ fn apply_payments_v5(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// P6 对账「钥匙」：两列台账编号 + 两条部分唯一索引（幂等）。
+///
+/// 为什么另起一列而不是复用 `payments.original_no`：`original_no` 是台账第 1 列
+/// **原单号**（人在台账里手填的业务号），`ledger_seq` 是 WPS 自己发的**流水序号**
+/// （AutoNumber，软件生成不了也预测不了）；两者在台账里是两列，混用会对错行。
+///
+/// 索引用**部分唯一**（`WHERE ... IS NOT NULL`）：没回填的行必须允许多条 NULL，
+/// 否则第二张没回填的单据就插不进来。`ALTER TABLE ADD COLUMN` 不幂等，故先 `has_column`。
+fn apply_ledger_keys(conn: &Connection) -> Result<()> {
+    // 新库这两张表还没建（`SCHEMA_SETTLE` 稍后建，DDL 里自带两列）；
+    // 老库表已在、列可能缺——只有「表存在且列缺」才需要 ALTER。
+    if table_exists(conn, "documents")? && !has_column(conn, "documents", "ledger_no")? {
+        conn.execute_batch("ALTER TABLE documents ADD COLUMN ledger_no TEXT")?;
+    }
+    if table_exists(conn, "payments")? && !has_column(conn, "payments", "ledger_seq")? {
+        conn.execute_batch("ALTER TABLE payments ADD COLUMN ledger_seq TEXT")?;
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_ledger_no
+             ON documents(ledger_no) WHERE ledger_no IS NOT NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_ledger_seq
+             ON payments(ledger_seq) WHERE ledger_seq IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
 /// `'工商业安装款','并网款',…` —— 21 值 CHECK 的 SQL 片段，从 [`BIZ_TYPES`] 生成。
 ///
 /// 重建表时用它拼 DDL，保证「常量改一处、CHECK 跟着变」；`SCHEMA_SETTLE` 里那份
@@ -1613,6 +1652,15 @@ fn rebuild_documents_biz_type_check(conn: &Connection) -> Result<bool> {
         .map(|(old, new)| format!("WHEN '{old}' THEN '{new}'"))
         .collect::<Vec<_>>()
         .join(" ");
+    // `ledger_no` 是 P6 才加的列：老库重建时它还不存在，新库有它但 CHECK 已是 21 值、
+    // 不会走到这里。带条件拼，避免「重建把已回填的台账编号丢掉」这类静默数据丢失。
+    let has_ledger_no = has_column(conn, "documents", "ledger_no")?;
+    let ledger_ddl = if has_ledger_no {
+        ",\n    ledger_no         TEXT"
+    } else {
+        ""
+    };
+    let ledger_copy = if has_ledger_no { ", ledger_no" } else { "" };
     let ddl = format!(
         r#"
 CREATE TABLE documents__biz_type_new (
@@ -1642,7 +1690,7 @@ CREATE TABLE documents__biz_type_new (
     source_doc_ref    TEXT NOT NULL DEFAULT '',
     note              TEXT NOT NULL DEFAULT '',
     created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL{ledger_ddl}
 )"#,
         check = biz_type_check_sql(),
     );
@@ -1654,7 +1702,7 @@ CREATE TABLE documents__biz_type_new (
                 amount_cents, adj_cents, adj_reason, invoice_no, invoice_date,
                 ticket_type, quantity, unit, material_name, gl_voucher_no,
                 archive_status, archive_date, archive_location, voucher_id,
-                source_doc_ref, note, created_at, updated_at
+                source_doc_ref, note, created_at, updated_at{ledger_copy}
          FROM documents"
     );
 
