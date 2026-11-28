@@ -10,7 +10,8 @@ use common::test_ctx;
 use rusqlite::params;
 
 use voucher_core::services::album::{
-    album_build, album_build_observed, album_plan, AlbumObserver, AlbumSpec, SectionKind, Sections,
+    album_build, album_build_observed, album_plan, AlbumObserver, AlbumSpec, ImageQuality,
+    SectionKind, Sections,
 };
 use voucher_core::services::documents::{self, DocumentInput};
 
@@ -102,6 +103,7 @@ fn spec(month: &str, per_page: usize) -> AlbumSpec {
         month: month.into(),
         sections: Sections::default(),
         attachment_per_page: per_page,
+        ..Default::default()
     }
 }
 
@@ -134,7 +136,10 @@ fn plan_and_build_pages_are_continuous_and_footer_carries_month_and_total() {
     add_document(&ctx, "2026-11-20", "材料", "05-001", 120_000);
 
     let s = spec("2026-11", 4);
-    let plan = ctx.db.with_conn(|conn| album_plan(conn, &s)).expect("plan");
+    let plan = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &s))
+        .expect("plan");
     assert_eq!(plan.voucher_count, 30);
     assert_eq!(plan.attachment_count, 10);
     assert_eq!(plan.by_biz_type.len(), 2, "两种业务类型各一行");
@@ -187,7 +192,10 @@ fn plan_and_build_pages_are_continuous_and_footer_carries_month_and_total() {
 fn empty_month_builds_cover_only_and_reports_zero() {
     let (_tmp, ctx) = test_ctx();
     let s = spec("2026-11", 4);
-    let plan = ctx.db.with_conn(|conn| album_plan(conn, &s)).expect("plan");
+    let plan = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &s))
+        .expect("plan");
     assert_eq!(plan.voucher_count, 0);
     assert_eq!(plan.attachment_count, 0);
     assert_eq!(plan.total_pages, 1, "空月份只出封面（汇总/明细/附件 0 页）");
@@ -227,7 +235,7 @@ fn month_boundary_excludes_neighbour_months() {
 
     let plan = ctx
         .db
-        .with_conn(|conn| album_plan(conn, &spec("2026-11", 4)))
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
         .expect("plan");
     assert_eq!(plan.voucher_count, 2, "只收 11-01 与 11-30");
     let total: i64 = plan.by_biz_type.iter().map(|s| s.amount_cents).sum();
@@ -251,7 +259,7 @@ fn attachment_per_page_four_and_nine_round_up() {
     let pages = |per: usize| {
         let plan = ctx
             .db
-            .with_conn(|conn| album_plan(conn, &spec("2026-11", per)))
+            .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", per)))
             .expect("plan");
         let sec = plan
             .sections
@@ -281,7 +289,7 @@ fn long_chinese_summary_wraps_and_paginates_by_height() {
     // 明细页数由「折两行 → 行高 12mm」决定：不能用 24/28 行简单估算
     let plan = ctx
         .db
-        .with_conn(|conn| album_plan(conn, &spec("2026-11", 4)))
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
         .expect("plan");
     let detail = plan
         .sections
@@ -312,7 +320,10 @@ fn three_hundred_sixty_eight_attachments_decode_one_at_a_time() {
         add_image(&ctx, id, &format!("bulk-{i}"));
     }
     let s = spec("2026-11", 4);
-    let plan = ctx.db.with_conn(|conn| album_plan(conn, &s)).expect("plan");
+    let plan = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &s))
+        .expect("plan");
     assert_eq!(plan.voucher_count, 368);
     assert_eq!(plan.attachment_count, 368);
     assert_eq!(
@@ -397,7 +408,7 @@ fn invalid_month_or_attachment_per_page_is_rejected() {
         let s = spec(month, per);
         let err = ctx
             .db
-            .with_conn(|conn| album_plan(conn, &s))
+            .with_conn(|conn| album_plan(conn, &ctx.paths, &s))
             .expect_err("应拒绝");
         assert!(
             matches!(err, voucher_core::CoreError::Invalid(_)),
@@ -424,6 +435,7 @@ fn sections_can_be_switched_off() {
         month: "2026-11".into(),
         sections,
         attachment_per_page: 4,
+        ..Default::default()
     };
     // 只留明细：不应有封面/汇总/附件段
     let plan = ctx
@@ -431,6 +443,7 @@ fn sections_can_be_switched_off() {
         .with_conn(|conn| {
             album_plan(
                 conn,
+                &ctx.paths,
                 &off(Sections {
                     cover: false,
                     summary: false,
@@ -450,6 +463,7 @@ fn sections_can_be_switched_off() {
         .with_conn(|conn| {
             album_plan(
                 conn,
+                &ctx.paths,
                 &off(Sections {
                     cover: false,
                     summary: false,
@@ -460,4 +474,151 @@ fn sections_can_be_switched_off() {
         })
         .expect_err("全关应报错");
     assert!(matches!(err, voucher_core::CoreError::Invalid(_)));
+}
+
+/// 写一张指定尺寸的 JPEG（噪声像素，避免纯色被压成极小文件），返回 (相对路径, 源字节)
+fn write_jpeg(
+    ctx: &voucher_core::CoreContext,
+    name: &str,
+    w: u32,
+    h: u32,
+    quality: u8,
+) -> (String, u64) {
+    let rel = format!("2026/11/{name}.jpg");
+    let abs = ctx.paths.attachments.join(&rel);
+    std::fs::create_dir_all(abs.parent().expect("parent")).expect("mkdir");
+    let mut img = image::RgbImage::new(w, h);
+    let mut seed: u32 = 0x1234_5678;
+    for px in img.pixels_mut() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *px = image::Rgb([(seed >> 16) as u8, (seed >> 8) as u8, seed as u8]);
+    }
+    img.save_with_format(&abs, image::ImageFormat::Jpeg)
+        .expect("save jpeg");
+    let _ = quality;
+    (rel, std::fs::metadata(&abs).expect("meta").len())
+}
+
+/// 给凭证挂一张 JPEG 附件
+fn add_jpeg(ctx: &voucher_core::CoreContext, voucher_id: i64, name: &str, w: u32, h: u32) -> u64 {
+    let (rel, bytes) = write_jpeg(ctx, name, w, h, 90);
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO attachments (voucher_id, file_name, file_path, file_hash, file_size, mime_type, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'image/jpeg', '2026-11-01T00:00:00Z')",
+                params![voucher_id, format!("{name}.jpg"), rel, name, bytes as i64],
+            )?;
+            Ok(())
+        })
+        .expect("insert jpeg attachment");
+    bytes
+}
+
+#[test]
+fn shrink_quality_caps_long_edge_at_1600_and_beats_original_bytes() {
+    let (_tmp, ctx) = test_ctx();
+    let id = add_voucher(&ctx, "SZ-1", "2026-11-05", "大图", "商户", Some(100));
+    add_jpeg(&ctx, id, "big", 2000, 1400);
+
+    let out_s = ctx.paths.exports.join("shrink.pdf");
+    let shrink = ctx
+        .db
+        .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out_s))
+        .expect("build shrink");
+    assert_eq!(shrink.image_long_edge_max, 1600, "Shrink 应缩到长边 1600");
+
+    let out_o = ctx.paths.exports.join("original.pdf");
+    let original = ctx
+        .db
+        .with_conn(|conn| {
+            album_build(
+                conn,
+                &ctx.paths,
+                &AlbumSpec {
+                    image_quality: ImageQuality::Original,
+                    ..spec("2026-11", 4)
+                },
+                &out_o,
+            )
+        })
+        .expect("build original");
+    assert_eq!(original.image_long_edge_max, 2000, "Original 不得缩放");
+    assert!(
+        shrink.bytes < original.bytes,
+        "压缩后整册应更小：shrink={} original={}",
+        shrink.bytes,
+        original.bytes
+    );
+}
+
+#[test]
+fn small_jpeg_is_embedded_verbatim_without_reencode() {
+    let (_tmp, ctx) = test_ctx();
+    let id = add_voucher(&ctx, "SZ-2", "2026-11-06", "小图", "商户", Some(100));
+    let source = add_jpeg(&ctx, id, "small", 1253, 743);
+
+    let out = ctx.paths.exports.join("verbatim.pdf");
+    let built = ctx
+        .db
+        .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out))
+        .expect("build");
+    assert_eq!(built.image_long_edge_max, 1253, "≤1600 的图不得放大/缩小");
+    assert_eq!(
+        built.embedded_image_bytes, source,
+        "≤1600 的 JPEG 应原字节嵌入（零重编码）"
+    );
+}
+
+#[test]
+fn jpeg_over_target_is_downscaled_and_smaller_than_source() {
+    let (_tmp, ctx) = test_ctx();
+    let id = add_voucher(&ctx, "SZ-3", "2026-11-07", "4K", "商户", Some(100));
+    let source = add_jpeg(&ctx, id, "wide", 2400, 1600);
+
+    let out = ctx.paths.exports.join("wide.pdf");
+    let built = ctx
+        .db
+        .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out))
+        .expect("build");
+    assert_eq!(built.image_long_edge_max, 1600);
+    assert!(
+        built.embedded_image_bytes < source,
+        "q80 后应小于源：{} vs {}",
+        built.embedded_image_bytes,
+        source
+    );
+}
+
+#[test]
+fn estimate_switches_from_source_bytes_to_measured_after_a_build() {
+    let (_tmp, ctx) = test_ctx();
+    let id = add_voucher(&ctx, "SZ-4", "2026-11-08", "估算", "商户", Some(100));
+    add_jpeg(&ctx, id, "est", 1800, 1200);
+    // 实测均值是进程级静态量：同进程里别的用例先产过册时它会已经是实测值，
+    // 所以这里只断言「本进程一定有可用的估算」——首次兜底走源文件字节。
+    let plan_before = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
+        .expect("plan");
+    assert!(plan_before.estimated_bytes > 0, "估算不应为 0");
+
+    let out = ctx.paths.exports.join("est.pdf");
+    let built = ctx
+        .db
+        .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out))
+        .expect("build");
+    let plan_after = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
+        .expect("plan");
+    assert!(plan_after.estimate_measured);
+    // 实测均值乘张数应落在真实整册体积的同一量级（图片 1 张 + 文本页若干）
+    let ratio = plan_after.estimated_bytes as f64 / built.bytes as f64;
+    assert!(
+        (0.2..=5.0).contains(&ratio),
+        "估算与实测同一量级：est={} actual={}",
+        plan_after.estimated_bytes,
+        built.bytes
+    );
 }

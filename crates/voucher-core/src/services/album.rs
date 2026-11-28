@@ -14,11 +14,13 @@
 //! - **零写入**：本模块只读库、只写调用方给的 PDF 文件；不记批次、不建表、不改 schema。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use printpdf::{
-    Color, Line, LinePoint, Mm, Op, ParsedFont, PdfDocument, PdfFontHandle, PdfPage,
-    PdfSaveOptions, Point, Pt, RawImage, Rgb, TextItem, XObjectTransform,
+    Color, DictItem, ExternalStream, ExternalXObject, Line, LinePoint, Mm, Op, ParsedFont,
+    PdfDocument, PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, Px, RawImage, Rgb, TextItem,
+    XObjectTransform,
 };
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -74,8 +76,15 @@ const SCOL_AMOUNT: f32 = 56.0;
 /// ②段才做编码；这里只按「长边 ≤1600、JPEG q80」估体积（单张经验上限 220KB）
 pub const ALBUM_JPEG_TARGET_LONG_EDGE: u32 = 1600;
 pub const ALBUM_JPEG_QUALITY: u8 = 80;
-const EST_BYTES_PER_IMAGE: u64 = 220_000;
-const EST_BYTES_PER_TEXT_PAGE: u64 = 12_000;
+/// 最近一次产册的实测均值（进程内记忆）：`estimated_bytes` 用它反推，
+/// 不写死「每张 220KB」这类常数——小票照片和大图能差 10 倍，写死必然误报。
+static LAST_ESTIMATE: Mutex<Option<Estimate>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct Estimate {
+    avg_image_bytes: u64,
+    avg_text_page_bytes: u64,
+}
 
 // ---------- 规格与产物 ----------
 
@@ -100,6 +109,18 @@ impl Default for Sections {
     }
 }
 
+/// 附件图的处理口径
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageQuality {
+    /// 长边 >1600 的先缩到 1600 再按 JPEG q80 编码（DCTDecode 原样嵌入）；
+    /// 长边 ≤1600 的 JPEG 直接嵌原字节，不重编码、不解码
+    #[default]
+    Shrink,
+    /// 不缩放不重编码：原像素走 Flate（体积大，但一个像素都不丢）
+    Original,
+}
+
 /// 一本月册的输入
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -109,6 +130,7 @@ pub struct AlbumSpec {
     pub sections: Sections,
     /// 附件每页张数：4（2×2）或 9（3×3）
     pub attachment_per_page: usize,
+    pub image_quality: ImageQuality,
 }
 
 impl Default for AlbumSpec {
@@ -117,6 +139,7 @@ impl Default for AlbumSpec {
             month: String::new(),
             sections: Sections::default(),
             attachment_per_page: 4,
+            image_quality: ImageQuality::Shrink,
         }
     }
 }
@@ -171,8 +194,11 @@ pub struct AlbumPlan {
     pub by_party: Vec<Subtotal>,
     pub voucher_count: usize,
     pub attachment_count: usize,
-    /// ②段编码后的体积估算（当前口径：单张 220KB 上限 + 每文本页 12KB）
+    /// ②段编码后的体积估算：优先用最近一次产册的实测均值；
+    /// 本进程还没产过册时，图片按附件**源文件字节和**（真实数据）估，文本页按 0 计
     pub estimated_bytes: u64,
+    /// `estimated_bytes` 用的是不是实测均值（false = 首次产册前的源字节兜底）
+    pub estimate_measured: bool,
 }
 
 /// 产册结果
@@ -183,6 +209,10 @@ pub struct AlbumBuilt {
     pub total_pages: u32,
     pub bytes: u64,
     pub elapsed_ms: u64,
+    /// 实际嵌进 PDF 的图片里，长边的最大值（验证 ≤1600 用；无附件为 0）
+    pub image_long_edge_max: u32,
+    /// 图片字节合计（JPEG 为嵌入的字节数，Raw 为像素字节数）
+    pub embedded_image_bytes: u64,
 }
 
 /// 观测口：测试用它证明「同时解码张数 ≤ 1」与「每页页脚连续」
@@ -406,7 +436,7 @@ fn load_images(
 // ---------- 计划 ----------
 
 /// 只算页数与汇总，不产 PDF；不读附件文件（不碰磁盘图片）。
-pub fn album_plan(conn: &Connection, spec: &AlbumSpec) -> Result<AlbumPlan> {
+pub fn album_plan(conn: &Connection, paths: &AppPaths, spec: &AlbumSpec) -> Result<AlbumPlan> {
     let (from, to) = month_bounds(&spec.month)?;
     validate_spec(spec)?;
 
@@ -476,6 +506,7 @@ pub fn album_plan(conn: &Connection, spec: &AlbumSpec) -> Result<AlbumPlan> {
         ));
     }
     let text_pages = total_pages as usize - attachment_pages;
+    let (estimated_bytes, estimate_measured) = estimate_bytes(paths, &data.images, text_pages);
     Ok(AlbumPlan {
         month: spec.month.clone(),
         total_pages,
@@ -484,9 +515,46 @@ pub fn album_plan(conn: &Connection, spec: &AlbumSpec) -> Result<AlbumPlan> {
         by_party: data.by_party,
         voucher_count: data.vouchers.len(),
         attachment_count: data.images.len(),
-        estimated_bytes: EST_BYTES_PER_IMAGE * data.images.len() as u64
-            + EST_BYTES_PER_TEXT_PAGE * text_pages as u64,
+        estimated_bytes,
+        estimate_measured,
     })
+}
+
+/// 体积估算：有实测均值就乘张数；没有就按附件源文件字节和（图片）+ 0（文本页）。
+/// 之所以不用「每张 220KB」这类常数：小票照片压缩后 ~90KB、截图 4K 能到 ~220KB，
+/// 一册 368 张的误差能到一倍，估了也白估。
+fn estimate_bytes(paths: &AppPaths, images: &[AlbumImage], text_pages: usize) -> (u64, bool) {
+    if let Some(est) = *LAST_ESTIMATE.lock().expect("estimate lock") {
+        return (
+            est.avg_image_bytes * images.len() as u64 + est.avg_text_page_bytes * text_pages as u64,
+            true,
+        );
+    }
+    let source: u64 = images
+        .iter()
+        .filter_map(|img| std::fs::metadata(abs_of(paths, &img.path)).ok())
+        .map(|m| m.len())
+        .sum();
+    (source, false)
+}
+
+/// 产册结束后记住这批的实测均值（下一本册子的 `estimated_bytes` 用）
+fn remember_estimate(embedded_bytes: u64, images: usize, total_bytes: u64, text_pages: usize) {
+    let avg_image_bytes = if images > 0 {
+        embedded_bytes / images as u64
+    } else {
+        0
+    };
+    let text_bytes = total_bytes.saturating_sub(embedded_bytes);
+    let avg_text_page_bytes = if text_pages > 0 {
+        text_bytes / text_pages as u64
+    } else {
+        0
+    };
+    *LAST_ESTIMATE.lock().expect("estimate lock") = Some(Estimate {
+        avg_image_bytes,
+        avg_text_page_bytes,
+    });
 }
 
 fn validate_spec(spec: &AlbumSpec) -> Result<()> {
@@ -678,7 +746,10 @@ impl AlbumDoc {
         let mut warnings = Vec::new();
         let bytes = doc.save(
             &PdfSaveOptions {
-                // 字体子集化 + 压缩；图片不做额外优化（①不编码，②再收体积）
+                // 字体子集化 + 压缩；`image_optimization: None` 很关键——printpdf 的默认值
+                // 会用 q0.85 把大图再缩到 ~1024 长边，Shrink 的 1600 会被它二次偷缩。
+                // 图片体积由 `prepare_image` 在贴图前就压好（DCTDecode 原样嵌入），
+                // 这里的 None 同时保证 `Original` 模式一个像素都不丢（Flate 原像素）。
                 subset_fonts: true,
                 image_optimization: None,
                 optimize: true,
@@ -692,6 +763,120 @@ impl AlbumDoc {
         }
         Ok(())
     }
+}
+
+/// 一张已备好的图：要么是 printpdf 的原始像素（走 Flate），要么是编码好的 JPEG 字节
+/// （走 DCTDecode 原样嵌入，不经过解码/重编码）
+enum PreparedImage {
+    Raw(RawImage),
+    Jpeg {
+        data: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl PreparedImage {
+    fn dims(&self) -> (u32, u32) {
+        match self {
+            PreparedImage::Raw(raw) => (raw.width as u32, raw.height as u32),
+            PreparedImage::Jpeg { width, height, .. } => (*width, *height),
+        }
+    }
+
+    /// 计入体积统计的字节数：JPEG 就是嵌入字节，Raw 按 RGB 像素字节算
+    fn weight_bytes(&self) -> u64 {
+        match self {
+            PreparedImage::Jpeg { data, .. } => data.len() as u64,
+            PreparedImage::Raw(raw) => (raw.width * raw.height * 3) as u64,
+        }
+    }
+}
+
+/// 按 `quality` 备图。`Shrink` 的三条路：
+/// 1. JPEG 且长边 ≤1600 → 原字节直嵌（零解码、零重编码，画质一点不掉）；
+/// 2. 其它且长边 ≤1600 → 原样交 `RawImage`（无损 Flate；小 PNG 重编码成 JPEG 只会更糊）；
+/// 3. 长边 >1600 → 解码 → CatmullRom 缩到长边 1600 → JPEG q80。
+///
+/// 滤镜为什么用 CatmullRom：它和 Triangle 同属快档（4K→1600 约 75ms/张、1216×2688 约
+/// 50ms/张，Lanczos 要慢一倍多）；票据扫描件上细字边缘比 Triangle 干净，368 张也只多
+/// 几秒。真要再快一档把这里换成 Triangle 即可，其它逻辑不用动。
+fn prepare_image(
+    path: &Path,
+    quality: ImageQuality,
+    observer: &mut dyn AlbumObserver,
+) -> std::result::Result<PreparedImage, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    match quality {
+        ImageQuality::Original => {
+            observer.decode_started();
+            let raw = RawImage::decode_from_bytes(&bytes, &mut Vec::new());
+            observer.decode_finished();
+            raw.map(PreparedImage::Raw).map_err(|e| e.to_string())
+        }
+        ImageQuality::Shrink => {
+            let format = image::guess_format(&bytes).ok();
+            let dims = image::io::Reader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok());
+            let (w, h) = match dims {
+                Some(d) => d,
+                None => {
+                    // 读不出头信息就退回整图解码，交给下面统一处理
+                    observer.decode_started();
+                    let decoded = image::load_from_memory(&bytes);
+                    observer.decode_finished();
+                    return encode_jpeg(decoded.map_err(|e| e.to_string())?);
+                }
+            };
+            let long = w.max(h);
+            if format == Some(image::ImageFormat::Jpeg) && long <= ALBUM_JPEG_TARGET_LONG_EDGE {
+                return Ok(PreparedImage::Jpeg {
+                    data: bytes,
+                    width: w,
+                    height: h,
+                });
+            }
+            if long <= ALBUM_JPEG_TARGET_LONG_EDGE {
+                observer.decode_started();
+                let raw = RawImage::decode_from_bytes(&bytes, &mut Vec::new());
+                observer.decode_finished();
+                return raw.map(PreparedImage::Raw).map_err(|e| e.to_string());
+            }
+            observer.decode_started();
+            let decoded = image::load_from_memory(&bytes);
+            observer.decode_finished();
+            encode_jpeg(decoded.map_err(|e| e.to_string())?)
+        }
+    }
+}
+
+fn encode_jpeg(img: image::DynamicImage) -> std::result::Result<PreparedImage, String> {
+    let (w, h) = (img.width(), img.height());
+    let long = w.max(h);
+    let fitted = if long > ALBUM_JPEG_TARGET_LONG_EDGE {
+        let scale = ALBUM_JPEG_TARGET_LONG_EDGE as f32 / long as f32;
+        let nw = ((w as f32 * scale).round() as u32).max(1);
+        let nh = ((h as f32 * scale).round() as u32).max(1);
+        img.resize_exact(nw, nh, image::imageops::FilterType::CatmullRom)
+    } else {
+        img
+    };
+    let (fw, fh) = (fitted.width(), fitted.height());
+    let mut data = Vec::new();
+    fitted
+        .to_rgb8()
+        .write_to(
+            &mut std::io::Cursor::new(&mut data),
+            image::ImageOutputFormat::Jpeg(ALBUM_JPEG_QUALITY),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(PreparedImage::Jpeg {
+        data,
+        width: fw,
+        height: fh,
+    })
 }
 
 struct AlbumCanvas<'a> {
@@ -746,14 +931,43 @@ impl AlbumCanvas<'_> {
         });
     }
 
-    /// 贴一张图：`(x, top)` 槽位左上角，等比 contain 居中
-    fn image(&mut self, raw: &RawImage, x: f32, top: f32, max_w: f32, max_h: f32) {
-        let w_px = raw.width as f32;
-        let h_px = raw.height as f32;
+    /// 贴一张图：`(x, top)` 槽位左上角，等比 contain 居中。
+    /// JPEG 走 `ExternalXObject`（DCTDecode 原样嵌入，不再经 printpdf 重编码）。
+    fn image(&mut self, prepared: &PreparedImage, x: f32, top: f32, max_w: f32, max_h: f32) {
+        let (w_u32, h_u32) = prepared.dims();
+        let w_px = w_u32 as f32;
+        let h_px = h_u32 as f32;
         if w_px <= 0.0 || h_px <= 0.0 {
             return;
         }
-        let id = self.doc.add_image(raw);
+        let id = match prepared {
+            PreparedImage::Raw(raw) => self.doc.add_image(raw),
+            PreparedImage::Jpeg { data, .. } => {
+                let mut dict = std::collections::BTreeMap::new();
+                dict.insert("Type".to_string(), DictItem::Name(b"XObject".to_vec()));
+                dict.insert("Subtype".to_string(), DictItem::Name(b"Image".to_vec()));
+                dict.insert("Width".to_string(), DictItem::Int(w_u32 as i64));
+                dict.insert("Height".to_string(), DictItem::Int(h_u32 as i64));
+                dict.insert(
+                    "ColorSpace".to_string(),
+                    DictItem::Name(b"DeviceRGB".to_vec()),
+                );
+                dict.insert("BitsPerComponent".to_string(), DictItem::Int(8));
+                dict.insert("Filter".to_string(), DictItem::Name(b"DCTDecode".to_vec()));
+                let xobj = ExternalXObject {
+                    stream: ExternalStream {
+                        dict,
+                        content: data.clone(),
+                        // 已经是压缩过的 JPEG，别再让 lopdf 压一遍
+                        compress: false,
+                    },
+                    width: Some(Px(w_u32 as usize)),
+                    height: Some(Px(h_u32 as usize)),
+                    dpi: Some(300.0),
+                };
+                self.doc.add_xobject(&xobj)
+            }
+        };
         let default_w = w_px * 25.4 / 300.0;
         let default_h = h_px * 25.4 / 300.0;
         let ratio = (max_w / default_w).min(max_h / default_h);
@@ -865,7 +1079,7 @@ pub fn album_build_observed(
     let started = Instant::now();
     let (from, to) = month_bounds(&spec.month)?;
     validate_spec(spec)?;
-    let plan = album_plan(conn, spec)?;
+    let plan = album_plan(conn, paths, spec)?;
     let data = load_data(conn, spec, &from, &to)?;
 
     // 页数分配（与 album_plan 同一函数，保证 M 与实际页数一致）
@@ -897,6 +1111,7 @@ pub fn album_build_observed(
 
     let mut doc = AlbumDoc::new(&format!("{} 凭证册", spec.month))?;
     let mut page_no = 0u32;
+    let mut stats = ImageStats::default();
 
     // 1) 封面
     if spec.sections.cover {
@@ -953,7 +1168,15 @@ pub fn album_build_observed(
             draw_page_head(&mut c, &format!("{} 附件", spec.month));
             let start = pi * per;
             let end = (start + per).min(data.images.len());
-            draw_attachment_page(&mut c, &data.images[start..end], paths, per, observer);
+            draw_attachment_page(
+                &mut c,
+                &data.images[start..end],
+                paths,
+                per,
+                spec.image_quality,
+                observer,
+                &mut stats,
+            );
         }
         finish_page(observer, &mut doc, idx, page_no, total, &spec.month);
     }
@@ -965,11 +1188,19 @@ pub fn album_build_observed(
     }
     doc.save(out_path)?;
     let bytes = std::fs::metadata(out_path)?.len();
+    remember_estimate(
+        stats.embedded_bytes,
+        stats.count,
+        bytes,
+        (total as usize).saturating_sub(image_pages),
+    );
     Ok(AlbumBuilt {
         path: out_path.to_path_buf(),
         total_pages: total,
         bytes,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        image_long_edge_max: stats.long_edge_max,
+        embedded_image_bytes: stats.embedded_bytes,
     })
 }
 
@@ -1221,12 +1452,22 @@ fn draw_detail_page(
     }
 }
 
+/// 附件处理统计（给 `AlbumBuilt` 与体积实测用）
+#[derive(Default)]
+struct ImageStats {
+    count: usize,
+    embedded_bytes: u64,
+    long_edge_max: u32,
+}
+
 fn draw_attachment_page(
     c: &mut AlbumCanvas<'_>,
     images: &[AlbumImage],
     paths: &AppPaths,
     per_page: usize,
+    quality: ImageQuality,
     observer: &mut dyn AlbumObserver,
+    stats: &mut ImageStats,
 ) {
     let (cols, rows) = if per_page >= 9 {
         (3usize, 3usize)
@@ -1249,17 +1490,14 @@ fn draw_attachment_page(
             let x = ALBUM_MARGIN_LEFT + cidx as f32 * (cell_w + gap);
             let top = top0 + r as f32 * (cell_h + gap);
             let box_h = cell_h - caption_h;
-            // 一次只解码一张：decode → add_image → 离开作用域即丢弃
-            observer.decode_started();
-            let decoded = std::fs::read(abs_of(paths, &img.path))
-                .map_err(|e| e.to_string())
-                .and_then(|b| {
-                    RawImage::decode_from_bytes(&b, &mut Vec::new()).map_err(|e| e.to_string())
-                });
-            observer.decode_finished();
-            match decoded {
-                Ok(raw) => {
-                    c.image(&raw, x, top, cell_w, box_h);
+            // 一次只处理一张：prepare → 贴图 → 离开作用域即丢弃（解码并发由 observer 计数）
+            match prepare_image(&abs_of(paths, &img.path), quality, observer) {
+                Ok(prepared) => {
+                    let (pw, ph) = prepared.dims();
+                    stats.embedded_bytes += prepared.weight_bytes();
+                    stats.long_edge_max = stats.long_edge_max.max(pw.max(ph));
+                    stats.count += 1;
+                    c.image(&prepared, x, top, cell_w, box_h);
                 }
                 Err(e) => {
                     log::warn!("册子附件解码失败 {}: {e}", img.path.display());
