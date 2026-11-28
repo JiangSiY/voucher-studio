@@ -52,6 +52,7 @@ pub mod pdf;
 pub mod period;
 pub mod projects;
 pub mod query;
+pub mod recon;
 pub mod reconcile;
 pub mod recovery;
 pub mod reports;
