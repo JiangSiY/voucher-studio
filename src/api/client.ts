@@ -545,6 +545,67 @@ export interface CheckIssue {
 }
 
 /** 台账对账结果 */
+/** 对账域（P6）：凭证域走旧 `ledger_check`，这两个域走 `recon_compare`。 */
+export type ReconScope = "document" | "payment";
+
+/**
+ * 单据 / 流水对账的一行。`color` 是**唯一**的颜色来源（green / yellow / red / gray），
+ * 前端不做任何二次判定——颜色怎么算在 Rust `services/recon.rs`。
+ */
+export interface ReconItem {
+  color: string;
+  /** 机器可读原因（matched / amount_gap / ledger_only / missing_ledger_ref / …） */
+  reason: string;
+  ledgerRef: string | null;
+  ledgerDate: string | null;
+  ledgerAmountCents: number | null;
+  ledgerParty: string | null;
+  docId: string | null;
+  /** 软件侧存的台账编号（单据号 / 流水序号） */
+  docNo: string | null;
+  voucherNo: string | null;
+  docAmountCents: number | null;
+  unsettledCents: number | null;
+  /** |台账未结 − 软件未结|；只回显，不参与颜色判定 */
+  unsettledGapCents: number | null;
+  message: string;
+}
+
+/** `recon_compare` 的结果：计数也来自后端，前端只展示与筛选。 */
+export interface ReconReport {
+  scope: ReconScope;
+  csvPath: string;
+  checkedAt: string;
+  rows: number;
+  matched: number;
+  green: number;
+  yellow: number;
+  red: number;
+  gray: number;
+  toleranceCents: number;
+  /** 判定范围原话：**必须原样展示**，否则「红」会被读成「台账漏记」 */
+  scopeNote: string;
+  items: ReconItem[];
+}
+
+/** 补号时的一条冲突（不覆盖，只列给人看） */
+export interface ClaimConflict {
+  id: string;
+  current: string | null;
+  target: string;
+  holder: string | null;
+  /** 给人看的一句话原因 */
+  reason: string;
+}
+
+/** `recon_claim` 的结果（`dryRun` 只是回滚事务，计数口径相同） */
+export interface ClaimOutcome {
+  claimed: number;
+  skippedExisting: number;
+  conflicts: ClaimConflict[];
+  noIndex: number;
+}
+
 export interface CheckReport {
   csvPath: string;
   checkedAt: string;
@@ -2200,6 +2261,15 @@ export const api = {
   /** M4：台账导出 CSV ↔ 凭证库逐条比对（只读） */
   ledgerCheck: (csvPath: string, toleranceCents?: number) =>
     invoke<CheckReport>("ledger_check", { csvPath, toleranceCents }),
+  /** P6：单据 / 流水两域对账（颜色、计数、范围说明全部由后端给） */
+  reconCompare: (input: { scope: ReconScope; csvPath: string; toleranceCents?: number }) =>
+    invoke<ReconReport>("recon_compare", { ...input }),
+  /**
+   * P6：把 WPS 回读的台账编号认领到单据 / 流水。
+   * `dryRun: true` 走同一套判定但回滚事务——预演不写库，界面上「确认认领」必须先预演。
+   */
+  reconClaim: (input: { scope: ReconScope; dryRun?: boolean }) =>
+    invoke<ClaimOutcome>("recon_claim", { ...input }),
   /** M4：把差异表导成 CSV，返回落盘路径 */
   ledgerCheckExport: (csvPath: string, toleranceCents?: number) =>
     invoke<string>("ledger_check_export", { csvPath, toleranceCents }),
