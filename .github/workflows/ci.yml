@@ -45,6 +45,14 @@ jobs:
       - name: Unit tests
         run: npm run test
 
+      # 计数硬拦（t120）：这里装了 node_modules，`vitest --reporter=json` 能拿到真实用例数，
+      # `audit.sh` 第 3 节会把 README / 清单1 / 开发日志三处数字与实测逐个比对，不符即 exit 1。
+      # 与 rust job 里那遍 audit 分工：那遍拦 Rust 静态 `#[test]` 计数（core 单元/集成），
+      # 前端因为拿不到 vitest 只走 FE_MEASURED=0 的宽松分支（只 WARN）；本步补上前端这一半。
+      # 两遍都保留——各自补对方缺的那一项，不重复拦同一个数字。
+      - name: Docs 计数必须与实测一致（audit 第 3 节硬拦）
+        run: bash scripts/audit.sh --fast
+
       - name: Build
         run: npm run build
 
