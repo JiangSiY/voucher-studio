@@ -619,6 +619,62 @@ export interface CheckReport {
   issues: CheckIssue[];
 }
 
+// ---- P7a 月册：先算再产（页数/体积一律由后端算，前端只回显） ----
+
+/** 月册四段各要不要（默认全开） */
+export interface AlbumSections {
+  cover: boolean;
+  summary: boolean;
+  detail: boolean;
+  attachment: boolean;
+}
+
+/** 附件图口径：压缩（长边 1600）/ 原图 */
+export type AlbumImageQuality = "shrink" | "original";
+
+/** 四段里的一段在整册中的页区间（1 起、闭区间，后端算好） */
+export interface AlbumSectionPlan {
+  kind: "cover" | "summary" | "detail" | "attachment";
+  pageFrom: number;
+  pageTo: number;
+}
+
+/** 汇总表的一行（按业务类型 / 按往来对象） */
+export interface AlbumSubtotal {
+  label: string;
+  count: number;
+  amountCents: number;
+}
+
+/** `album_plan` 的结果：只算不产文件 */
+export interface AlbumPlan {
+  month: string;
+  totalPages: number;
+  sections: AlbumSectionPlan[];
+  byBizType: AlbumSubtotal[];
+  byParty: AlbumSubtotal[];
+  voucherCount: number;
+  attachmentCount: number;
+  /** 估算体积（字节，后端算） */
+  estimatedBytes: number;
+}
+
+/** `album_build` 的入参（缺省项由后端默认：四段全开、每页 4 张、压缩） */
+export interface AlbumBuildInput {
+  month: string;
+  sections?: AlbumSections;
+  attachmentPerPage?: 4 | 9;
+  imageQuality?: AlbumImageQuality;
+}
+
+/** `album_build` 的结果：真产出的那一本 */
+export interface AlbumBuilt {
+  path: string;
+  totalPages: number;
+  bytes: number;
+  elapsedMs: number;
+}
+
 /** 台账两个阶段：待补附件 / 待入账 */
 export type LedgerStage = "unattached" | "unbooked";
 
@@ -2270,6 +2326,10 @@ export const api = {
    */
   reconClaim: (input: { scope: ReconScope; dryRun?: boolean }) =>
     invoke<ClaimOutcome>("recon_claim", { ...input }),
+  /** 月册：只算页数/体积，不产文件 */
+  albumPlan: (input: AlbumBuildInput) => invoke<AlbumPlan>("album_plan", { ...input }),
+  /** 月册：真产一本 PDF 到导出目录（同名覆盖，文件名后端按月固定） */
+  albumBuild: (input: AlbumBuildInput) => invoke<AlbumBuilt>("album_build", { ...input }),
   /** M4：把差异表导成 CSV，返回落盘路径 */
   ledgerCheckExport: (csvPath: string, toleranceCents?: number) =>
     invoke<string>("ledger_check_export", { csvPath, toleranceCents }),

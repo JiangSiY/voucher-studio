@@ -11,6 +11,11 @@ import { pickCandidate } from "../composables/useAttachmentFallback";
 import {
   api,
   errMsg,
+  type AlbumBuildInput,
+  type AlbumBuilt,
+  type AlbumImageQuality,
+  type AlbumPlan,
+  type AlbumSections,
   type ExportBatch,
   type Voucher,
   type VoucherQuery,
@@ -317,6 +322,100 @@ async function openLastPdf() {
   }
 }
 
+// ---------- P7a 按月中册：先算页数体积，再生成 ----------
+// 本区**不自己算**页数或体积：`album_plan` 回来的 totalPages / estimatedBytes /
+// voucherCount / attachmentCount / 四段页区间全部原样显示，前端只做「字节 → KB/MB」的
+// 单位换算（与「分 → 元」同性质）。文件名由后端按月固定，所以「会覆盖」必须常驻在按钮旁。
+
+function currentMonth(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** 体积按人话显示（后端给字节）：<1MB 用 KB，≥1MB 用 MB 一位小数，不显示原始字节数 */
+function fmtVolume(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 耗时：后端给毫秒，十几秒的册子按秒读更顺 */
+function fmtElapsed(ms: number): string {
+  return ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`;
+}
+
+const albumMonth = ref(currentMonth());
+const albumSections = ref<AlbumSections>({
+  cover: true,
+  summary: true,
+  detail: true,
+  attachment: true,
+});
+const albumPerPage = ref<4 | 9>(4);
+const albumQuality = ref<AlbumImageQuality>("shrink");
+const albumPlan = ref<AlbumPlan | null>(null);
+const albumBuilt = ref<AlbumBuilt | null>(null);
+const albumPlanning = ref(false);
+const albumBuilding = ref(false);
+/** 后端原文，不rewrite 成「操作失败」 */
+const albumError = ref("");
+
+const ALBUM_SECTION_LABEL: { key: keyof AlbumSections; label: string }[] = [
+  { key: "cover", label: "封面" },
+  { key: "summary", label: "月汇总表" },
+  { key: "detail", label: "凭证明细表" },
+  { key: "attachment", label: "附件页" },
+];
+
+const albumSpec = computed<AlbumBuildInput>(() => ({
+  month: albumMonth.value,
+  sections: { ...albumSections.value },
+  attachmentPerPage: albumPerPage.value,
+  imageQuality: albumQuality.value,
+}));
+
+/** 月份形状：浏览器月控件给的就是 YYYY-MM，手输也在这里拦一道 */
+const albumMonthOk = computed(() => /^\d{4}-(0[1-9]|1[0-2])$/.test(albumMonth.value));
+const albumSectionsOff = computed(() => !Object.values(albumSections.value).some(Boolean));
+const albumBusy = computed(() => albumPlanning.value || albumBuilding.value);
+const albumCanPlan = computed(
+  () => albumMonthOk.value && !albumSectionsOff.value && !albumBusy.value,
+);
+
+// 参数一改，上一份「算一下」就作废：否则用户会拿 A 参数的页数去生成 B 参数的册子
+watch(albumSpec, () => {
+  albumPlan.value = null;
+  albumBuilt.value = null;
+  albumError.value = "";
+});
+
+async function planAlbum() {
+  if (!albumCanPlan.value) return;
+  albumError.value = "";
+  albumBuilt.value = null;
+  albumPlanning.value = true;
+  try {
+    albumPlan.value = await api.albumPlan(albumSpec.value);
+  } catch (e) {
+    albumPlan.value = null;
+    albumError.value = errMsg(e);
+  } finally {
+    albumPlanning.value = false;
+  }
+}
+
+async function buildAlbum() {
+  if (albumBuilding.value) return;
+  albumError.value = "";
+  albumBuilding.value = true;
+  try {
+    albumBuilt.value = await api.albumBuild(albumSpec.value);
+  } catch (e) {
+    albumError.value = errMsg(e);
+  } finally {
+    albumBuilding.value = false;
+  }
+}
+
 // 停留本页期间拖放入库的新凭证，需出现在左侧可选列表（不重置打印选项）
 let unlistenImportDone: UnlistenFn | null = null;
 
@@ -406,6 +505,153 @@ onUnmounted(() => {
         <FluentIcon v-if="!busy" name="print" :size="16" /> {{ generateLabel }}
       </button>
     </div>
+
+    <!-- P7a 按月中册：先「算一下」看页数与体积，再「生成」——与上面逐日打印互不影响 -->
+    <section class="album-panel" data-album>
+      <div class="album-head">
+        <h3 class="album-title">按月中册</h3>
+        <p class="album-sub">
+          把整月装订成一本：封面 → 月汇总表 → 凭证明细表 →
+          附件页。先「算一下」看清页数与体积，再点「生成」。
+        </p>
+      </div>
+
+      <div class="album-controls">
+        <label class="album-field">
+          <span class="album-label">月份</span>
+          <input
+            v-model="albumMonth"
+            class="input"
+            type="month"
+            data-album-month
+            :disabled="albumBusy"
+          />
+        </label>
+
+        <div class="album-field">
+          <span class="album-label">包含什么</span>
+          <div class="album-checks">
+            <label v-for="s in ALBUM_SECTION_LABEL" :key="s.key" class="album-check">
+              <input
+                v-model="albumSections[s.key]"
+                type="checkbox"
+                :data-album-section="s.key"
+                :disabled="albumBusy"
+              />
+              <span>{{ s.label }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="album-field">
+          <span class="album-label">附件每页</span>
+          <div class="album-radios">
+            <label class="album-check">
+              <input
+                v-model="albumPerPage"
+                type="radio"
+                :value="4"
+                data-album-perpage="4"
+                :disabled="albumBusy"
+              />
+              <span>4 张（2×2）</span>
+            </label>
+            <label class="album-check">
+              <input
+                v-model="albumPerPage"
+                type="radio"
+                :value="9"
+                data-album-perpage="9"
+                :disabled="albumBusy"
+              />
+              <span>9 张（3×3）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="album-field">
+          <span class="album-label">图片质量</span>
+          <div class="album-radios">
+            <label class="album-check">
+              <input
+                v-model="albumQuality"
+                type="radio"
+                value="shrink"
+                data-album-quality="shrink"
+                :disabled="albumBusy"
+              />
+              <span>压缩（长边 1600，推荐）</span>
+            </label>
+            <label class="album-check">
+              <input
+                v-model="albumQuality"
+                type="radio"
+                value="original"
+                data-album-quality="original"
+                :disabled="albumBusy"
+              />
+              <span>原图（文件大很多）</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="album-ops">
+        <button
+          class="btn"
+          type="button"
+          data-album-plan
+          :disabled="!albumCanPlan"
+          @click="planAlbum"
+        >
+          {{ albumPlanning ? "算一下…" : "算一下" }}
+        </button>
+        <button
+          class="btn btn-primary"
+          type="button"
+          data-album-build
+          :disabled="!albumPlan || albumBuilding"
+          :title="albumPlan ? '' : '先点「算一下」看页数与体积'"
+          @click="buildAlbum"
+        >
+          {{ albumBuilding ? "正在生成，请稍候…" : "生成" }}
+        </button>
+        <!-- 后端按月固定文件名（album-YYYY-MM.pdf），覆盖是现状——这句必须一直在按钮旁 -->
+        <span class="album-note" data-album-overwrite>
+          同月再生成会覆盖上一本（文件名固定为 album-{{ albumMonth }}.pdf）
+        </span>
+      </div>
+
+      <p v-if="albumSectionsOff" class="album-warn" data-album-empty>
+        四段至少要选一段：全不选的话这本册子没有任何内容。
+      </p>
+      <p v-else-if="!albumMonthOk" class="album-warn">月份请按 YYYY-MM 选（如 2026-11）。</p>
+
+      <p v-if="albumPlan" class="album-estimate" data-album-estimate>
+        预计 {{ albumPlan.totalPages }} 页 · 约 {{ fmtVolume(albumPlan.estimatedBytes) }} · 凭证
+        {{ albumPlan.voucherCount }} 张 / 附件 {{ albumPlan.attachmentCount }} 张
+      </p>
+
+      <div v-if="albumBuilt" class="album-built" data-album-built>
+        <div class="album-built-row">
+          <span class="album-built-key">保存位置</span>
+          <span class="album-built-val album-mono">{{ albumBuilt.path }}</span>
+        </div>
+        <div class="album-built-row">
+          <span class="album-built-key">总页数</span>
+          <span class="album-built-val">{{ albumBuilt.totalPages }} 页</span>
+          <span class="album-built-key">实际体积</span>
+          <span class="album-built-val">{{ fmtVolume(albumBuilt.bytes) }}</span>
+          <span class="album-built-key">耗时</span>
+          <span class="album-built-val">{{ fmtElapsed(albumBuilt.elapsedMs) }}</span>
+        </div>
+      </div>
+
+      <p v-if="albumBuilding" class="album-note" data-album-building>
+        正在生成，请稍候…（一本十几秒，别关页面）
+      </p>
+      <p v-if="albumError" class="album-error" data-album-error>{{ albumError }}</p>
+    </section>
 
     <div class="print-split">
       <!-- 左：选择 + 选项 -->
@@ -934,5 +1180,119 @@ onUnmounted(() => {
 }
 .status-pick input {
   display: none;
+}
+
+/* P7a 按月中册：与上面逐日打印同一张「面板」皮，参数一行排开 */
+.album-panel {
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-panel);
+  background: var(--bg-card);
+  padding: var(--s-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.album-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.album-title {
+  margin: 0;
+  font: var(--type-title);
+  color: var(--label-primary);
+}
+.album-sub {
+  margin: 0;
+  font: var(--type-caption);
+  color: var(--label-secondary);
+}
+.album-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-4);
+  align-items: flex-start;
+}
+.album-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.album-label {
+  font: var(--type-caption);
+  color: var(--label-secondary);
+}
+.album-checks,
+.album-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  align-items: center;
+}
+.album-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: var(--type-body);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.album-check input:disabled + span {
+  color: var(--label-secondary);
+}
+.album-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  align-items: center;
+}
+.album-note {
+  font: var(--type-caption);
+  color: var(--label-secondary);
+}
+.album-warn {
+  margin: 0;
+  font: var(--type-caption);
+  color: var(--danger);
+}
+.album-estimate {
+  margin: 0;
+  font: var(--type-body);
+  color: var(--label-primary);
+}
+.album-built {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--separator);
+  padding-top: var(--s-2);
+}
+.album-built-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+  font: var(--type-body);
+}
+.album-built-key {
+  color: var(--label-secondary);
+  font: var(--type-caption);
+}
+.album-built-val {
+  color: var(--text);
+}
+.album-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+  word-break: break-all;
+}
+.album-error {
+  margin: 0;
+  font: var(--type-caption);
+  color: var(--danger);
+  white-space: pre-wrap;
 }
 </style>
