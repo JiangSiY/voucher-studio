@@ -1,0 +1,8 @@
+     k        count(*)
+------------  --------
+biz_types            0
+parties              0
+desc_long_20         0
+   m     count(*)
+-------  --------
+2026-10       131

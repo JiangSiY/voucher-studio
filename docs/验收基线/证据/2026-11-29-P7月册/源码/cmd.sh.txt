@@ -1,0 +1,4 @@
+#!/bin/bash
+# c <命令名> '<json>'  —— 已登录会话的薄封装
+c() { curl -s -b /tmp/p7acc/cookies.txt -H 'content-type: application/json' \
+        -d "${2:-{\}}" "http://127.0.0.1:8891/api/cmd/$1"; echo; }

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""量 PDF 页面的实际留白：把页面渲成 PNG 后，找每行/每列非白像素的边界。
+
+用法：measure_margin.py <png> [--label 名称]
+输出：页面像素尺寸、内容左边界、右边界、上边界、下边界，以及与左右页边距的换算（mm）。
+判据：像素密度按 A4 = 210×297mm 折算，scale 由调用方保证页面满幅渲染。
+"""
+import sys
+from PIL import Image
+
+path = sys.argv[1]
+label = sys.argv[2] if len(sys.argv) > 2 else path
+im = Image.open(path).convert("L")
+w, h = im.size
+px = im.load()
+# 阈值：非白 = 灰度 < 245（页脚灰字也算内容；整页背景全白）
+TH = 245
+left, right, top, bottom = None, None, None, None
+cols = [False] * w
+rows = [False] * h
+for y in range(h):
+    for x in range(w):
+        if px[x, y] < TH:
+            cols[x] = True
+            rows[y] = True
+for x in range(w):
+    if cols[x]:
+        left = x
+        break
+for x in range(w - 1, -1, -1):
+    if cols[x]:
+        right = x
+        break
+for y in range(h):
+    if rows[y]:
+        top = y
+        break
+for y in range(h - 1, -1, -1):
+    if rows[y]:
+        bottom = y
+        break
+
+# A4：宽 210mm 对应 w 像素
+mm_per_px = 210.0 / w
+print(f"{label}: {w}x{h}px")
+print(f"  内容左边界 {left}px = {left * mm_per_px:.2f}mm（左边距）")
+print(f"  内容右边界 {right}px → 右侧留白 {(w - 1 - right) * mm_per_px:.2f}mm")
+print(f"  上边界 {top}px = {top * mm_per_px:.2f}mm；下边界 {bottom}px → 底部留白 {(h - 1 - bottom) * mm_per_px:.2f}mm")

@@ -1,0 +1,14 @@
+0|id|INTEGER|0||1
+1|voucher_id|INTEGER|1||0
+2|file_name|TEXT|1||0
+3|file_path|TEXT|1||0
+4|file_hash|TEXT|1||0
+5|file_size|INTEGER|1|0|0
+6|mime_type|TEXT|1|'application/octet-stream'|0
+7|ocr_status|TEXT|1|'pending'|0
+8|ocr_text|TEXT|0||0
+9|enhanced_path|TEXT|0||0
+10|enhanced_source|TEXT|1|'unknown'|0
+11|created_at|TEXT|1||0
+12|is_pdf|BOOLEAN|1|0|0
+13|page_count|INTEGER|0||0
