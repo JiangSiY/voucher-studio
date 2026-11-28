@@ -61,11 +61,20 @@ const CAPTION_PT: f32 = 9.0;
 const AMOUNT_PT: f32 = 11.0;
 
 /// 明细表列宽（可用宽 = 210 - 18 - 10 = 182mm）
+///
+/// 金额列 26mm：`80,000.00元` 在 11pt 下约 21.4mm，右对齐后需要整列装得下才不会向左
+/// 溢出压住对方名（t116 真数据实测：18mm 时 2026-10 有 16 张凭证可见叠字）。
+/// 这 8mm 从摘要列挪（摘要本来就折两行，最不缺宽度）；对方列同步 28→36mm，
+/// 让 8 字中文名（约 33.9mm）不被截断。四列合计仍 182mm。
 const DCOL_DATE: f32 = 28.0;
 const DCOL_NO: f32 = 34.0;
-const DCOL_DESC: f32 = 74.0;
-const DCOL_PARTY: f32 = 28.0;
-const DCOL_AMOUNT: f32 = 18.0;
+const DCOL_DESC: f32 = 58.0;
+const DCOL_PARTY: f32 = 36.0;
+const DCOL_AMOUNT: f32 = 26.0;
+
+/// 明细表列宽合计必须正好填满可用宽 182mm（少了右侧留空、多了溢出到页边）。
+#[cfg(test)]
+const _: () = assert!(DCOL_DATE + DCOL_NO + DCOL_DESC + DCOL_PARTY + DCOL_AMOUNT == 182.0);
 
 /// 汇总表列宽
 const SCOL_NAME: f32 = 106.0;
@@ -78,10 +87,18 @@ pub const ALBUM_JPEG_QUALITY: u8 = 80;
 
 /// 压缩后 / 源文件 的字节比（只对长边超过 [`ALBUM_JPEG_TARGET_LONG_EDGE`] 的图生效）。
 ///
-/// 标定样本：2026-11-28 P7a-② 实测的一张 1216×2688 手机照片，源文件 406,679 B，
-/// 缩到 1600 长边、q80 重编码后约 95,400 B（≈0.235）。换编码库、改质量或长边上限、
-/// 或者附件构成从「手机照片」明显变成「扫描件/截图」时，都要重新采样标定。
-const IMAGE_SHRINK_RATIO: f64 = 0.235;
+/// **标定样本（2026-11-29，真实 2026-10 月）**：129 张图片附件，源文件合计 47,461,775 B，
+/// 其中长边 >1600 的 124 张（46,865,270 B）、≤1600 的 5 张（596,505 B，原字节直嵌）。
+/// 同月整册实测 14,224,251 B / 39 页（134 张凭证明细 5 页 + 附件 33 页 + 封面）；
+/// 扣掉 6 个文本页（`TEXT_PAGE_BYTES`）与 5 张小图原字节，按本函数公式反解得
+/// `(14,224,251 − 18,000 − 596,505) / 46,865,270 = 0.2904`，取 **0.29**（略保守）。
+/// 整册/源文件毛比是 0.2997；两者差在「小图按原字节嵌入」这一项，不要混用。
+///
+/// 重标算法：①同一月真数据产一本 shrink 册子，记 `bytes` 与页数；②SQL 取该月
+/// `count/sum(file_size)`，按长边 1600 分成大/小两堆；③`ratio = (bytes − 文本页×3000
+/// − 小图字节) / 大图字节`。换编码库、改 q80/1600 任一参数、或附件构成明显变化
+/// （手机照片 ↔ 扫描件/截图）都要重跑一次。
+const IMAGE_SHRINK_RATIO: f64 = 0.29;
 
 /// 文本页（封面/汇总/明细）平均字节。
 ///
@@ -715,7 +732,18 @@ fn fit_one_line(s: &str, pt: f32, cap_mm: f32) -> String {
     let (first, rest) = wrap_two_lines(s, pt, cap_mm);
     match rest {
         None => first,
-        Some(_) => format!("{first}…"),
+        Some(_) => {
+            // 截断要连省略号一起算：`wrap_two_lines` 返回的首行已占满列宽，再补「…」
+            // 就比列宽多出 1 个字宽，会压进下一列（t116 金额溢出的同类问题）。
+            let ellipsis_mm = pt * 0.3528;
+            let keep = chars_for_width(s, pt, (cap_mm - ellipsis_mm).max(0.0));
+            if keep == 0 {
+                "…".to_string()
+            } else {
+                let head: String = s.chars().take(keep).collect();
+                format!("{head}…")
+            }
+        }
     }
 }
 
@@ -1568,4 +1596,58 @@ fn album_font(doc: &mut PdfDocument) -> Result<PdfFontHandle> {
     Err(CoreError::Invalid(format!(
         "未找到可用的系统中文字体（{last_err}）"
     )))
+}
+
+#[cfg(test)]
+// 这三条断言故意针对编译期常量：列宽一旦被改窄，测试期就要立刻红（t116 溢出缺陷）。
+#[allow(clippy::assertions_on_constants)]
+mod column_tests {
+    use super::*;
+
+    /// 11pt 下的最坏金额串宽度（实测口径：数字约 0.5em = 1.94mm/位，逗号更窄，
+    /// CJK「元」1em = 3.88mm）。`80,000.00元` ≈ 21.4mm；`999,999.99元` ≈ 22.3mm。
+    const WORST_AMOUNT_MM: f32 = 22.3;
+
+    #[test]
+    fn amount_column_fits_worst_amount_without_overflow() {
+        assert!(
+            DCOL_AMOUNT >= 24.0,
+            "金额列 {DCOL_AMOUNT}mm 小于 24mm，右对齐会让 5–6 位数金额向左溢出压住对方名（t116 缺陷）"
+        );
+        assert!(
+            DCOL_AMOUNT > WORST_AMOUNT_MM,
+            "金额列 {DCOL_AMOUNT}mm 装不下最坏金额 {WORST_AMOUNT_MM}mm"
+        );
+    }
+
+    #[test]
+    fn party_column_keeps_eight_chinese_chars_before_truncating() {
+        // 8 字中文 = 8em = 8 × 4.233mm ≈ 33.9mm；fit_one_line 用列宽 − 2mm
+        assert!(
+            DCOL_PARTY - 2.0 >= 33.9,
+            "对方列 {}mm 会在 8 字名（33.9mm）处截断",
+            DCOL_PARTY
+        );
+    }
+
+    #[test]
+    fn ellipsis_never_exceeds_the_column_cap() {
+        let cap = DCOL_PARTY - 2.0;
+        let out = fit_one_line("中国人民财产保险股份有限公司河北省", BODY_PT, cap);
+        assert!(out.ends_with('…'), "长名应截断并带省略号：{out}");
+        assert_eq!(
+            chars_for_width(&out, BODY_PT, cap),
+            out.chars().count(),
+            "截断后（含省略号）仍超出 {cap}mm 列宽：{out}"
+        );
+    }
+
+    #[test]
+    fn detail_columns_fill_the_content_width_exactly() {
+        let sum = DCOL_DATE + DCOL_NO + DCOL_DESC + DCOL_PARTY + DCOL_AMOUNT;
+        assert!(
+            (sum - 182.0).abs() < f32::EPSILON,
+            "列宽合计 {sum}mm ≠ 182mm"
+        );
+    }
 }
