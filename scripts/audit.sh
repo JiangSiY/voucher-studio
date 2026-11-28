@@ -202,6 +202,27 @@ else
   fi
 fi
 
+# README 顶部的前端锚点也必须与清单1 一致：只比两个文档里的数字，
+# 不看 vitest 实测——所以没装 node_modules 时这条照样生效（清单1 是前端计数的单一数据源，README 是门面）。
+# 两边都取「首个匹配 + head -1」，历史节里的旧数字（423/430/431…）不会参与。
+FE_README=$(grep -oE '前端[^*]*\*\*[0-9]+ 文件 [0-9]+ 用例\*\*' README.md | head -1 || echo "")
+if [ -z "${FE_README}" ]; then
+  count_fail "README 找不到前端口径锚点「前端 **N 文件 M 用例**」——README 与清单1 的计数一致性无法核对，按漂移处理"
+  printf '         怎么改：在 README.md 顶部注记写「前端 **%s 文件 %s 用例**」（与清单1 首个锚点一致）\n' "${FE_FILES}" "${FE_TESTS}"
+elif [ -z "${FE_DOC}" ]; then
+  # 清单1 缺锚点时上面那条已按实测/FE_MEASURED 处理过，这里只提示无法比对，不重复记一次失败。
+  warn "README 有前端锚点（${FE_README}），但清单1 首个锚点缺失，无法比对（见上一条）"
+else
+  RD_F=$(echo "${FE_README}" | grep -oE '[0-9]+ 文件' | grep -oE '[0-9]+')
+  RD_T=$(echo "${FE_README}" | grep -oE '[0-9]+ 用例' | grep -oE '[0-9]+')
+  if [ "${RD_F}" = "${DOC_F}" ] && [ "${RD_T}" = "${DOC_T}" ]; then
+    ok "README 与清单1 的前端用例数一致（${RD_F} 文件 ${RD_T} 用例）"
+  else
+    count_fail "README 写 ${RD_F} 文件 ${RD_T} 用例，清单1 写 ${DOC_F} 文件 ${DOC_T} 用例——两处必须逐字一致"
+    printf '         怎么改：把 README.md 首个「前端 **N 文件 M 用例**」改成与清单1 一致的「前端 **%s 文件 %s 用例**」；改完重跑 audit\n' "${DOC_F}" "${DOC_T}"
+  fi
+fi
+
 # ---------- 4. 生产代码危险模式 ----------
 section "4. 生产代码危险模式（Rust）"
 
