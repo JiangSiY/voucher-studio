@@ -105,6 +105,19 @@ struct BlockingOcrMock {
     port: u16,
     arrived: std::sync::Arc<std::sync::atomic::AtomicBool>,
     release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 收到请求的那一刻发一次信号：等待方用 `recv_timeout` 等「真的到了」，
+    /// 不用固定 sleep 猜时间
+    arrived_rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl BlockingOcrMock {
+    /// 等到 mock 真收到请求（不是睡固定时长）
+    fn wait_arrived(&self, budget: std::time::Duration) -> bool {
+        matches!(
+            self.arrived_rx.recv_timeout(budget),
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        )
+    }
 }
 
 impl BlockingOcrMock {
@@ -118,6 +131,7 @@ impl BlockingOcrMock {
         let arrived = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
         let (a, r) = (arrived.clone(), release.clone());
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
 
         std::thread::spawn(move || {
             if let Ok((mut sock, _)) = listener.accept() {
@@ -148,6 +162,7 @@ impl BlockingOcrMock {
                     }
                 }
                 a.store(true, Ordering::SeqCst);
+                let _ = arrived_tx.send(());
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 while !r.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -165,6 +180,7 @@ impl BlockingOcrMock {
             port,
             arrived,
             release,
+            arrived_rx,
         }
     }
 }
@@ -178,6 +194,11 @@ impl BlockingOcrMock {
 ///
 /// 为什么用云端引擎而不是本地 ONNX：不需要 16MB 模型、耗时确定（本地识别耗时随图大小与
 /// 机器浮动，不适合卡时间窗）。结构式守卫见 `db_resilience.rs::ocr_inference_must_not_hold_db_lock`。
+/// 等待 mock 收到请求的预算。故意给到 30s：首次走云端 OCR 要建 HTTP 客户端（native
+/// 证书 + macOS 代理探测，实测冷启动 4–7s），10s 预算在并行跑整仓时会被挤红（#99 同类）。
+/// 慢的那一段靠下面的 warm-up 挪到测量窗之外，预算只是兜底，不是用来掩盖慢。
+const OCR_ARRIVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[test]
 fn ocr_inference_does_not_hold_db_lock() -> Result<()> {
     use std::sync::atomic::Ordering;
@@ -189,32 +210,67 @@ fn ocr_inference_does_not_hold_db_lock() -> Result<()> {
     let imported = ingestion::import_images(&ctx, std::slice::from_ref(&img), None, false)?;
     let att_id = imported.vouchers[0].attachment.id;
 
+    // Warm-up：先用一个「立刻放行」的 mock 完整跑一次，把「首次 HTTP 客户端初始化」
+    // 这段一次性成本（native 证书 + macOS 代理探测，实测 4–7s）付在测量窗外面；
+    // 否则冷启动全压在预算里，机器一忙就假红。
+    let warm_at = Instant::now();
+    let warm = BlockingOcrMock::start("warm 识别结果");
+    warm.release.store(true, Ordering::SeqCst);
+    let warm_cfg = {
+        let mut cfg = ctx.config();
+        cfg.ocr.engine = "cloud".into();
+        // 用「自建通用协议」跑 mock（deepseek 协议要求 API Key，本测试不涉及鉴权）
+        cfg.ocr.provider = "custom".into();
+        cfg.ocr.api_url = format!("http://127.0.0.1:{}/ocr", warm.port);
+        cfg.ocr.enabled = true;
+        cfg.ocr.model = "mock".into();
+        cfg
+    };
+    ctx.set_config(warm_cfg)?;
+    let _ = ocr::run_for_attachment(&ctx, att_id)?;
+    assert!(warm.arrived.load(Ordering::SeqCst), "warm-up 应到达 mock");
+
+    // 清缓存并把附件退回待识别，保证下面这一枪真的再走一次云端推理
+    ctx.db.with_conn(|conn| {
+        conn.execute("DELETE FROM ocr_cache", [])?;
+        voucher_core::db::repos::attachment_repo::set_ocr(conn, att_id, OcrStatus::Pending, None)
+    })?;
+
     let mock = BlockingOcrMock::start("mock 识别结果");
     let mut cfg = ctx.config();
     cfg.ocr.engine = "cloud".into();
-    // 用「自建通用协议」跑 mock（deepseek 协议要求 API Key，本测试不涉及鉴权）
     cfg.ocr.provider = "custom".into();
     cfg.ocr.api_url = format!("http://127.0.0.1:{}/ocr", mock.port);
     cfg.ocr.enabled = true;
     cfg.ocr.model = "mock".into();
     ctx.set_config(cfg)?;
 
+    let measured = Instant::now();
     std::thread::scope(|s| {
         let ocr_thread = s.spawn(|| ocr::run_for_attachment(&ctx, att_id));
 
-        // 等 mock 收到请求 = 推理已进入
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !mock.arrived.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "mock 未在 10s 内收到 OCR 请求");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // 等 mock 收到请求 = 推理已进入（等到真的到达，不靠固定 sleep）
+        assert!(
+            mock.wait_arrived(OCR_ARRIVAL_BUDGET),
+            "mock 未在 {:?} 内收到 OCR 请求（预算 {:?}；warm-up 之后正常应 <50ms）",
+            OCR_ARRIVAL_BUDGET,
+            OCR_ARRIVAL_BUDGET
+        );
 
         // 推理进行中：取 DB 连接必须立刻成功（先放行 mock，保证断言失败也不挂死）
+        let arrived = measured.elapsed();
         let t0 = Instant::now();
         let probe = ctx.db.with_conn(|_| Ok(()));
         let held = t0.elapsed();
         mock.release.store(true, Ordering::SeqCst);
         probe?;
+        eprintln!(
+            "[ocr_flow] warm-up={:?} 到达 mock={:?} 取连接={:?} 预算={:?}",
+            warm_at.elapsed(),
+            arrived,
+            held,
+            OCR_ARRIVAL_BUDGET
+        );
         assert!(
             held < Duration::from_millis(500),
             "OCR 推理期间取 DB 连接被阻塞了 {held:?}——推理不得持锁"
