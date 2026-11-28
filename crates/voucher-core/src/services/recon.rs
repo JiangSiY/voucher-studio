@@ -280,8 +280,8 @@ pub fn compare_csv(
     }
 
     let scope_note = format!(
-        "本次只比{}层（键 = {}）。CSV 只覆盖一段时，软件侧多出来的行可能只是「不在本次范围」，\
-         红只表示本次 CSV 与软件的差集，不等于台账漏记；凭证层请用 ledger_check。",
+        "本次只比{}层（按台账{}配对）。CSV 只覆盖一段时，软件侧多出来的行可能只是「不在本次范围」，\
+         所以『红』只代表本次差集，不等于台账漏记。要对凭证，请把上面的域切到『凭证』。",
         scope.label(),
         scope.key_label()
     );
@@ -295,7 +295,8 @@ pub fn compare_csv(
                 item.color = "gray".into();
                 item.reason = "no_ref_column".into();
                 item.message = format!(
-                    "这份 CSV 没有编号列（表头：{}），先修导出脚本；本批全部记为无法比对。",
+                    "这份 CSV 没有编号列（表头：{}），没法配对；请按模板重新导出（带上编号列）后再对，\
+                     本批全部记为无法比对。",
                     header.join(",")
                 );
                 item
@@ -370,7 +371,7 @@ pub fn compare_csv(
                 item.color = "red".into();
                 item.reason = "ledger_only".into();
                 item.message = format!(
-                    "台账有、软件无：{}「{}」在软件{}表里找不到对应行。",
+                    "台账有、软件无：{}「{}」在软件里找不到对应的{}。",
                     scope.key_label(),
                     row.ledger_ref,
                     scope.label()
@@ -406,7 +407,8 @@ pub fn compare_csv(
         };
         fill_software(&mut item, sw);
         item.message = format!(
-            "软件{}没有{}（id={}），无法比对；先在界面上补号再去台账核对。",
+            "软件里的这张{}还没登记台账{}（内部编号 {}），没法配对；\
+             先在上面点『先预演』补号，再去台账核对。",
             scope.label(),
             scope.key_label(),
             sw.id
@@ -526,7 +528,7 @@ fn compare_row(row: &LedgerRow, sw: &SoftwareRow, layout: Layout, tolerance: i64
             Some(l) => {
                 if sw.party_names.is_empty() {
                     notes.push(format!(
-                        "软件侧往来名称查不到（party_code={}），未比对方",
+                        "软件侧找不到这个往来对象（编码 {}），未比对方",
                         sw.party_display.as_deref().unwrap_or("")
                     ));
                 } else if !party_matches(l, &sw.party_names) {
@@ -610,7 +612,7 @@ fn load_documents(conn: &Connection) -> Result<(Vec<SoftwareRow>, HashMap<String
             Some(k) => {
                 if keyed.insert(k.clone(), sw).is_some() {
                     return Err(CoreError::Invalid(format!(
-                        "软件单据侧台账单据号重复：{k}（本不该发生：documents.ledger_no 有部分唯一索引）"
+                        "软件单据侧台账单据号重复：{k}（数据异常，正常不会发生；请联系维护人员）"
                     )));
                 }
             }
@@ -657,7 +659,7 @@ fn load_payments(conn: &Connection) -> Result<(Vec<SoftwareRow>, HashMap<String,
             Some(k) => {
                 if keyed.insert(k.clone(), sw).is_some() {
                     return Err(CoreError::Invalid(format!(
-                        "软件流水侧流水序号重复：{k}（本不该发生：payments.ledger_seq 有部分唯一索引）"
+                        "软件流水侧流水序号重复：{k}（数据异常，正常不会发生；请联系维护人员）"
                     )));
                 }
             }
@@ -774,6 +776,7 @@ pub fn claim_ledger_keys_from_wps_index(conn: &Connection, scope: Scope) -> Resu
         Scope::Document => ("documents", "ledger_no", SHEET_DOCUMENTS),
         Scope::Payment => ("payments", "ledger_seq", SHEET_PAYMENTS),
     };
+    let key_label = scope.key_label();
 
     // 事务：调用方可能已在事务里（测试/上层编排），那就跟着走，不嵌套。
     let own_tx = conn.is_autocommit();
@@ -828,7 +831,8 @@ pub fn claim_ledger_keys_from_wps_index(conn: &Connection, scope: Scope) -> Resu
                         target: target.clone(),
                         holder: None,
                         reason: format!(
-                            "已有台账单号 {existing}，WPS 侧给出 {target}，未覆盖，请人工确认"
+                            "已有台账{key_label} {existing}，这次 WPS 给出的编号是 {target}；\
+                             保留原号、未覆盖，请人工确认该用哪一个。"
                         ),
                     });
                 }
@@ -849,7 +853,9 @@ pub fn claim_ledger_keys_from_wps_index(conn: &Connection, scope: Scope) -> Resu
                             current: None,
                             target: target.clone(),
                             holder: Some(holder.clone()),
-                            reason: format!("台账单号 {target} 已被 {holder} 认领，未覆盖"),
+                            reason: format!(
+                                "台账{key_label} {target} 已被另一行（内部编号 {holder}）占用，未覆盖。"
+                            ),
                         });
                     } else {
                         conn.execute(

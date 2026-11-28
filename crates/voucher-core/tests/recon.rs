@@ -209,7 +209,7 @@ fn software_row_without_key_is_gray_not_red() {
     assert_eq!(report.red, 0);
     assert_eq!(report.gray, 1);
     assert_eq!(report.items[0].reason, "software_missing_key");
-    assert!(report.items[0].message.contains("没有单据号"));
+    assert!(report.items[0].message.contains("还没登记台账单据号"));
 }
 
 #[test]
