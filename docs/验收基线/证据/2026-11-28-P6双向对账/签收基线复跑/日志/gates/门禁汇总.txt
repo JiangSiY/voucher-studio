@@ -1,0 +1,25 @@
+t108 门禁实跑（P6 签收基线复跑） 2026-11-28T22:00:50+0800
+HEAD: 6fad858487f23aa84fe4a44fe2faed1cb35295b0 (docs: P7a 打印册子只读侦察——现有链路/PDF 方式/按月缺口（t107）)
+签收基线 87161f3 与本树差异（应只有 docs）：
+ ...06\214\345\255\220-\344\276\246\345\257\237.md" | 128 +++++++++++++++++++++
+ .../README.md"                                     |  22 +++-
+ 3 files changed, 162 insertions(+), 2 deletions(-)
+工作树: 0 个改动
+
+frontend-typecheck         exit=0     3s  fe-typecheck.txt
+frontend-lint              exit=0     2s  fe-lint.txt
+frontend-format            exit=0    14s  fe-format.txt
+frontend-test              exit=0     6s  fe-test.txt
+frontend-build             exit=0     1s  fe-build.txt
+cargo-fmt                  exit=0     1s  fmt.txt
+cargo-clippy               exit=0     0s  clippy.txt
+cargo-test                 exit=0   140s  test-workspace.txt
+cargo-test-ci              exit=0    90s  test-workspace-ci.txt
+guards-selftest            exit=0     1s  guards-selftest.txt
+guards-layering            exit=0     0s  guards-layering.txt
+guards-platform            exit=0    18s  guards-platform.txt
+guards-web                 exit=0     0s  guards-web.txt
+audit-fast                 exit=0    25s  audit-fast.txt
+
+=== 汇总（exit 非 0 的门） ===
+（全部 exit 0）

@@ -1,0 +1,1206 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/main.rs (target/debug/deps/center_server-e12580b520afd319)
+
+running 27 tests
+test auth::tests::lock_expires_after_window ... ok
+test auth::tests::guard_locks_after_five_failures ... ok
+test auth::tests::login_key_is_ip_and_username ... ok
+test auth::tests::different_keys_do_not_share_counter ... ok
+test auth::tests::success_clears_counter ... ok
+test events::tests::publish_without_subscriber_is_ignored ... ok
+test events::tests::subscriber_receives_event ... ok
+test http::tests::json_response_is_boxed_and_serialized ... ok
+test jobs::tests::budget_stops_at_limit ... ok
+test http::tests::sse_response_sets_event_stream_headers ... ok
+test jobs::tests::master_patrol_warns_duplicate_projects_and_broadcasts ... ok
+test jobs::tests::scan_due_is_daily_2200_and_at_most_once ... ok
+test jobs::tests::backup_failure_notifies_and_does_not_panic ... ok
+test jobs::tests::last_scan_date_survives_process_restart ... ok
+test jobs::tests::backup_tick_respects_auto_disabled ... ok
+test jobs::tests::backup_tick_runs_when_due_and_writes_logbook_and_event ... ok
+test sse::tests::client_disconnect_drops_body_without_panic ... ok
+test sse::tests::encodes_progress_event_with_name_and_json ... ok
+test sse::tests::event_name_cannot_inject_newlines ... ok
+test sse::tests::stream_yields_event_then_heartbeat ... ok
+test jobs::tests::scan_tick_closed_is_zero_queries_and_logged ... ok
+test jobs::tests::scan_tick_budget_exceeded_stops_and_logs_counts ... ok
+test jobs::tests::scan_tick_failure_marks_day_stopped ... ok
+test jobs::tests::scan_tick_open_but_not_wired_is_zero_queries_and_logged ... ok
+test http::tests::sse_endpoint_smoke_over_ephemeral_port ... ok
+test auth::tests::full_login_rejects_correct_password_while_locked ... ok
+test auth::tests::full_login_success_resets_failures ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.39s
+
+     Running unittests src/lib.rs (target/debug/deps/voucher_api-d186096077273de9)
+
+running 8 tests
+test progress::tests::percent_is_clamped_and_counts_are_safe ... ok
+test progress::tests::sink_receives_events_and_clear_is_safe ... ok
+test wps_status::tests::error_code_keeps_only_the_stable_prefix ... ok
+test wps_status::tests::utc_z_accepts_all_local_storage_shapes ... ok
+test wps_status::tests::source_never_builds_a_wps_client ... ok
+test wps_p2_web::tests::status_reports_closed_reason_or_open_source ... ok
+test wps_p2_web::tests::valid_signed_grant_opens_gate_with_real_tables ... ok
+test wps_p2_web::tests::missing_or_invalid_grant_stays_closed ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/command_coverage.rs (target/debug/deps/command_coverage-1be718b3fcb27e18)
+
+running 1 test
+test every_frontend_command_has_a_dispatch_arm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/export_filter.rs (target/debug/deps/export_filter-1f23de78ee7e9c7e)
+
+running 6 tests
+test selected_ids_are_intersected_with_filter ... ok
+test status_multi_select_exports_only_matching_statuses ... ok
+test date_range_exports_only_matching_days_and_keeps_bare_voucher ... ok
+test dispatch_accepts_filter_without_voucher_ids ... ok
+test attachment_dimension_both_directions ... ok
+test exported_dimension_never_and_any ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running tests/master_data.rs (target/debug/deps/master_data-ae99dcd7a0f48be2)
+
+running 3 tests
+test unknown_doc_kind_is_rejected_by_whitelist ... ok
+test doc_kind_list_exposes_all_four_tables ... ok
+test counterparty_and_project_lifecycle_and_dry_run ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/p1_commands.rs (target/debug/deps/p1_commands-9c039066c1586c49)
+
+running 13 tests
+test document_payment_settlement_roundtrip ... ok
+test bad_input_maps_to_invalid_not_db_error ... ok
+test document_update_adj_changes_only_adj_with_three_args ... ok
+test document_status_bulk_returns_statuses_and_missing ... ok
+test payment_original_no_round_trips_through_commands ... ok
+test party_and_project_create_take_next_codes ... ok
+test project_master_create_and_update_roundtrip_p4_fields ... ok
+test project_master_list_carries_p4_nine_fields ... ok
+test project_master_list_carries_share_ratio_for_meter_entry ... ok
+test project_master_list_defaults_share_ratio_to_zero_not_null ... ok
+test project_master_update_partial_keeps_has_storage_and_defaulted_columns ... ok
+test seed_apply_is_idempotent_and_master_data_is_preloaded ... ok
+test document_status_bulk_beyond_500_keeps_late_rows_correct ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.19s
+
+     Running tests/p2_commands.rs (target/debug/deps/p2_commands-0bfe1c56a6ad0599)
+
+running 12 tests
+test party_category_list_exposes_backend_taxonomy ... ok
+test biz_type_list_exposes_backend_whitelist ... ok
+test meter_period_reads_view_after_p3 ... ok
+test counterparty_arap_filters_by_category ... ok
+test payment_list_filters_by_voucher_id ... ok
+test document_list_filters_by_voucher_id ... ok
+test arap_row_carries_category_label_consistent_with_code ... ok
+test counterparty_arap_reports_unsettled_and_totals_agree ... ok
+test project_pl_excludes_electricity_and_reports_gross_profit ... ok
+test project_type_list_exposes_backend_taxonomy ... ok
+test project_pl_filters_by_type_code_and_excludes_other_types ... ok
+test station_cash_reports_electricity_gap_and_leaves_payback_null ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+
+     Running tests/p3_commands.rs (target/debug/deps/p3_commands-886b077ad2c18557)
+
+running 21 tests
+test meter_period_list_accepts_single_month_and_nested_period ... ok
+test creating_meter_without_project_is_invalid ... ok
+test creating_reading_without_values_is_invalid_not_zero_amount ... ok
+test meter_list_exposes_reading_count_and_last_period ... ok
+test meter_create_and_list_filter_by_project_and_status ... ok
+test invalid_period_is_invalid_args_and_writes_nothing ... ok
+test meter_period_list_returns_view_values_for_from_to_window ... ok
+test deleting_reading_removes_its_document ... ok
+test meter_update_keeps_untouched_fields_and_deactivate_only_flips_status ... ok
+test note_only_upsert_succeeds_on_settled_reading ... ok
+test note_only_upsert_on_unknown_meter_is_not_found_and_writes_nothing ... ok
+test note_only_upsert_keeps_amount_on_unsettled_reading ... ok
+test reading_list_window_excludes_rows_outside_range ... ok
+test reading_list_does_not_leak_across_projects ... ok
+test reading_list_filters_by_meter_project_and_period ... ok
+test reading_list_over_limit_reports_service_message_verbatim ... ok
+test reading_upsert_opens_electricity_document_and_matches_view ... ok
+test reading_upsert_updates_existing_row_in_place ... ok
+test upsert_without_party_code_is_invalid_and_writes_nothing ... ok
+test snapshot_override_keys_are_rejected ... ok
+test settled_reading_rejects_amount_change_even_with_note ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
+     Running tests/p5_commands.rs (target/debug/deps/p5_commands-690a355e6f936fc9)
+
+running 10 tests
+test filter_defaults_to_full_list_when_absent ... ok
+test filter_limit_is_ignored_and_bad_filter_is_invalid_args ... ok
+test ids_intersect_filter_keeps_only_filtered_rows ... ok
+test biz_type_list_exposes_roles_and_labels ... ok
+test ids_outside_filter_are_invalid_args_not_silently_dropped ... ok
+test paste_render_outputs_tsv_for_both_tables ... ok
+test filter_narrows_rows_before_rendering ... ok
+test paste_render_rejects_oversized_or_empty_ids ... ok
+test paste_render_withholds_tsv_when_a_row_has_control_chars ... ok
+test payment_filter_applies_to_t2 ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests/p6_commands.rs (target/debug/deps/p6_commands-18418beee3524e29)
+
+running 11 tests
+test recon_compare_document_scope_reports_all_four_colors ... ok
+test recon_compare_missing_csv_is_not_found ... ok
+test document_update_clears_or_keeps_ledger_no_explicitly ... ok
+test recon_claim_backfills_ledger_no_from_wps_index ... ok
+test recon_claim_reports_conflicts_with_current_and_target ... ok
+test recon_claim_payment_scope_backfills_ledger_seq ... ok
+test recon_compare_output_matches_service_layer_verbatim ... ok
+test recon_claim_dry_run_reports_counts_without_touching_any_row ... ok
+test recon_compare_payment_scope_compares_ledger_seq ... ok
+test recon_compare_requires_csv_path_and_scope ... ok
+test recon_compare_tolerance_defaults_to_zero_and_one_cent_flips_to_green ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+
+     Running tests/voucher_list_attachment.rs (target/debug/deps/voucher_list_attachment-e11634c077ccb4ed)
+
+running 2 tests
+test has_attachment_serializes_camel_case_and_defaults_false ... ok
+test booked_false_with_attachment_is_one_and_without_is_two ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/voucher_list_doc_kind.rs (target/debug/deps/voucher_list_doc_kind-e6fd4022eeaf7a21)
+
+running 3 tests
+test explain_query_plan_has_no_temp_btree ... ok
+test invalid_doc_kind_is_rejected_with_available_values ... ok
+test doc_kind_is_derived_and_filters_rows_total_and_meta_consistently ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/voucher_list_group.rs (target/debug/deps/voucher_list_group-76660ba846ce231e)
+
+running 6 tests
+test explain_group_query_has_no_full_table_temp_btree ... ok
+test invalid_sort_and_group_are_rejected_with_available_values ... ok
+test biz_fields_batch_matches_single_and_rejects_over_500 ... ok
+test no_group_keeps_legacy_sql_and_does_not_return_groups ... ok
+test grouped_pages_are_contiguous_and_totals_are_consistent ... ok
+test sort_whitelist_covers_columns_and_keeps_amount_nulls_last ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+     Running tests/wps_status.rs (target/debug/deps/wps_status-4a3b41087e37d202)
+
+running 6 tests
+test command_source_has_no_network_or_credential_symbols ... ok
+test empty_database_returns_zeroed_status ... ok
+test legacy_plus_zero_offset_is_normalized_to_z ... ok
+test dispatch_exposes_the_camel_case_command ... ok
+test seeded_rows_are_counted_listed_and_timestamps_are_z ... ok
+test pending_items_are_capped_at_twenty_but_counts_are_not ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running unittests src/main.rs (target/debug/deps/voucher_cli-b51f786ea889579a)
+
+running 4 tests
+test stats_tests::date_like_detection_is_shape_only ... ok
+test stats_tests::stats_ignore_fields_outside_the_grant ... ok
+test stats_tests::stats_report_types_and_never_values ... ok
+test w2_dry_run_source_tests::dry_run_command_path_has_no_real_network_symbols ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/db_path_guard.rs (target/debug/deps/db_path_guard-f113682c50606099)
+
+running 4 tests
+test list_pending_refuses_a_missing_db_without_creating_dirs ... ok
+test import_ledger_refuses_a_missing_db_and_creates_nothing ... ok
+test list_pending_still_reads_an_existing_database ... ok
+test import_ledger_output_carries_the_database_path ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests/p2_longterm_cli.rs (target/debug/deps/p2_longterm_cli-10a80b2620d21784)
+
+running 4 tests
+test run_mode_without_token_file_fails_with_explicit_message ... ok
+test missing_token_file_reports_credentials_error_and_keeps_no_state_db ... ok
+test check_mode_prints_contract_without_creating_state_db ... ok
+test cursor_and_page_flags_are_rejected ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/p2_read_cli.rs (target/debug/deps/p2_read_cli-bf28c79b1f11292d)
+
+running 22 tests
+test read_real_endpoint_grant_with_offline_transport_is_refused ... ok
+test real_endpoint_check_reports_readiness_without_state_or_network ... ok
+test check_rejects_non_loopback_endpoint_before_any_network ... ok
+test check_accepts_valid_grant_and_writes_no_state ... ok
+test check_accepts_cursor_flag_without_touching_state ... ok
+test real_endpoint_rejects_empty_token_before_any_request ... ok
+test real_endpoint_requires_token_file ... ok
+test real_endpoint_requires_explicit_allow_flag ... ok
+test loopback_tls_to_closed_port_fails_locally_and_still_consumes_grant ... ok
+test scan_check_reports_spec_and_writes_no_state ... ok
+test scan_check_reports_declared_transport_binding ... ok
+test both_p2_commands_refuse_the_business_database_path ... ok
+test execute_offline_fails_closed_and_blocks_replay ... ok
+test scan_grant_declared_transport_must_match_cli ... ok
+test scan_grant_without_approved_file_id_is_refused ... ok
+test scan_grant_declared_transport_matching_passes_the_gate ... ok
+test scan_real_endpoint_grant_with_offline_transport_is_refused_before_consuming ... ok
+test scan_grant_with_invalid_transport_value_is_refused ... ok
+test scan_declared_subject_must_match_grant_and_is_labelled_declared ... ok
+test scan_rejects_external_cursor_before_reading_grant ... ok
+test scan_offline_execution_fails_closed_after_registering_run ... ok
+test scan_without_approved_subject_is_refused_at_check ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/p2_read_cli_https.rs (target/debug/deps/p2_read_cli_https-b83c7d153fc52e5c)
+
+running 2 tests
+test cli_check_does_not_consume_grant ... ok
+test cli_runs_one_legal_read_over_local_https_then_blocks_replay ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/restore_guard.rs (target/debug/deps/restore_guard-1d5481be6d84ac8c)
+
+running 6 tests
+test existing_pre_restore_backup_also_requires_the_flag ... ok
+test existing_database_without_flag_is_refused_and_left_untouched ... ok
+test fresh_target_keeps_the_old_behavior ... ok
+test empty_target_directory_also_keeps_the_old_behavior ... ok
+test zero_byte_database_is_treated_as_new ... ok
+test flag_moves_the_old_database_and_wal_into_pre_restore_backup ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+     Running tests/w2_create_dry_run.rs (target/debug/deps/w2_create_dry_run-98f6cc9a19bff3cc)
+
+running 16 tests
+test empty_records_is_a_usage_error_and_creates_no_db ... ok
+test allow_existing_db_never_creates_tables_when_schema_is_missing ... ok
+test malformed_json_is_a_usage_error ... ok
+test malformed_required_refs_shape_is_a_usage_error_and_creates_no_db ... ok
+test missing_db_or_input_flag_is_a_usage_error ... ok
+test existing_wal_database_is_refused_and_left_untouched ... ok
+test omitting_the_new_optional_fields_keeps_the_previous_output_shape ... ok
+test existing_delete_mode_database_runs_read_only_without_sidecars ... ok
+test existing_database_with_pending_journal_is_refused_without_side_effects ... ok
+test existing_non_empty_db_is_refused_without_flag_and_left_untouched ... ok
+test existing_database_reference_gate_still_works_through_read_only_store ... ok
+test valid_batch_is_accepted_and_writes_nothing ... ok
+test dedupe_only_sheet_is_rejected_but_still_exits_zero ... ok
+test missing_target_voucher_is_rejected_by_target_voucher_gate ... ok
+test allow_existing_db_reads_a_valid_database_without_writing ... ok
+test required_refs_pointing_at_missing_record_is_rejected_by_reference_gate ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+
+     Running unittests src/lib.rs (target/debug/deps/voucher_core-983dbb864e86e78d)
+
+running 348 tests
+test db::repos::dup_decision_repo::tests::normalize_pair_orders_ascending ... ok
+test db::unit_of_work::tests::nested_with_conn_returns_reentry_error_not_deadlock ... ok
+test db::unit_of_work::tests::poisoned_conn_lock_recovers_and_stays_usable ... ok
+test db::schema::tests::snapshot_created_for_existing_db_without_wps_tables ... ok
+test db::repos::period_repo::tests::lock_unlock_roundtrip ... ok
+test db::schema::tests::wps_schema_is_idempotent_and_preserves_data ... ok
+test db::schema::tests::snapshot_skipped_for_new_db ... ok
+test services::archive_migration::tests::target_name_keeps_original_extension ... ok
+test services::accounting::tests::posted_voucher_numbers_are_ji_prefixed_and_unique_per_voucher ... ok
+test services::accounting::tests::missing_category_mapping_is_reported_not_guessed ... ok
+test services::accounting::tests::accrual_groups_by_month_and_category ... ok
+test services::accounting::tests::receipt_groups_by_date_and_account_then_customer ... ok
+test services::accounting::tests::post_then_export_kis_csv_and_copy_sheet ... ok
+test services::backup::crypto::tests::aes_entry_decrypt_with_explicit_password ... ok
+test services::backup::crypto::tests::plaintext_options_no_encryption ... ok
+test services::backup::format::tests::attachments_set_hash_order_insensitive ... ok
+test services::backup::format::tests::cloud_parts_split_and_compose_roundtrip ... ok
+test services::backup::format::tests::snapshot_bundle_names_parse ... ok
+test services::backup::restore::tests::safe_rel_allows_normal_relative_paths ... ok
+test services::backup::restore::tests::safe_rel_rejects_absolute_paths ... ok
+test services::backup::restore::tests::safe_rel_rejects_windows_drive_and_traversal ... ok
+test services::backup::retention::tests::date_parsing_from_file_name ... ok
+test services::backup::retention::tests::gfs_empty ... ok
+test services::backup::retention::tests::gfs_keeps_daily_window_weekly_and_monthly ... ok
+test services::backup::retention::tests::gfs_zero_daily_zero_weekly ... ok
+test services::backup::retention::tests::unreadable_manifest_makes_gc_skip_bundles ... ok
+test services::backup::tests::sha256_is_stable ... ok
+test services::backup::webdav::tests::parse_backup_hrefs_decodes_percent_names ... ok
+test services::backup::webdav::tests::parse_backup_hrefs_filters_dirs_and_foreign_files ... ok
+test services::backup::webdav::tests::parse_backup_hrefs_matches_case_insensitive_tags ... ok
+test services::backup::webdav::tests::parse_backup_hrefs_non_ascii_no_panic ... ok
+test services::backup::webdav::tests::remote_name_whitelist_accepts_incremental_files ... ok
+test services::backup::webdav::tests::remote_name_whitelist_blocks_traversal ... ok
+test services::backup::webdav::tests::url_escape_and_percent_decode_roundtrip ... ok
+test services::backup::webdav::tests::validated_webdav_base_trims_trailing_slash ... ok
+test services::backup::webdav::tests::webdav_url_allows_loopback_http_and_https ... ok
+test services::backup::webdav::tests::webdav_url_rejects_bad_scheme_and_missing_scheme ... ok
+test services::backup::webdav::tests::webdav_url_rejects_plain_http_remote ... ok
+test services::backup::webdav::tests::webdav_url_rejects_userinfo_loopback_bypass ... ok
+test services::biz::tests::archive_name_switches_by_doc_type ... ok
+test services::accounting::tests::seed_writes_default_account_and_category_maps ... ok
+test services::archive_migration::tests::preview_lists_old_to_new_and_never_renames ... ok
+test services::biz::tests::invoice_reuses_archive_doc_without_invoice_number ... ok
+test services::biz::tests::contract_archive_name_sequences_per_project_date ... ok
+test services::biz::tests::contract_apply_refuses_existing_target_file ... ok
+test services::biz::tests::meter_archive_name_uses_month_and_amount ... ok
+test services::biz::tests::missing_required_covers_conditional_rules ... ok
+test services::biz::tests::load_returns_defaults_without_row ... ok
+test services::biz::tests::master_data_references_are_required_when_filled ... ok
+test services::crop::tests::enhanced_rel_convention ... ok
+test services::biz::tests::save_roundtrip_and_validate ... ok
+test services::dashboard::tests::prev_window_is_same_length_and_adjacent ... ok
+test services::dashboard::tests::prev_window_rejects_reversed_range ... ok
+test services::dashboard::tests::prev_window_single_day ... ok
+test services::dashboard::tests::window_where_builds_expected_clauses ... ok
+test services::dedup::tests::md5_is_stable ... ok
+test services::doc_kind::tests::doc_type_mapping_is_read_only_and_covers_legacy_values ... ok
+test services::doc_kind::tests::parse_rejects_unknown_and_accepts_only_seven ... ok
+test services::doc_kind::tests::seven_kinds_have_all_four_tables ... ok
+test services::dup_review::tests::clamp_high_pairs_panics_on_drift - should panic ... ok
+test services::dup_review::tests::clamp_high_pairs_passes_through_within_invariant ... ok
+test services::imaging::tests::ext_and_mime ... ok
+test services::biz::tests::seven_kinds_produce_formula_names ... ok
+test services::ledger_check::tests::amount_and_date_mismatch_are_reported ... ok
+test services::dashboard::tests::data_health_counts_each_dimension ... ok
+test services::ledger_check::tests::csv_without_ref_column_is_flagged ... ok
+test services::ledger_check::tests::matched_rows_pass ... ok
+test services::logbook::tests::appends_jsonl_and_reads_tail ... ok
+test services::ledger_check::tests::export_writes_bom_csv ... ok
+test services::ledger_check::tests::missing_and_orphan_are_reported ... ok
+test services::master_data::tests::counterparties_allow_same_name_but_require_remark ... ok
+test services::master_data::tests::deactivate_hides_from_new_candidates_but_keeps_history ... ok
+test services::master_data::tests::empty_reference_is_treated_as_unfilled ... ok
+test services::meters::tests::period_end_is_month_end ... ok
+test services::meters::tests::period_requires_yyyy_mm_with_real_month ... ok
+test services::naming::tests::archive_cash_name_matches_v5_formula ... ok
+test services::naming::tests::archive_contract_name_matches_h1_prime ... ok
+test services::naming::tests::archive_doc_name_matches_v5_formula ... ok
+test services::naming::tests::archive_doc_segment_follows_direction_not_doc_type_label ... ok
+test services::naming::tests::archive_meter_name_matches_v5_formula ... ok
+test services::naming::tests::archive_project_name_matches_v5_formula ... ok
+test services::naming::tests::preview_renders ... ok
+test services::naming::tests::validate_accepts_known_tokens ... ok
+test services::ocr::tests::cloud_api_url_requires_https_except_loopback ... ok
+test services::ocr::tests::deepseek_body_is_openai_vision_shaped ... ok
+test services::ocr::tests::extract_text_supports_common_shapes ... ok
+test services::ocr::tests::json_text_falls_back_to_fields ... ok
+test services::ocr::tests::parse_json_object_tolerates_fences_and_prose ... ok
+test services::ocr_check::tests::amount_case_reports_both_numbers_when_mismatched ... ok
+test services::ocr_check::tests::prefix_is_stripped_only_once_and_only_for_known_labels ... ok
+test services::ocr_fields::tests::amount_source_labeled_vs_unique ... ok
+test services::ocr_fields::tests::autofill_gate_matrix ... ok
+test services::ocr_fields::tests::compound_label_not_hijacked ... ok
+test services::ocr_fields::tests::counterparty_empty_when_no_merchant_either ... ok
+test services::ocr_fields::tests::counterparty_falls_back_to_invoice_seller ... ok
+test services::ocr_fields::tests::counterparty_falls_back_to_receipt_merchant ... ok
+test services::ocr_fields::tests::counterparty_label_beats_merchant_fallback ... ok
+test services::ocr_fields::tests::date_token_counter_handles_common_layouts ... ok
+test services::ocr_fields::tests::extract_validated_uppercase_cross_check ... ok
+test services::ocr_fields::tests::extracts_chinese_date ... ok
+test services::ocr_fields::tests::extracts_counterparty ... ok
+test services::ocr_fields::tests::extracts_iso_date ... ok
+test services::ocr_fields::tests::extracts_labeled_amount_by_priority ... ok
+test services::ocr_fields::tests::extracts_merchant_from_label ... ok
+test services::ocr_fields::tests::extracts_merchant_from_receipt_header ... ok
+test services::ocr_fields::tests::extracts_unlabeled_single_amount ... ok
+test services::ocr_fields::tests::file_name_building ... ok
+test services::ocr_fields::tests::gives_up_on_multiple_unlabeled_amounts ... ok
+test services::ocr_fields::tests::long_name_truncated ... ok
+test services::ocr_fields::tests::merchant_label_beats_header ... ok
+test services::ocr_fields::tests::name_sub_label_stripped ... ok
+test services::ocr_fields::tests::non_standard_grouping_not_merged ... ok
+test services::ocr_fields::tests::parse_uppercase_amount_basics ... ok
+test services::ocr_fields::tests::pure_numbers_are_not_amounts ... ok
+test services::ocr_fields::tests::rejects_invalid_calendar_date ... ok
+test services::ocr_fields::tests::repeated_identical_amounts_not_ambiguous ... ok
+test services::ocr_fields::tests::statement_list_detected_by_row_evidence_not_keywords ... ok
+test services::ocr_fields::tests::statement_list_suppresses_amount_counterparty_and_date ... ok
+test services::ocr_fields::tests::structured_date_and_amount_normalisation ... ok
+test services::ocr_fields::tests::structured_fields_drop_out_of_window_date_and_noise_names ... ok
+test services::ocr_fields::tests::structured_fields_from_cloud_json ... ok
+test services::ocr_fields::tests::structured_fields_tolerate_null_number_and_nested ... ok
+test services::ocr_fields::tests::tax_inclusive_total_beats_plain_total ... ok
+test services::ocr_fields::tests::text_path_confidence_by_source ... ok
+test services::ocr_fields::tests::thousands_separator_variants ... ok
+test services::ocr_fields::tests::ui_noise_value_rejected ... ok
+test services::ocr_fields::tests::wechat_transfer_target_extracted ... ok
+test services::ocr_layout::tests::below_row_pairing ... ok
+test services::ocr_layout::tests::classify_smoke ... ok
+test services::ocr_layout::tests::empty_and_noise_lines_safe ... ok
+test services::ocr_layout::tests::mismatched_uppercase_rejected ... ok
+test services::ocr_layout::tests::multiple_unlabeled_dates_give_up ... ok
+test services::ocr_layout::tests::print_time_excluded_ride_date_wins ... ok
+test services::ocr_layout::tests::receipt_header_merchant ... ok
+test services::ocr_layout::tests::two_column_date_right_neighbor ... ok
+test services::ocr_layout::tests::two_column_payment_page ... ok
+test services::ocr_layout::tests::ui_label_right_neighbor_rejected ... ok
+test services::ocr_layout::tests::uppercase_amount_cross_validation ... ok
+test services::ocr_layout::tests::vat_invoice_right_neighbor_pairing ... ok
+test services::ocr_validate::tests::amount_majority_agreement_upgrades ... ok
+test services::ocr_validate::tests::amount_minority_downgrades ... ok
+test services::ocr_validate::tests::amount_single_source_no_change ... ok
+test services::ocr_validate::tests::counterparty_bank_account_upgrades ... ok
+test services::ocr_validate::tests::counterparty_noise_downgrades ... ok
+test services::ocr_validate::tests::date_outside_window_downgraded_then_dropped ... ok
+test services::ocr_validate::tests::date_within_window_untouched ... ok
+test services::ocr_validate::tests::moneys_parses_thousands_and_yuan_prefix ... ok
+test services::ocr_validate::tests::uppercase_absent_leaves_untouched ... ok
+test services::ocr_validate::tests::uppercase_high_then_majority_disagree_downgrades ... ok
+test services::ocr_validate::tests::uppercase_match_upgrades_to_high ... ok
+test services::ocr_validate::tests::uppercase_mismatch_drops_amount ... ok
+test services::master_data::tests::inactive_project_still_resolves_for_history ... ok
+test services::master_data::tests::projects_allow_duplicate_names_and_validate_customer ... ok
+test services::pack::tests::money_formats_cents ... ok
+test services::pack::tests::pack_kind_parses_aliases ... ok
+test services::parties::tests::category_is_validated ... ok
+test services::parties::tests::roles_follow_category_and_lender_overlay ... ok
+test services::parties::tests::seed_codes_are_unique_and_match_categories ... ok
+test services::paste::tests::cents_and_dates_are_formatted_for_the_ledger ... ok
+test services::paste::tests::enum_mappings_are_the_three_ledger_values_only ... ok
+test services::paste::tests::quantities_and_digits_are_trimmed ... ok
+test services::paste::tests::tsv_refuses_to_export_when_there_are_problems ... ok
+test services::pdf::tests::daily_columns_layout_golden ... ok
+test services::pdf::tests::daily_layout_invariants ... ok
+test services::pdf::tests::summary_wraps_to_two_lines ... ok
+test services::pdf::tests::daily_pagination_never_overflows ... ok
+test services::pdf::tests::total_line_labels_do_not_overlap ... ok
+test services::pdf::tests::truncate_keeps_short_strings ... ok
+test services::pdf::tests::width_estimation ... ok
+test services::period::tests::period_format_validated ... ok
+test services::period::tests::period_of_extracts_month ... ok
+test services::backup::crypto::tests::age_tampered_header_rejected ... ok
+test services::pack::tests::bundle_and_merge_count_pages ... ok
+test services::projects::tests::seed_codes_are_well_formed_and_unique ... ok
+test services::projects::tests::seed_type_distribution_matches_plan ... ok
+test services::projects::tests::split_code_rejects_malformed ... ok
+test services::period::tests::guard_blocks_locked_dates_only ... ok
+test services::query::tests::attachment_missing_returns_ok_none ... ok
+test services::query::tests::no_image_filter_keeps_only_vouchers_without_attachment ... ok
+test services::reconcile::tests::amount_and_date_normals ... ok
+test services::reconcile::tests::parse_csv_line_handles_quotes ... ok
+test services::reconcile::tests::parse_wechat_style_csv ... ok
+test services::query::tests::ocr_preview_missing_attachment_returns_not_found ... ok
+test services::query::tests::suspected_duplicates_missing_voucher_returns_empty ... ok
+test services::query::tests::voucher_thumbs_empty_ids_returns_empty_map ... ok
+test services::restore::tests::corrupt_pending_db_is_rejected_and_live_db_survives ... ok
+test services::scheduler::tests::due_logic ... ok
+test services::table::tests::csv_has_bom_and_escaped_cells ... ok
+test services::table::tests::csv_total_only_when_amounts_present ... ok
+test services::table::tests::xlsx_writes_and_totals ... ok
+test services::table::tests::yuan_plain_formats ... ok
+test services::restore::tests::corrupt_zip_failure_keeps_live_db_and_marker ... ok
+test services::wps::read_only_store_tests::read_only_store_accepts_a_delete_journal_database_without_sidecars ... ok
+test services::wps::read_only_store_tests::read_only_store_follows_symlinks_before_checking_sidecars ... ok
+test services::restore::tests::corrupt_live_db_is_quarantined_and_recovered ... ok
+test services::wps::read_only_store_tests::read_only_store_rejects_a_file_without_the_sqlite_magic ... ok
+test services::wps::tests::config_contract_blocks_http_without_s0_and_write_retry ... ok
+test services::wps::tests::credential_failure_stops_before_any_transport_call ... ok
+test services::wps::tests::credential_token_reaches_transport_auth_and_not_arguments ... ok
+test services::restore::tests::valid_backup_is_applied_and_marker_removed ... ok
+test services::wps::read_only_store_tests::read_only_store_refuses_a_wal_database ... ok
+test services::wps::tests::ensure_schema_missing_table_returns_wps_e_schema ... ok
+test services::wps::tests::file_whitelist_allows_target_file ... ok
+test services::wps::tests::file_whitelist_rejects_before_transport ... ok
+test services::wps::read_only_store_tests::read_only_store_refuses_a_hot_journal ... ok
+test services::wps::tests::mock_transport_maps_400006_429_and_timeout ... ok
+test services::wps::tests::parse_mcp_payload_accepts_plain_json_and_sse ... ok
+test services::wps::tests::read_404_reinitializes_session_once ... ok
+test services::wps::tests::read_retries_429_and_5xx_three_attempts ... ok
+test services::wps::tests::remote_error_text_never_echoes_free_text ... ok
+test services::backup::crypto::tests::age_tampered_payload_rejected ... ok
+test services::backup::crypto::tests::age_seal_roundtrip_same_password ... ok
+test services::wps::tests::transport_mode_contract ... ok
+test services::wps::tests::uninitialized_call_returns_protocol_error ... ok
+test services::backup::crypto::tests::age_wrong_password_rejected ... ok
+test services::wps::tests::ensure_schema_ok_after_init ... ok
+test services::wps::tests::ensure_schema_version_mismatch_returns_wps_e_schema ... ok
+test services::wps::tests::idempotency_keys_roundtrip ... ok
+test services::wps::tests::state_roundtrip_and_run_lifecycle ... ok
+test services::wps_09::tests::db_upsert_failure_maps_to_stale_not_bare_db_error ... ok
+test services::wps_09::tests::complete_empty_pull_allows_create_and_never_writes ... ok
+test services::wps_09::tests::different_period_is_not_duplicate ... ok
+test services::wps_09::tests::duplicate_same_meter_period_rejects_duplicate ... ok
+test services::wps_09::tests::guard_full_refresh_has_no_view ... ok
+test services::wps::tests::sync_runs_are_trimmed_to_latest_500 ... ok
+test services::wps_09::tests::malformed_payload_is_stale_with_readable_error_code ... ok
+test services::wps_09::tests::missing_key_rejects_without_any_request ... ok
+test services::wps_09::tests::skipped_record_in_complete_pull_rejects_stale ... ok
+test services::wps_create::tests::dry_run_accepts_valid_batch_without_side_effects ... ok
+test services::wps_create::tests::dry_run_rejects_dedupe_only_sheets_05_and_07 ... ok
+test services::wps_credentials::tests::access_token_is_available_only_for_unexpired_synthetic_token ... ok
+test services::wps_credentials::tests::center_secrets_file_env_does_not_change_backend_kind ... ok
+test services::wps_credentials::tests::delete_is_idempotent_and_clears_expiry ... ok
+test services::wps_credentials::tests::empty_token_is_rejected_before_keychain_write ... ok
+test services::wps_credentials::tests::service_is_dedicated_and_does_not_use_generic_secret_store ... ok
+test services::wps_credentials::tests::status_exposes_only_token_set_and_expiry_and_never_reads_file_backend ... ok
+test services::wps_credentials::tests::unavailable_keychain_cannot_yield_a_token ... ok
+test services::wps_credentials::tests::unavailable_keychain_errors_without_file_fallback ... ok
+test services::wps_create::tests::dry_run_rejects_duplicate_business_keys_in_one_batch ... ok
+test services::wps_create::tests::dry_run_rejects_empty_business_key_without_side_effects ... ok
+test services::wps_create::tests::dry_run_rejects_reference_only_sheet_without_side_effects ... ok
+test services::wps_09::tests::valid_period_formats_are_accepted ... ok
+test services::wps_doc_guard::tests::complete_empty_pull_allows_create_and_never_writes ... ok
+test services::wps_doc_guard::tests::different_doc_no_is_not_duplicate ... ok
+test services::wps_doc_guard::tests::duplicate_same_doc_no_rejects_duplicate ... ok
+test services::wps_doc_guard::tests::guard_never_writes ... ok
+test services::wps_index::tests::business_key_for_reads_doc_no_and_meter_period ... ok
+test services::wps_index::tests::business_key_for_strict_rejects_empty_keys_without_panic ... ok
+test services::wps_index::tests::business_key_for_supports_new_and_legacy_doc_keys ... ok
+test services::wps_index::tests::business_key_for_uses_documented_main_fields_for_05_07_08_10 ... ok
+test services::wps_doc_guard::tests::empty_doc_no_rejects_without_any_request ... ok
+test services::backup::crypto::tests::age_same_plaintext_salt_independent ... ok
+test services::wps_doc_guard::tests::skipped_record_in_complete_pull_rejects_stale ... ok
+test services::wps_index::tests::begin_and_finish_scan_roundtrip ... ok
+test services::wps_index::tests::finish_scan_records_error_and_incomplete ... ok
+test services::wps_p2::tests::http_error_body_is_persisted_and_path_kept_on_error ... ok
+test services::wps_p2::tests::long_term_preflight_rejection_leaves_no_state_file ... ok
+test services::wps_p2::tests::long_term_round_keeps_redacted_raw_response_and_names_path ... ok
+test services::wps_index::tests::empty_doc_no_is_marked_none_and_not_used_as_key ... ok
+test services::wps_p2::tests::malformed_response_is_persisted_redacted_with_path_in_error ... ok
+test services::wps_p2::tests::p2_audit_line_masks_file_id_and_never_carries_token ... ok
+test services::wps_p2::tests::p2_child_worker ... ok
+test services::wps_p2::tests::long_term_round_opens_state_after_preflight_and_consumes_once ... ok
+test services::wps_p2::tests::p2_claim_survives_crash_before_send ... ok
+test services::wps_p2::tests::p2_concurrent_entries_only_one_claims_sqlite_state ... ok
+test services::wps_index::tests::index_09_composite_key_hits_only_same_period ... ok
+test services::wps_index::tests::index_find_by_business_key_returns_duplicates ... ok
+test services::wps_p2::tests::p2_cross_process_crash_after_consume_before_send_blocks_restart ... ok
+test services::wps_p2::tests::p2_default_gate_is_closed_and_issues_zero_requests ... ok
+test services::wps_p2::tests::p2_denies_expired_window_and_unapproved_or_mismatched_subject ... ok
+test services::wps_p2::tests::p2_denies_sheet_outside_grant_and_response_field_outside_grant ... ok
+test services::wps_p2::tests::p2_denies_unapproved_target_before_any_request ... ok
+test services::wps_p2::tests::p2_endpoint_parsing_rejects_http_credentials_and_query ... ok
+test services::wps_index::tests::index_upsert_is_idempotent_and_updates_fields ... ok
+test services::wps_09::tests::invalid_period_formats_reject_without_any_request ... ok
+test services::wps_09::tests::incomplete_refresh_rejects_stale_with_readable_error ... ok
+test services::wps_doc_guard::tests::incomplete_refresh_rejects_stale_with_readable_error ... ok
+test services::wps_p2::tests::p2_https_out_of_scope_stops_and_authorization_cannot_restart ... ok
+test services::wps_p2::tests::p2_https_completed_authorization_cannot_restart ... ok
+test services::wps_p2::tests::p2_https_legal_read_runs_full_chain_with_trusted_ca ... ok
+test services::wps_p2::tests::p2_consumed_grant_cannot_restart_after_entry_rebuild ... ok
+test services::wps_p2::tests::p2_https_last_read_attempt_session_expiry_skips_reinitialization ... ok
+test services::wps_p2::tests::p2_https_redirect_is_not_followed_and_target_receives_zero_requests ... ok
+test services::wps_p2::tests::p2_https_response_with_unapproved_field_blocks_whole_page ... ok
+test services::wps_p2::tests::p2_https_terminate_skipped_when_budget_exhausted ... ok
+test services::wps_p2::tests::p2_https_terminate_failure_reports_unconfirmed_without_extra_requests ... ok
+test services::wps_p2::tests::p2_https_total_request_cap_stops_before_next_request ... ok
+test services::wps_p2::tests::p2_https_unapproved_page_size_makes_zero_requests_and_cursor_is_forwarded ... ok
+test services::wps_p2::tests::p2_https_window_expiry_during_backoff_stops_without_next_request ... ok
+test services::wps_p2::tests::p2_https_wrong_target_and_write_action_issue_zero_connections ... ok
+test services::wps_p2::tests::p2_legal_read_runs_full_chain_with_scope_derived_args ... ok
+test services::wps_p2::tests::p2_records_payload_accepts_bare_data_records ... ok
+test services::wps_p2::tests::p2_redirect_is_not_followed ... ok
+test services::wps_p2::tests::p2_rejects_renamed_business_db_without_touching_it ... ok
+test services::wps_p2::tests::p2_rejects_unapproved_or_write_actions ... ok
+test services::wps_p2::tests::p2_rejects_wal_format_database_without_creating_sidecars ... ok
+test services::wps_p2::tests::p2_retries_are_capped_and_session_expiry_reinitializes_once ... ok
+test services::wps_p2::tests::p2_tls_and_hostname_failures_stop_without_follow_up_requests ... ok
+test services::wps_p2::tests::p2_tls_policy_and_status_mapping_are_strict ... ok
+test services::wps_p2::tests::p2_unusable_state_store_stops_before_any_request ... ok
+test services::wps_p2::tests::p2_unwired_https_transport_fails_before_sending ... ok
+test services::wps_p2::tests::p2_window_longer_than_limit_and_total_over_cap_are_rejected ... ok
+test services::wps_p2::tests::p2_https_wps_envelope_cursor_is_reported ... ok
+test services::wps_pull::tests::parse_page_accepts_data_array_and_camel_case_has_more ... ok
+test services::wps_pull::tests::parse_page_extracts_rows_and_page_metadata ... ok
+test services::wps_pull::tests::parse_page_rejects_payload_without_records ... ok
+test services::wps_pull::tests::parse_page_skips_bad_records_without_failing ... ok
+test services::wps_p2::tests::p2_https_wps_envelope_scope_violation_blocks_whole_page ... ok
+test services::wps_p2::tests::p2_https_wps_envelope_records_are_unwrapped ... ok
+test services::wps_p2::tests::p2_cross_process_concurrent_children_claim_once ... ok
+test services::wps_p2::tests::p2_cross_process_restart_after_normal_exit_rejects_replay ... ok
+test services::wps_pull::tests::c5_field_change_with_unique_ids_is_not_snapshot_verified ... ok
+test services::wps_pull::tests::pull_sheet_marks_complete_false_when_max_pages_reached ... ok
+test services::wps_pull::tests::pull_sheet_marks_scan_incomplete_on_offset_regression ... ok
+test services::wps_pull::tests::pull_sheet_marks_scan_incomplete_on_payload_error ... ok
+test services::wps_pull::tests::pull_sheet_pages_until_short_page_and_marks_scan_complete ... ok
+test services::wps_pull::tests::pull_sheet_rejects_duplicate_record_across_pages_and_keeps_index_empty ... ok
+test services::wps_w2::tests::classify_date_covers_cutoff_invalid_and_timezone ... ok
+test services::wps_w2::tests::classify_period_uses_month_boundary ... ok
+test services::wps_pull::tests::pull_sheet_rejects_empty_page_that_claims_more ... ok
+test services::wps_pull::tests::pull_sheet_rejects_record_modified_after_scan_start ... ok
+test services::wps_pull::tests::pull_sheet_rejects_total_change_across_pages ... ok
+test services::wps_w2::tests::preflight_b_policy_requires_existing_original_reference_id ... ok
+test services::wps_w2::tests::preflight_rejects_batch_duplicate_before_any_request ... ok
+test services::wps_w2::tests::preflight_blocks_reference_and_dedupe_tables ... ok
+test services::wps_w2::tests::preflight_rejects_history_duplicate ... ok
+test services::wps_w2::tests::preflight_rejects_legacy_invalid_and_missing_ref ... ok
+test utils::config::tests::legacy_config_without_ui_scale_gets_default ... ok
+test utils::config::tests::normalize_clamps_backup_interval ... ok
+test utils::config::tests::normalize_clamps_ui_scale ... ok
+test utils::config::tests::sidebar_collapsed_roundtrips_as_camel_case ... ok
+test services::wps_w2::tests::preflight_requires_exclusive_software_entry_owner ... ok
+test utils::file_lock::tests::lock_acquire_and_conflict ... ok
+test services::wps_w2::tests::preflight_requires_explicit_mock_write_permission ... ok
+test utils::crypto::tests::file_backend_is_0600_and_inspect_never_echoes_secret ... ok
+test utils::jsonio::tests::read_json_missing_returns_none ... ok
+test utils::file_lock::tests::stale_lock_file_is_taken_over ... ok
+test utils::jsonio::tests::read_json_without_bom_still_works ... ok
+test utils::jsonio::tests::read_json_strips_bom ... ok
+test utils::paths::tests::attachment_abs_checked_rejects_traversal ... ok
+test utils::paths::tests::is_safe_rel_accepts_generated_and_rejects_traversal ... ok
+test utils::log_retention::tests::removes_old_files_and_keeps_recent_and_directories ... ok
+test utils::jsonio::tests::commit_file_publishes_and_overwrites ... ok
+test services::wps_w2::tests::strict_pull_blocks_when_snapshot_cannot_be_verified ... ok
+test services::wps_p2::tests::p2_https_hostname_mismatch_stops_before_http_request ... ok
+test services::wps_p2::tests::p2_https_untrusted_certificate_stops_before_http_request ... ok
+test services::wps_pull::tests::pull_sheet_marks_scan_incomplete_on_remote_error ... ok
+test services::wps_pull::tests::pull_sheet_failure_preserves_previous_published_index ... ok
+
+test result: ok. 348 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.99s
+
+     Running tests/aggregate.rs (target/debug/deps/aggregate-a6e022b6685de143)
+
+running 14 tests
+test a12_meter_period_reads_view_after_p3 ... ok
+test a10_cost_only_has_no_margin ... ok
+test a5_overpaid_negative_unsettled_flows_to_view ... ok
+test a3_over_settle_rejected_and_view_unchanged ... ok
+test a2_partial_settlement_keeps_unsettled ... ok
+test a4_rounding_tolerance_keeps_200_cents ... ok
+test a1_full_settlement_view_agrees ... ok
+test a11_station_electricity_and_cash ... ok
+test a7_views_agree_with_document_status ... ok
+test a6_period_occurrences ... ok
+test voucher_id_filter_on_documents ... ok
+test voucher_id_filter_on_payments ... ok
+test a9_project_gross_profit ... ok
+test a8_unassigned_documents_excluded_from_view_but_counted ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+
+     Running tests/backup_flow.rs (target/debug/deps/backup_flow-5e5edb04133c42c8)
+
+running 12 tests
+test missing_enhanced_is_hidden_from_ui_payloads ... ok
+test backup_zip_entries_exclude_credential_files ... ok
+test backup_and_restore_roundtrip ... ok
+test export_full_backup_composes_single_zip ... ok
+test recovery_marker_and_health_check ... ok
+test local_incremental_gc_reclaims_orphan_bundles ... ok
+test local_incremental_reuses_bundle_when_attachments_unchanged ... ok
+test backup_includes_attachments_and_drill_passes ... ok
+test secondary_dir_gets_copy_of_backup ... ok
+test unwritable_secondary_dir_warns_but_backup_succeeds ... ok
+test tampered_backup_rejected_by_checksum ... ok
+test encrypted_backup_roundtrip ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.50s
+
+     Running tests/biz_type_vocab.rs (target/debug/deps/biz_type_vocab-76064c8d1f2ffb8d)
+
+running 6 tests
+test role_view_has_twenty_one_rows_with_expected_distribution ... ok
+test investment_and_expenses_stay_out_of_cost_and_gross_profit ... ok
+test unknown_biz_type_is_rejected_by_the_check_constraint ... ok
+test legacy_documents_are_renamed_once_without_losing_rows ... ok
+test payback_is_cash_over_investment_and_null_when_no_investment ... ok
+test all_twenty_one_biz_types_are_accepted ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/dashboard_flow.rs (target/debug/deps/dashboard_flow-26cdb0ac79e115cb)
+
+running 20 tests
+test monthly_breakdown_by_counterparty_and_tag ... ok
+test list_ids_matches_list_order_and_filter ... ok
+test dirty_tags_degrade_consistently_across_aggregations ... ok
+test export_coverage_reports_never_exported ... ok
+test never_exported_matches_list_after_an_export ... ok
+test aggregations_survive_empty_library ... ok
+test high_pairs_stays_within_pairs_when_evidence_is_weak ... ok
+test ocr_pending_count_matches_list_with_multi_status ... ok
+test overview_status_filter_matches_list_total ... ok
+test overview_respects_window_and_reports_prev_window ... ok
+test storage_usage_counts_and_lazy_bytes ... ok
+test schema_v8_indexes_exist ... ok
+test overview_without_full_range_has_no_mom ... ok
+test stale_draft_count_matches_list_with_stale_days ... ok
+test pending_count_matches_queue_when_group_fully_decided ... ok
+test pending_count_matches_queue ... ok
+test todos_counts_fillable_gaps ... ok
+test todos_stale_draft_threshold ... ok
+test voucher_query_sort_variants ... ok
+test voucher_query_supports_precise_filters ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+     Running tests/db_resilience.rs (target/debug/deps/db_resilience-689307294c9bdcb6)
+
+running 5 tests
+test ocr_inference_must_not_hold_db_lock ... ok
+test corrupted_db_file_fails_open_gracefully ... ok
+test with_tx_rolls_back_on_closure_error ... ok
+test concurrent_writes_serialize_without_loss ... ok
+test mixed_conn_and_tx_concurrent_reads_see_committed_only ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/documents_adj.rs (target/debug/deps/documents_adj-20ec4ffa1e68e99c)
+
+running 4 tests
+test adj_change_is_audited_and_raises_settleable_ceiling ... ok
+test adj_change_below_settled_is_still_rejected ... ok
+test update_other_fields_without_adj_change_writes_no_audit ... ok
+test adj_without_reason_is_rejected_and_writes_nothing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/documents_adj_only.rs (target/debug/deps/documents_adj_only-19da4a869915f1ff)
+
+running 5 tests
+test whole_document_update_still_works_beside_the_narrow_entry ... ok
+test nonzero_adj_without_reason_is_rejected_and_writes_nothing ... ok
+test adj_that_pushes_limit_below_settled_is_rejected_with_numbers ... ok
+test only_adj_columns_change_and_every_other_column_stays ... ok
+test adj_change_writes_one_audit_with_old_and_new_values ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/dup_decisions_upgrade.rs (target/debug/deps/dup_decisions_upgrade-b41663ab8ad06cfc)
+
+running 1 test
+test upgrade_from_pre_v016_db_keeps_vouchers_and_adds_decisions_table ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/dup_review_flow.rs (target/debug/deps/dup_review_flow-52c0f43756547fd0)
+
+running 7 tests
+test remove_duplicate_keeps_audit_payload_and_cleans_files ... ok
+test removal_keeps_remaining_pairs_pending ... ok
+test locked_period_blocks_removal_but_allows_marking_not_duplicate ... ok
+test evidence_tiers_follow_image_and_field_overlap ... ok
+test removal_rejects_vouchers_outside_the_group ... ok
+test not_duplicate_decision_hides_pair_and_is_idempotent ... ok
+test audit_survives_deleting_the_kept_voucher ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+     Running tests/keyring_native.rs (target/debug/deps/keyring_native-d5fe648276d70cd1)
+
+running 1 test
+test keyring_secret_roundtrip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.42s
+
+     Running tests/ledger_batches.rs (target/debug/deps/ledger_batches-3915cc5e28e90608)
+
+running 9 tests
+test list_batches_is_newest_first_and_limited ... ok
+test dry_run_records_no_batch ... ok
+test import_accepts_current_v5_column_names ... ok
+test stages_split_by_attachment_and_booked_flag ... ok
+test reimport_keeps_first_batch_ownership ... ok
+test set_booked_on_missing_voucher_is_not_found ... ok
+test undo_removes_only_unattached_unexported_drafts ... ok
+test import_records_one_batch_and_binds_created_vouchers ... ok
+test undo_twice_is_rejected_and_unknown_batch_is_not_found ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests/ledger_import_flow.rs (target/debug/deps/ledger_import_flow-b4867b0747c45fb9)
+
+running 6 tests
+test jiti_rows_use_doc_no_and_month ... ok
+test dry_run_does_not_write ... ok
+test missing_required_column_is_rejected ... ok
+test reimport_is_idempotent ... ok
+test shoukuan_rows_map_to_vouchers ... ok
+test bad_rows_do_not_abort_batch ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/meter_flow.rs (target/debug/deps/meter_flow-f4f92a4759af3b70)
+
+running 16 tests
+test deleting_unsettled_reading_removes_its_document ... ok
+test meter_period_window_is_half_open_by_month ... ok
+test duplicate_meter_period_is_rejected_readably ... ok
+test missing_party_code_rejects_with_zero_writes ... ok
+test meter_period_rows_agree_with_view_and_hand_calc ... ok
+test deleting_settled_reading_is_rejected ... ok
+test editing_unsettled_reading_resyncs_document_amount ... ok
+test meter_list_carries_reading_count_and_last_period ... ok
+test preconditions_are_rejected_before_any_write ... ok
+test reading_creates_electricity_receivable_document ... ok
+test price_snapshot_freezes_history_when_price_changes ... ok
+test settled_reading_rejects_amount_edits_but_allows_note ... ok
+test share_ratio_out_of_range_is_rejected ... ok
+test reading_list_pushes_period_window_into_sql ... ok
+test reading_list_filters_by_project_code_in_sql ... ok
+test reading_list_over_limit_errors_with_narrowing_hint ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+
+     Running tests/meter_schema.rs (target/debug/deps/meter_schema-8c2aaec9049c3f28)
+
+running 6 tests
+test duplicate_reading_per_meter_and_period_is_rejected ... ok
+test rounding_lands_on_cents_without_float_tail ... ok
+test duplicate_meter_no_is_rejected ... ok
+test amounts_match_manual_calculation ... ok
+test tables_and_view_exist_with_expected_columns ... ok
+test init_is_idempotent_and_preserves_existing_data ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/ocr_check.rs (target/debug/deps/ocr_check-e1a140524eded7a4)
+
+running 19 tests
+test amount_case_agrees_and_mismatch_reports_both_numbers ... ok
+test amount_case_zero_negative_and_no_uppercase_are_unknown_not_pass ... ok
+test precedent_counts_stock_documents_and_keeps_biz_types_apart ... ok
+test manual_voucher_in_locked_period_stays_silent ... ok
+test master_data_matches_by_name_short_name_and_code ... ok
+test master_data_missing_party_is_warn_and_does_not_block ... ok
+test master_data_project_missing_is_warn_and_existing_project_passes ... ok
+test ocr_filled_date_in_open_period_stays_silent ... ok
+test ocr_filled_date_in_locked_period_warns_exactly_once ... ok
+test ocr_that_only_filled_amount_does_not_warn_for_locked_period ... ok
+test precedent_missing_party_or_biz_type_is_unknown ... ok
+test prefix_stripping_turns_ocr_label_into_a_hit ... ok
+test prefix_stripped_but_still_missing_stays_warn_with_both_names ... ok
+test precedent_three_samples_inside_range_passes_and_bounds_are_inclusive ... ok
+test report_combines_three_checks_without_writing_anything ... ok
+test precedent_three_samples_outside_range_warns_with_range ... ok
+test precedent_two_samples_is_unknown_not_pass ... ok
+test precedent_two_receivables_plus_one_stock_reach_three_samples ... ok
+test warning_disappears_after_unlock_of_ocr_filled_date ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.36s
+
+     Running tests/ocr_flow.rs (target/debug/deps/ocr_flow-07ca4d96ecb2397c)
+
+running 12 tests
+test ocr_fields_extract_conservative ... ok
+test ocr_cache_hits_without_network ... ok
+test locked_period_date_annotation_carries_warning_and_keeps_date ... ok
+test cloud_fields_take_priority_over_local_layout ... ok
+test locked_period_date_autofill_keeps_date_and_returns_warning ... ok
+test import_images_dedups_and_ocr_text_searchable ... ok
+test unlocked_or_missing_date_has_no_period_warning ... ok
+test statement_list_page_does_not_autofill_amount_or_counterparty ... ok
+test rerun_bypasses_cache_and_switches_engine ... ok
+test cloud_engine_is_preferred_and_cached ... ok
+test ocr_inference_does_not_hold_db_lock ... ok
+test import_runs_cloud_ocr_in_parallel_chunks ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.40s
+
+     Running tests/p2_long_term.rs (target/debug/deps/p2_long_term-72698ea1b41e30b1)
+
+running 1 test
+test long_term_round_rejected_outside_window_creates_no_state_file ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/p2_scan.rs (target/debug/deps/p2_scan-1487bd4100f19b2c)
+
+running 13 tests
+test scan_detects_missing_page_in_second_pass ... ok
+test scan_detects_digest_mismatch_between_passes ... ok
+test scan_reads_two_passes_and_consumes_grant_once ... ok
+test scan_rejects_file_id_outside_approved_target ... ok
+test scan_rejects_subject_mismatch_before_any_request ... ok
+test scan_rejects_unapproved_field_before_counting_records ... ok
+test scan_spec_validation_rejects_out_of_contract_ranges ... ok
+test long_term_loader_rejects_sheet_outside_signed_scope ... ok
+test scan_without_approved_subject_refuses_before_consuming_grant ... ok
+test scan_keeps_redacted_raw_response_on_malformed_shape ... ok
+test long_term_loader_derives_only_the_daily_2200_window ... ok
+test long_term_round_fails_on_missing_token_file_without_creating_state ... ok
+test long_term_round_refuses_outside_window_before_any_request ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/p2_views.rs (target/debug/deps/p2_views-26e8709078ac769e)
+
+running 7 tests
+test biz_type_role_map_covers_all_twenty_one_types ... ok
+test arap_totals_match_document_status ... ok
+test business_type_counts_as_cost ... ok
+test views_exist_and_reinit_is_idempotent ... ok
+test empty_db_views_are_queryable_with_seeded_master_data ... ok
+test electricity_is_never_project_revenue ... ok
+test view_labels_match_master_data_constants ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+
+     Running tests/p6_claim.rs (target/debug/deps/p6_claim-055b15a005f15b63)
+
+running 6 tests
+test payment_scope_claims_ledger_seq_from_sheet_4 ... ok
+test key_already_taken_by_another_row_is_conflict ... ok
+test claim_is_idempotent ... ok
+test rows_without_wps_index_are_counted_and_untouched ... ok
+test claims_missing_keys_and_only_touches_key_column ... ok
+test existing_different_key_is_conflict_and_not_overwritten ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running tests/p6_ledger_keys.rs (target/debug/deps/p6_ledger_keys-65e6f66ba8b6ff5f)
+
+running 7 tests
+test payment_ledger_seq_is_unique_and_reclaimable ... ok
+test narrow_entry_changes_only_ledger_no ... ok
+test duplicate_ledger_no_is_rejected_with_human_message_and_zero_writes ... ok
+test cleared_ledger_no_can_be_reclaimed ... ok
+test ledger_keys_round_trip_and_default_to_null ... ok
+test whole_update_clears_ledger_no_only_when_explicitly_empty ... ok
+test old_database_gains_both_columns_without_losing_rows ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+
+     Running tests/paste_render.rs (target/debug/deps/paste_render-3d5c8e3c6a0e7736)
+
+running 26 tests
+test category_mapping_uses_ledger_names_for_all_21_types ... ok
+test format_cents_keeps_sign_for_minus_ninety_nine_cents ... ok
+test format_cents_keeps_sign_for_minus_one_cent ... ok
+test format_cents_keeps_sign_for_minus_large_amount ... ok
+test format_cents_keeps_sign_for_minus_fifty_cents ... ok
+test format_cents_keeps_sign_for_minus_one_yuan ... ok
+test format_cents_renders_zero_without_sign ... ok
+test invalid_rows_are_reported_with_row_and_column_and_block_export ... ok
+test t1_material_name_with_tab_blocks_export ... ok
+test special_vat_invoice_no_and_adj_reason_are_checked ... ok
+test payments_render_eight_columns_starting_with_source_doc_no ... ok
+test empty_data_renders_empty_table_without_error ... ok
+test cents_are_rendered_as_two_decimal_yuan ... ok
+test documents_render_seventeen_columns_starting_with_date ... ok
+test t1_note_with_newline_blocks_export ... ok
+test t1_receivable_and_payable_render_company_expense_destination ... ok
+test t1_stock_without_sub_type_blocks_export ... ok
+test t1_stock_in_subtypes_render_inbound_destination ... ok
+test t2_first_column_is_empty_string_when_original_no_is_null ... ok
+test t1_quantity_float_tail_is_trimmed_to_three_decimals ... ok
+test t1_summary_is_empty_string_when_note_is_empty ... ok
+test t1_summary_column_carries_note_and_remark_column_stays_empty ... ok
+test t1_stock_out_subtypes_render_outbound_destination ... ok
+test t2_first_column_is_the_payment_original_no ... ok
+test t2_note_with_tab_blocks_export ... ok
+test tsv_has_no_header_and_uses_tabs ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+
+     Running tests/perf_bench.rs (target/debug/deps/perf_bench-370ea601ebd5fa05)
+
+running 1 test
+test bench_list_and_aggregations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/print_appendix.rs (target/debug/deps/print_appendix-156627704796c7dc)
+
+running 1 test
+test daily_report_appendix_page_is_data_driven_and_keeps_batch_scope ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     Running tests/projects_p4.rs (target/debug/deps/projects_p4-5f68740c52841597)
+
+running 13 tests
+test archive_flags_accept_only_zero_and_one ... ok
+test invest_ratio_accepts_bounds_and_rejects_outside ... ok
+test create_and_read_back_all_nine_columns ... ok
+test grid_date_must_be_iso_yyyy_mm_dd ... ok
+test nine_fields_of_code_less_row_are_editable ... ok
+test legacy_row_without_code_is_listed_and_keeps_null_code ... ok
+test mixed_rows_listed_together_with_and_without_code ... ok
+test migration_is_idempotent_and_keeps_schema_version_4 ... ok
+test type_filter_does_not_pull_in_code_less_rows ... ok
+test seeds_take_p4_defaults_and_keep_codes ... ok
+test partial_update_never_clears_storage_capacity_ratio_archive ... ok
+test update_keeps_absent_fields_and_clears_only_when_explicit ... ok
+test old_database_regains_columns_with_defaults ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.19s
+
+     Running tests/recon.rs (target/debug/deps/recon-4f7ebe3d242d90ca)
+
+running 13 tests
+test ledger_row_without_ref_is_gray_not_red ... ok
+test csv_without_ref_column_is_all_gray ... ok
+test amount_gap_equal_to_tolerance_stays_green ... ok
+test date_and_party_gap_are_yellow_and_prefix_is_stripped ... ok
+test amount_gap_over_tolerance_is_yellow ... ok
+test duplicate_ledger_ref_marks_group_gray ... ok
+test all_green_when_key_amount_date_party_match ... ok
+test compare_is_read_only ... ok
+test payments_scope_compares_ledger_seq ... ok
+test missing_on_each_side_is_red_and_scope_note_is_explicit ... ok
+test software_row_without_key_is_gray_not_red ... ok
+test unsettled_column_reports_gap_without_changing_color ... ok
+test unsettled_gap_of_one_cent_is_reported_without_hint ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.11s
+
+     Running tests/record_attachment_flow.rs (target/debug/deps/record_attachment_flow-a32c3f94a00e274d)
+
+running 7 tests
+test migrated_optional_record_can_be_reviewed_but_not_booked_or_exported ... ok
+test create_with_attachment_rejects_paths_outside_uploads ... ok
+test attachment_gate_opens_after_attach ... ok
+test query_filters_by_booked_and_required ... ok
+test new_record_is_required_and_meta_is_side_loaded ... ok
+test create_with_attachment_rolls_back_on_import_failure ... ok
+test create_with_attachment_succeeds_and_cleans_temp ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/settlement_flow.rs (target/debug/deps/settlement_flow-5ec9bf360a0881bf)
+
+running 21 tests
+test bulk_status_empty_input_skips_sql ... ok
+test over_settle_is_rejected_with_balance_and_writes_nothing ... ok
+test duplicate_pair_is_rejected_readably ... ok
+test payable_adj_positive_lowers_ceiling ... ok
+test payable_adj_negative_raises_ceiling ... ok
+test create_payment_with_allocations_is_atomic ... ok
+test bulk_status_rejects_over_limit_and_dedupes ... ok
+test original_no_column_is_idempotent_and_schema_version_stays_4 ... ok
+test payment_original_no_round_trips_and_absent_stays_null ... ok
+test payment_side_allows_split_allocation_until_zero ... ok
+test receivable_adj_negative_raises_ceiling ... ok
+test setting_only_original_no_keeps_other_columns_untouched ... ok
+test receivable_adj_positive_lowers_ceiling ... ok
+test payment_side_blocks_over_allocation_and_recovers_on_unsettle ... ok
+test payment_side_payable_is_symmetric_and_document_side_reports_first ... ok
+test bulk_status_reads_beyond_500_vouchers_without_truncation ... ok
+test settled_document_cannot_change_direction_or_shrink_below_settled ... ok
+test settlements_require_documents_and_candidates_follow_direction ... ok
+test whitelists_are_enforced_in_service_layer ... ok
+test unsettle_deletes_row_returns_open_and_audits ... ok
+test two_payments_settle_receivable_and_view_agrees ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.79s
+
+     Running tests/settlement_schema.rs (target/debug/deps/settlement_schema-cb952a949ed02521)
+
+running 7 tests
+test history_vouchers_can_be_updated_and_deleted_without_new_rows ... ok
+test party_codes_are_sequential_and_never_fill_gaps ... ok
+test document_status_matches_manual_calculation ... ok
+test seeds_are_imported_with_expected_counts_and_values ... ok
+test whitelists_and_positive_amounts_are_enforced_by_the_db ... ok
+test project_codes_are_sequential_per_type_and_year ... ok
+test seeding_is_idempotent_and_keeps_user_edits ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/spike_a_print.rs (target/debug/deps/spike_a_print-c4be94307d6bca28)
+
+running 1 test
+test write_poc_sample_and_report ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/voucher_flow.rs (target/debug/deps/voucher_flow-e0d9befb7ad0b862)
+
+running 43 tests
+test batch_set_status_snapshots_and_skips ... ok
+test batch_edit_date_renumbers ... ok
+test batch_edit_notes_tags_and_skips ... ok
+test concurrent_import_of_same_image_creates_single_attachment ... ok
+test crop_attachment_rotates_and_overwrites_enhanced ... ok
+test delete_vouchers_cleans_attachment_files ... ok
+test attach_mode_rejects_second_image ... ok
+test config_roundtrip_via_context ... ok
+test duplicate_voucher_no_rejected ... ok
+test export_failure_leaves_no_file_or_batch ... ok
+test duplicate_detection_suspects_and_groups ... ok
+test file_lock_prevents_second_instance ... ok
+test export_table_xlsx_and_csv_records_batch ... ok
+test export_creates_snapshot_and_marks_exported ... ok
+test export_pdf_and_batch_recorded ... ok
+test export_daily_groups_by_date ... ok
+test frequent_descriptions_orders_by_count ... ok
+test g3_3_duplicate_reimport_creates_no_empty_voucher ... ok
+test import_batch_dedups_same_content ... ok
+test legacy_config_without_sidebar_width_uses_default ... ok
+test monthly_summary_pivots_and_zero_fills ... ok
+test naming_seq_skips_holes_after_deletion ... ok
+test neighbor_include_ocr_follows_search_scope ... ok
+test neighbor_matches_list_order_and_filters ... ok
+test one_image_creates_one_voucher_each ... ok
+test period_lock_blocks_replace_image ... ok
+test period_lock_blocks_writes_until_unlock ... ok
+test rankings_respect_date_range ... ok
+test reconcile_matches_and_reports_gaps ... ok
+test schema_creates_eight_tables ... ok
+test search_escapes_like_wildcards ... ok
+test replace_attachment_swaps_image ... ok
+test search_filters_combine_date_and_amount ... ok
+test set_status_creates_snapshot ... ok
+test sidebar_collapsed_persists_across_contexts ... ok
+test tag_stats_orders_by_amount ... ok
+test sidebar_width_is_clamped_on_write_and_read ... ok
+test update_creates_snapshot ... ok
+test top_counterparties_orders_by_amount ... ok
+test update_with_blank_voucher_no_keeps_old ... ok
+test voucher_crud_roundtrip ... ok
+test voucher_no_renumbers_on_date_change ... ok
+test yearly_summary_zero_fills_twelve_months ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.35s
+
+     Running tests/voucher_link_flow.rs (target/debug/deps/voucher_link_flow-f36babcb1934306d)
+
+running 11 tests
+test appendix_rows_lists_each_link_once_when_both_ends_share_the_day ... ok
+test direction_none_filter_matches_vouchers_without_income_or_expense_tag ... ok
+test deleting_voucher_cascades_links_but_keeps_audit_trail ... ok
+test link_unlink_roundtrip_normalized_and_idempotent ... ok
+test groups_carry_details_and_are_idempotent ... ok
+test group_writes_are_audited ... ok
+test link_counts_for_list_badges ... ok
+test memo_voucher_without_image_is_allowed_and_does_not_break_flows ... ok
+test multi_status_filter_matches_any_of_the_statuses ... ok
+test unlinked_filter_matches_only_vouchers_without_links_or_groups ... ok
+test upgrade_from_pre_v022_db_keeps_vouchers_and_adds_link_tables ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running tests/webdav_mock.rs (target/debug/deps/webdav_mock-89eeee0e1ab8e1e1)
+
+running 5 tests
+test webdav_upload_401_fails_without_retry ... ok
+test webdav_test_connection_counts_all_valid_names ... ok
+test webdav_list_filters_bundles_and_unknown_names ... ok
+test webdav_cleanup_skips_bundle_reclaim_when_delete_fails ... ok
+test webdav_upload_5xx_retries_until_success ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.11s
+
+   Doc-tests voucher_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests voucher_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
