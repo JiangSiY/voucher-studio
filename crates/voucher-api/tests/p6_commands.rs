@@ -375,3 +375,282 @@ fn recon_compare_output_matches_service_layer_verbatim() {
         "检查时刻由服务层给（UTC）：{report}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// recon_claim：台账编号自动认领（含 dryRun 预演）
+// ---------------------------------------------------------------------------
+
+/// 造一张凭证，返回 id（`documents.voucher_id` 要指过来）。
+fn insert_voucher(ctx: &CoreContext, voucher_no: &str) -> i64 {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO vouchers
+                    (voucher_no, voucher_date, description, counterparty, amount_cents,
+                     status, tags, note, created_at, updated_at)
+                 VALUES (?1, '2026-11-01', '', '', 100000, 'draft', '[]', '', ?2, ?2)",
+                (voucher_no, "2026-11-01T00:00:00.000Z"),
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+}
+
+/// 造一条 WPS 链接 + 索引行（`business_key` 就是台账回读出来的编号）。
+fn insert_wps_index(ctx: &CoreContext, voucher_id: i64, sheet_id: i64, record_id: &str, key: &str) {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO wps_links
+                    (voucher_id, sheet_id, record_id, doc_type, idempotency_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'receivable', ?4, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+                (voucher_id, sheet_id, record_id, format!("idem-{record_id}")),
+            )?;
+            conn.execute(
+                "INSERT INTO wps_record_index
+                    (sheet_id, record_id, record_type, business_key, business_key_kind,
+                     fields_json, pulled_at)
+                 VALUES (?1, ?2, 'receivable', ?3, 'doc_no', '{}', '2026-11-01T00:00:00.000Z')",
+                (sheet_id, record_id, key),
+            )?;
+            Ok(())
+        })
+        .unwrap()
+}
+
+/// 建一张挂着凭证的单据，可带已有台账编号（冲突用例用）。
+fn create_linked_doc(
+    ctx: &CoreContext,
+    voucher_id: i64,
+    ledger_no: Option<&str>,
+    amount_cents: i64,
+) -> String {
+    let v = call(
+        ctx,
+        "document_create",
+        json!({
+            "direction": "receivable",
+            "bizType": "材料",
+            "docDate": "2026-11-01",
+            "partyCode": "01-001",
+            "projectCode": "GY-2026-001",
+            "amountCents": amount_cents,
+            "note": "认领用例",
+            "voucherId": voucher_id,
+            "ledgerNo": ledger_no,
+        }),
+    )
+    .unwrap();
+    v["document"]["id"].as_str().unwrap().to_string()
+}
+
+/// 建一笔挂着凭证的收付款。
+fn create_linked_payment(ctx: &CoreContext, voucher_id: i64, amount_cents: i64) -> String {
+    let v = call(
+        ctx,
+        "payment_create",
+        json!({
+            "direction": "in",
+            "payDate": "2026-11-05",
+            "account": "农行",
+            "amountCents": amount_cents,
+            "partyCode": "01-001",
+            "projectCode": "GY-2026-001",
+            "note": "认领用例",
+            "voucherId": voucher_id,
+        }),
+    )
+    .unwrap();
+    v["payment"]["id"].as_str().unwrap().to_string()
+}
+
+/// 整表「编号 + updated_at」快照（认领只允许动这两列，用 `quote()` 把 NULL 变字面量）。
+fn key_snapshot(ctx: &CoreContext, table: &str, column: &str) -> Vec<(String, String, String)> {
+    ctx.db
+        .with_conn(|conn| {
+            let sql = format!(
+                "SELECT id, COALESCE(quote({column}), 'NULL'), updated_at FROM {table} ORDER BY id"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .unwrap()
+}
+
+/// 取某行台账编号原值（`NULL` → `None`）。
+fn ledger_of(ctx: &CoreContext, table: &str, column: &str, id: &str) -> Option<String> {
+    ctx.db
+        .with_conn(|conn| {
+            let sql = format!("SELECT quote({column}) FROM {table} WHERE id = ?1");
+            let quoted: String = conn.query_row(&sql, (id,), |r| r.get(0))?;
+            Ok(if quoted == "NULL" {
+                None
+            } else {
+                Some(quoted.trim_matches('\'').to_string())
+            })
+        })
+        .unwrap()
+}
+
+/// ⑦ 真实认领：单据 → voucher_id → wps_links → wps_record_index（sheet 3）→ 回填 ledger_no。
+#[test]
+fn recon_claim_backfills_ledger_no_from_wps_index() {
+    let (_dir, ctx) = ctx();
+    let vid = insert_voucher(&ctx, "PZ-2026-101");
+    insert_wps_index(&ctx, vid, 3, "rec-101", "TZ-2026-101");
+    let doc_id = create_linked_doc(&ctx, vid, None, 100_000);
+    assert_eq!(ledger_of(&ctx, "documents", "ledger_no", &doc_id), None);
+
+    let out = call(&ctx, "recon_claim", json!({"scope": "document"})).unwrap();
+
+    assert_eq!(out["claimed"], 1, "{out}");
+    assert_eq!(out["skippedExisting"], 0, "{out}");
+    assert_eq!(out["noIndex"], 0, "{out}");
+    assert_eq!(out["conflicts"].as_array().unwrap().len(), 0, "{out}");
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &doc_id).as_deref(),
+        Some("TZ-2026-101"),
+        "认领后库里必须真的填上"
+    );
+}
+
+/// ⑧ `dryRun:true`：计数与真实执行同源，但库里一行没变（前后快照逐行相等）。
+#[test]
+fn recon_claim_dry_run_reports_counts_without_touching_any_row() {
+    let (_dir, ctx) = ctx();
+    // 两张可认领 + 一张已有相同号（幂等跳过）
+    let vid_a = insert_voucher(&ctx, "PZ-2026-201");
+    insert_wps_index(&ctx, vid_a, 3, "rec-201", "TZ-2026-201");
+    let doc_a = create_linked_doc(&ctx, vid_a, None, 100_000);
+
+    let vid_b = insert_voucher(&ctx, "PZ-2026-202");
+    insert_wps_index(&ctx, vid_b, 3, "rec-202", "TZ-2026-202");
+    let doc_b = create_linked_doc(&ctx, vid_b, None, 60_000);
+
+    let vid_c = insert_voucher(&ctx, "PZ-2026-203");
+    insert_wps_index(&ctx, vid_c, 3, "rec-203", "TZ-2026-203");
+    let doc_c = create_linked_doc(&ctx, vid_c, Some("TZ-2026-203"), 30_000);
+
+    let docs_before = key_snapshot(&ctx, "documents", "ledger_no");
+    let payments_before = key_snapshot(&ctx, "payments", "ledger_seq");
+
+    let preview = call(
+        &ctx,
+        "recon_claim",
+        json!({"scope": "document", "dryRun": true}),
+    )
+    .unwrap();
+
+    assert_eq!(preview["claimed"], 2, "预演应报出两张待认领：{preview}");
+    assert_eq!(preview["skippedExisting"], 1, "{preview}");
+    assert_eq!(preview["noIndex"], 0, "{preview}");
+    assert_eq!(
+        preview["conflicts"].as_array().unwrap().len(),
+        0,
+        "{preview}"
+    );
+
+    // 反证：dryRun 之后整表编号与 updated_at 逐行相等（更新过就会有新 updated_at）
+    assert_eq!(
+        key_snapshot(&ctx, "documents", "ledger_no"),
+        docs_before,
+        "dryRun 不得写 documents"
+    );
+    assert_eq!(
+        key_snapshot(&ctx, "payments", "ledger_seq"),
+        payments_before,
+        "dryRun 不得写 payments"
+    );
+    assert_eq!(ledger_of(&ctx, "documents", "ledger_no", &doc_a), None);
+    assert_eq!(ledger_of(&ctx, "documents", "ledger_no", &doc_b), None);
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &doc_c).as_deref(),
+        Some("TZ-2026-203"),
+        "原本已有的号保持不变"
+    );
+
+    // 预演数 = 实际执行数：同一份数据真跑一遍
+    let real = call(&ctx, "recon_claim", json!({"scope": "document"})).unwrap();
+    assert_eq!(real["claimed"], preview["claimed"], "{real} vs {preview}");
+    assert_eq!(
+        real["skippedExisting"], preview["skippedExisting"],
+        "{real} vs {preview}"
+    );
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &doc_a).as_deref(),
+        Some("TZ-2026-201")
+    );
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &doc_b).as_deref(),
+        Some("TZ-2026-202")
+    );
+    // 反向对照：真跑必须让快照变样，否则「快照没变」证明不了任何事
+    assert_ne!(
+        key_snapshot(&ctx, "documents", "ledger_no"),
+        docs_before,
+        "真实认领必须改变快照（证这份快照能察觉写入）"
+    );
+}
+
+/// ⑨ 冲突：已有不同的号 → `conflicts` 一条，`id`/`current`/`target`/`reason` 原样透传且不覆盖。
+#[test]
+fn recon_claim_reports_conflicts_with_current_and_target() {
+    let (_dir, ctx) = ctx();
+    let vid = insert_voucher(&ctx, "PZ-2026-301");
+    insert_wps_index(&ctx, vid, 3, "rec-301", "TZ-2026-301");
+    let doc_id = create_linked_doc(&ctx, vid, Some("OLD-0001"), 100_000);
+
+    let out = call(&ctx, "recon_claim", json!({"scope": "document"})).unwrap();
+
+    assert_eq!(out["claimed"], 0, "{out}");
+    let conflicts = out["conflicts"].as_array().expect("conflicts 应为数组");
+    assert_eq!(conflicts.len(), 1, "{out}");
+    let conflict = &conflicts[0];
+    assert_eq!(conflict["id"], doc_id.as_str(), "{conflict}");
+    assert_eq!(conflict["current"], "OLD-0001", "{conflict}");
+    assert_eq!(conflict["target"], "TZ-2026-301", "{conflict}");
+    let reason = conflict["reason"].as_str().expect("reason 必须是字符串");
+    assert!(
+        reason.contains("OLD-0001") && reason.contains("TZ-2026-301"),
+        "原因要写出两边的号：{reason}"
+    );
+    assert!(
+        conflict.get("holder").is_some(),
+        "holder 字段不得被裁掉（无占用时为 null）：{conflict}"
+    );
+    assert_eq!(
+        ledger_of(&ctx, "documents", "ledger_no", &doc_id).as_deref(),
+        Some("OLD-0001"),
+        "冲突不覆盖"
+    );
+}
+
+/// ⑩ 流水域：sheet 4 的键回填 `payments.ledger_seq`（与单据域互不串）。
+#[test]
+fn recon_claim_payment_scope_backfills_ledger_seq() {
+    let (_dir, ctx) = ctx();
+    let vid = insert_voucher(&ctx, "PZ-2026-401");
+    insert_wps_index(&ctx, vid, 4, "rec-401", "S-2026-401");
+    let pay_id = create_linked_payment(&ctx, vid, 60_000);
+
+    let out = call(&ctx, "recon_claim", json!({"scope": "payment"})).unwrap();
+
+    assert_eq!(out["claimed"], 1, "{out}");
+    assert_eq!(
+        ledger_of(&ctx, "payments", "ledger_seq", &pay_id).as_deref(),
+        Some("S-2026-401")
+    );
+    // 单据域的列没被动过
+    assert_eq!(key_snapshot(&ctx, "documents", "ledger_no").len(), 0);
+}

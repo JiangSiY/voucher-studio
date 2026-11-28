@@ -540,6 +540,7 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
 
         // ---------- P6：单据/流水四色对账（CSV 路，只读；颜色判定只在 core） ----------
         "recon_compare" => recon::compare(ctx, &args)?,
+        "recon_claim" => recon::claim(ctx, &args)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 

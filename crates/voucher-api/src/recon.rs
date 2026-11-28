@@ -9,6 +9,10 @@
 //! [`ApiError::from_core`] 的全局映射。参数缺失一律在进入服务层之前就报 `invalid_args`，
 //! 免得用户看到「CSV 不存在：」这种由空路径推出来的误导文案。
 //!
+//! `recon_claim` 是同一模块的第二条命令：只把「认领」这件事交给服务层，
+//! `dryRun:true` 时本层在同一连接上手开事务、跑完认领后 `ROLLBACK`——
+//! 于是「会认领多少 / 跳过多少 / 冲突多少」与真实执行完全同源，而库里一行不变。
+//!
 //! `scopeNote` 必须原样回给前端（服务层用它说明「本次只覆盖 CSV 这一段」）——
 //! 本层不裁剪、不改写，测试里有逐字比对。
 
@@ -31,6 +35,16 @@ pub struct ReconQuery {
     pub csv_path: Option<String>,
     /// 金额容差（分）。缺省 0 = 一分不差才算绿。
     pub tolerance_cents: Option<i64>,
+}
+
+/// `recon_claim` 入参：`scope` 必填，`dryRun` 缺省 false（预演，零写入）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClaimQuery {
+    /// `document`（回填 `documents.ledger_no`）或 `payment`（回填 `payments.ledger_seq`）。
+    pub scope: Option<Scope>,
+    /// `true` = 只统计不落库（界面上的「先看看会认领多少」按钮）。
+    pub dry_run: Option<bool>,
 }
 
 /// 服务层错误 → 命令层错误码：参数类统一 `invalid_args`，其余沿用全局映射（不新造码）。
@@ -76,4 +90,49 @@ pub fn compare(ctx: &CoreContext, args: &Value) -> ApiResult<Value> {
     .map_err(map_core)?;
 
     to_value(report)
+}
+
+/// 从 WPS 索引把台账编号回填到单据/流水；`dryRun:true` 时统计后回滚，库内零写入。
+pub fn claim(ctx: &CoreContext, args: &Value) -> ApiResult<Value> {
+    let query: ClaimQuery = input(args)?;
+    let scope = query.scope.ok_or_else(|| {
+        ApiError::plain(
+            "invalid_args",
+            "缺少 scope：只能取 document（3 单据）或 payment（4 资金流水）",
+        )
+    })?;
+
+    let outcome = if query.dry_run.unwrap_or(false) {
+        dry_run_claim(ctx, scope)?
+    } else {
+        ctx.db
+            .with_conn(|conn| svc::claim_ledger_keys_from_wps_index(conn, scope))
+            .map_err(map_core)?
+    };
+
+    to_value(outcome)
+}
+
+/// 预演：手开事务 → 跑认领（服务层看到非 autocommit 连接，会跟着外层事务走）
+/// → 统计完 `ROLLBACK`。回滚失败要单独报出来，不能假装成功（否则界面上
+/// 「只是看看」的那个按钮会真的写库）。
+fn dry_run_claim(ctx: &CoreContext, scope: Scope) -> ApiResult<svc::ClaimOutcome> {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let outcome = svc::claim_ledger_keys_from_wps_index(conn, scope);
+            let rolled_back = conn.execute_batch("ROLLBACK");
+            match outcome {
+                Ok(outcome) => {
+                    rolled_back?;
+                    Ok(outcome)
+                }
+                // 认领本身失败：原样上抛，回滚尽力而为（失败也不覆盖原错误）。
+                Err(err) => {
+                    let _ = rolled_back;
+                    Err(err)
+                }
+            }
+        })
+        .map_err(map_core)
 }
