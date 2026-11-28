@@ -1,0 +1,83 @@
+
+=== 1. 门禁（--fast：已跳过） ===
+  [WARN] 跳过门禁（--fast）
+
+=== 2. Web 四门 + 两道 grep 门禁（scripts/guards.sh 单一真源，CI 同源） ===
+  [OK]   越层门禁（命令层无 db:: / Database / rusqlite / 裸 with_conn(tx)）
+  [OK]   平台范围门禁（仅 macOS：无 Windows cfg / 平台配置 / .ps1）
+  [OK]   Web 四门 + 文档防回潮（越权回归 / 密钥后端 / 备份调度 / 脚本自证 / 裁剪版优先 / WPS 用例数取自清单1）
+  [OK]   守卫自测（越层 7+3、平台 3+2、作用域 1+1、Web 四门与文档防回潮各 1 注入 + 1 撤销）
+
+=== 3. 用例数三处口径（README / 清单1 / 开发日志） ===
+  实测：Rust 673（单元 348 + 集成 325）；前端 65 文件 423 用例（vitest 实测）
+  [FAIL] README 写 654（README.md 首个「共 N 用例」），实测 voucher-core 673 = 单元 348 + 集成 325；差 -19
+         怎么改：把下列三处都改成 673（实测 = 单元 348 + 集成 325）——
+           ① README.md 首个「共 N 用例」→ 共 673 用例
+           ② docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个**」→ 测试 **673 个**
+           ③ docs/开发日志.md 最新一笔里的「voucher-core **N」→ voucher-core **673
+         注意：清单1/开发日志里还有历史数字，只改「首个/最新一笔」那处；改完重跑 audit。
+  [FAIL] 清单1 写 654（docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个」），实测 voucher-core 673 = 单元 348 + 集成 325；差 -19
+         怎么改：把下列三处都改成 673（实测 = 单元 348 + 集成 325）——
+           ① README.md 首个「共 N 用例」→ 共 673 用例
+           ② docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个**」→ 测试 **673 个**
+           ③ docs/开发日志.md 最新一笔里的「voucher-core **N」→ voucher-core **673
+         注意：清单1/开发日志里还有历史数字，只改「首个/最新一笔」那处；改完重跑 audit。
+  [FAIL] 开发日志 写 654（docs/开发日志.md 最后一个「voucher-core **N」），实测 voucher-core 673 = 单元 348 + 集成 325；差 -19
+         怎么改：把下列三处都改成 673（实测 = 单元 348 + 集成 325）——
+           ① README.md 首个「共 N 用例」→ 共 673 用例
+           ② docs/验收基线/清单1-非GUI测试映射.md 首个「测试 **N 个**」→ 测试 **673 个**
+           ③ docs/开发日志.md 最新一笔里的「voucher-core **N」→ voucher-core **673
+         注意：清单1/开发日志里还有历史数字，只改「首个/最新一笔」那处；改完重跑 audit。
+  [FAIL] 清单1 前端写 64 文件 414 用例，实测 65 文件 423 用例
+         怎么改：把 docs/验收基线/清单1-非GUI测试映射.md 首个「前端 **N 文件 M 用例**」改成「前端 **65 文件 423 用例**」
+
+=== 4. 生产代码危险模式（Rust） ===
+  [OK]   生产 unwrap/expect 共 0 处（基线 0：壳退役后无保留项）
+  [WARN] panic! 共 2 处（应在测试或不可达分支）
+  [OK]   unsafe 共 1 处（逐处需有注释说明安全性）
+  [WARN] unwrap_or_default 共 45 处（静默容错：确认是「有意」还是「掩盖损坏」）
+  [WARN] SQL format! 拼接 27 处
+
+=== 5. 前端健壮性 ===
+  [WARN] catch 块：完全空 0 处（应为 0）；静默 46 处——需逐个确认
+  [OK]   as any / @ts-ignore 共 0 处
+  [OK]   v-html 共 1 处（须为受控内容）
+  [OK]   无页面绕过 api 封装直接 invoke
+  [OK]   前端未自行拼附件路径（必须用后端下发的 fileAbs/enhancedAbs）
+
+=== 6. 契约守卫存在性 ===
+  [OK]   守卫在：前后端 invoke 名一致
+  [OK]   守卫在：配置默认值双端对齐
+  [OK]   守卫在：CSS 令牌引用有定义
+  [OK]   守卫在：附件 scope 与不得自拼路径
+  [OK]   守卫在：下钻 query 参数必须被 /data 页读取
+  [OK]   守卫在：控件尺寸统一走令牌
+  [OK]   守卫在：信息架构与拖动区
+  [OK]   守卫在：数据页真实化与新建条目
+  [OK]   守卫在：全量路由登记（router↔侧栏↔面板）
+  [OK]   守卫在：Web 四门 + 两道 grep 门禁的单一真源（layering/platform/web/--selftest）
+
+=== 7. 文档纪律抽查 ===
+  [OK]   bump 0.25.0 有对应开发日志条目
+  [WARN] 有 11 处「待补/未实装」措辞，需确认是否已过期
+  [OK]   挂账表条目数：112（新发现应登记为下一条）
+  [OK]   快照有头部注记：voucher-studio-audit-2026-09-27.md
+  [OK]   快照有头部注记：voucher-studio-audit-2026-10-18.md
+  [OK]   快照有头部注记：voucher-studio-fix-status-vs-analysis-2026-09-09.md
+  [OK]   快照有头部注记：voucher-studio-health-check-2026-09.md
+  [OK]   快照有头部注记：voucher-studio-project-analysis-2026-09-09.md
+  [OK]   快照有头部注记：voucher-studio-status-audit-2026-09-17.md
+
+=== 8. 依赖漏洞扫描（未启用） ===
+  [OK]   未启用（加 --deps 运行；CI 侧由 deps-audit job 非阻塞覆盖）
+
+=== 9. 纯 Web 发版链 ===
+  [OK]   release.sh 构建 center-server
+  [OK]   release.sh 产出 sha256sums.txt
+  [OK]   package-macos.sh 已删除
+
+=== 汇总 ===
+  FAIL 4 ｜ WARN 6
+  有 FAIL：按 docs/审计指南.md §2 判定严重度并处置（P0/P1 本轮修，P2/P3 进挂账）
+  用例数口径不一致 4 处 → 硬失败 exit 1（与 --strict 无关）。
+  按上面第 3 节给出的「怎么改」把三处数字改成 673，或把新增/删除的用例数补进文档后重跑。

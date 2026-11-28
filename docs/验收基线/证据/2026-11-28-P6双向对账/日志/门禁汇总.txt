@@ -1,0 +1,22 @@
+t103 门禁实跑（P6 双向对账） 2026-11-28T20:30:43+0800
+HEAD: b49b7fe0185a81634bf9774d7152e6853e07db93 (fix(core): P6 对账文案改人话——去掉函数名/表名/列名)
+工作树: 0 个改动
+
+frontend-typecheck         exit=0     3s  fe-typecheck.txt
+frontend-lint              exit=0     3s  fe-lint.txt
+frontend-format            exit=0    17s  fe-format.txt
+frontend-test              exit=0     7s  fe-test.txt
+frontend-build             exit=0     1s  fe-build.txt
+cargo-fmt                  exit=0     1s  fmt.txt
+cargo-clippy               exit=0    63s  clippy.txt
+cargo-test                 exit=101 146s  test-workspace.txt
+cargo-test-ci              exit=0   114s  test-workspace-ci.txt
+guards-selftest            exit=0     0s  guards-selftest.txt
+guards-layering            exit=0     0s  guards-layering.txt
+guards-platform            exit=0    22s  guards-platform.txt
+guards-web                 exit=0     0s  guards-web.txt
+audit-fast                 exit=1    32s  audit-fast.txt
+
+=== 汇总（exit 非 0 的门） ===
+cargo-test                 exit=101 146s  test-workspace.txt
+audit-fast                 exit=1    32s  audit-fast.txt

@@ -1,0 +1,700 @@
+//! t103 独立验收取证探针（临时，不入库；跑完删除）。
+//! 全部 tempdir + 合成数据；不碰生产库、不连 8787、不调 WPS。
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+use voucher_api::{dispatch, CoreContext};
+
+fn force_secrets() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        std::env::set_var(
+            "CENTER_SECRETS_FILE",
+            std::env::temp_dir().join(format!("voucher-t103-secrets-{}.json", std::process::id())),
+        );
+    });
+}
+
+mod tempdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct TempDir(PathBuf);
+    impl TempDir {
+        pub fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn ctx() -> (tempdir::TempDir, CoreContext) {
+    force_secrets();
+    let dir = tempdir::TempDir::new("voucher-t103-probe");
+    let ctx = CoreContext::init(Some(dir.path().to_path_buf())).unwrap();
+    (dir, ctx)
+}
+
+fn call(ctx: &CoreContext, cmd: &str, args: Value) -> Result<Value, voucher_api::ApiError> {
+    dispatch(ctx, cmd, args)
+}
+
+fn write_csv(dir: &tempdir::TempDir, name: &str, body: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, body.as_bytes()).expect("写 CSV");
+    path.to_string_lossy().into_owned()
+}
+
+/// 建单据；`ledger_no = None` → 不带台账编号（软件侧缺键）。
+fn create_doc(
+    ctx: &CoreContext,
+    ledger_no: Option<&str>,
+    doc_date: &str,
+    amount_cents: i64,
+    party: &str,
+) -> String {
+    let mut args = json!({
+        "direction": "receivable",
+        "bizType": "材料",
+        "docDate": doc_date,
+        "partyCode": party,
+        "projectCode": "GY-2026-001",
+        "amountCents": amount_cents,
+        "note": "t103 取证",
+        "materialName": "水泥",
+        "quantity": 1.0,
+        "unit": "吨",
+    });
+    if let Some(no) = ledger_no {
+        args["ledgerNo"] = json!(no);
+    }
+    match call(ctx, "document_create", args.clone()) {
+        Ok(v) => v["document"]["id"].as_str().unwrap().to_string(),
+        Err(e) => panic!("建单据失败 args={args} err={e:?}"),
+    }
+}
+
+fn create_payment(
+    ctx: &CoreContext,
+    ledger_seq: Option<&str>,
+    pay_date: &str,
+    amount_cents: i64,
+    party: &str,
+) -> String {
+    let mut args = json!({
+        "direction": "in",
+        "payDate": pay_date,
+        "amountCents": amount_cents,
+        "partyCode": party,
+        "note": "t103 取证",
+    });
+    if let Some(seq) = ledger_seq {
+        args["ledgerSeq"] = json!(seq);
+    }
+    match call(ctx, "payment_create", args.clone()) {
+        Ok(v) => v["payment"]["id"].as_str().unwrap().to_string(),
+        Err(e) => panic!("建流水失败 args={args} err={e:?}"),
+    }
+}
+
+
+/// `document_update` 收整份 `DocumentInput`：只改台账号时其余字段必须照原样回传。
+fn update_ledger_no(ctx: &CoreContext, id: &str, ledger_no: &str) {
+    let mut args = json!({
+        "id": id,
+        "direction": "receivable",
+        "bizType": "材料",
+        "docDate": "2026-11-02",
+        "partyCode": "01-001",
+        "projectCode": "GY-2026-001",
+        "amountCents": 50_000,
+        "materialName": "水泥",
+        "quantity": 1.0,
+        "unit": "吨",
+        "ledgerNo": ledger_no,
+    });
+    if ledger_no.is_empty() {
+        args["ledgerNo"] = json!("");
+    }
+    call(ctx, "document_update", args).expect("改台账号");
+}
+
+
+/// 只改台账号：走服务层 `documents::update_ledger_no`（`Some("")` = 清空，其余列不动）。
+fn set_ledger_no(ctx: &CoreContext, id: &str, ledger_no: &str) {
+    ctx.db
+        .with_conn(|conn| {
+            voucher_core::services::documents::update_ledger_no(conn, id, Some(ledger_no))
+        })
+        .expect("改台账号");
+}
+
+fn compare(ctx: &CoreContext, scope: &str, csv: &str, tolerance: Option<i64>) -> Value {
+    let mut args = json!({"scope": scope, "csvPath": csv});
+    if let Some(t) = tolerance {
+        args["toleranceCents"] = json!(t);
+    }
+    call(ctx, "recon_compare", args).expect("recon_compare 应成功")
+}
+
+fn items(report: &Value) -> Vec<Value> {
+    report["items"].as_array().unwrap().clone()
+}
+
+fn by_ref(report: &Value, ledger_ref: &str) -> Value {
+    items(report)
+        .into_iter()
+        .find(|i| i["ledgerRef"].as_str() == Some(ledger_ref))
+        .unwrap_or_else(|| panic!("找不到 ledgerRef={ledger_ref}：{report:#}"))
+}
+
+fn ledger_refs_without_ref(report: &Value) -> usize {
+    items(report)
+        .iter()
+        .filter(|i| i["ledgerRef"].is_null())
+        .count()
+}
+
+// ---------------------------------------------------------------- A1
+#[test]
+fn a1_four_colors_document_scope() {
+    let (dir, ctx) = ctx();
+    // 绿：编号/金额/日期/对方全对
+    create_doc(&ctx, Some("T-001"), "2026-11-01", 100_000, "01-001");
+    // 黄：金额差 200 元
+    create_doc(&ctx, Some("T-002"), "2026-11-02", 100_000, "01-001");
+    // 红（台账有、软件无）：CSV 里的 T-003 没有对应单据
+    // 灰（软件行无号）：第 4 张单据不登记台账号
+    create_doc(&ctx, None, "2026-11-03", 50_000, "01-001");
+
+    let csv = write_csv(
+        &dir,
+        "a1.csv",
+        "单据号,单据日期,单据金额,对方\nT-001,2026-11-01,1000.00,安国市津桓商贸有限公司\nT-002,2026-11-02,1200.00,安国市津桓商贸有限公司\nT-003,2026-11-04,300.00,安国市津桓商贸有限公司\n",
+    );
+    let r = compare(&ctx, "document", &csv, Some(0));
+
+    println!("A1 报告：{}", serde_json::to_string_pretty(&r).unwrap());
+    assert_eq!(r["rows"], 3, "CSV 数据行数");
+    assert_eq!(r["green"], 1, "绿应 1：{r:#}");
+    assert_eq!(r["yellow"], 1, "黄应 1：{r:#}");
+    assert_eq!(r["red"], 1, "红应 1：{r:#}");
+    assert_eq!(r["gray"], 1, "灰应 1：{r:#}");
+    assert_eq!(r["matched"], 2, "matched = 绿 + 黄");
+    assert_eq!(by_ref(&r, "T-001")["color"], "green");
+    assert_eq!(by_ref(&r, "T-001")["reason"], "matched");
+    assert_eq!(by_ref(&r, "T-002")["color"], "yellow");
+    assert_eq!(by_ref(&r, "T-002")["reason"], "amount_gap");
+    assert_eq!(by_ref(&r, "T-003")["color"], "red");
+    assert_eq!(by_ref(&r, "T-003")["reason"], "ledger_only");
+    let gray = items(&r)
+        .into_iter()
+        .find(|i| i["color"] == "gray")
+        .expect("应有一条灰");
+    assert_eq!(gray["reason"], "software_missing_key");
+    // 计数与明细必须一致
+    let counted = |c: &str| items(&r).iter().filter(|i| i["color"] == c).count();
+    for c in ["green", "yellow", "red", "gray"] {
+        assert_eq!(r[c].as_u64().unwrap() as usize, counted(c), "计数 {c} 与明细不一致");
+    }
+    println!("A1 通过：4 行 CSV / 3 张单据 → 绿1 黄1 红1 灰1，计数=明细");
+
+    // A1b：4 行 CSV + 4 张单据的全色矩阵（含软件单边红与空号灰）
+    let dir2 = tempdir::TempDir::new("voucher-t103-probe-b");
+    let ctx2 = CoreContext::init(Some(dir2.path().to_path_buf())).unwrap();
+    create_doc(&ctx2, Some("B-001"), "2026-11-01", 100_000, "01-001");
+    create_doc(&ctx2, Some("B-002"), "2026-11-02", 100_000, "01-001");
+    create_doc(&ctx2, Some("B-900"), "2026-11-05", 70_000, "01-001"); // 软件单边 → 红
+    create_doc(&ctx2, None, "2026-11-06", 40_000, "01-001"); // 无号 → 灰
+    let csv2 = write_csv(
+        &dir2,
+        "a1b.csv",
+        "单据号,单据日期,单据金额,对方\nB-001,2026-11-01,1000.00,安国市津桓商贸有限公司\nB-002,2026-11-02,1200.00,安国市津桓商贸有限公司\nB-777,2026-11-03,300.00,安国市津桓商贸有限公司\n,2026-11-04,200.00,安国市津桓商贸有限公司\n",
+    );
+    let r2 = compare(&ctx2, "document", &csv2, Some(0));
+    println!("A1b 报告：{}", serde_json::to_string_pretty(&r2).unwrap());
+    assert_eq!(r2["rows"], 4);
+    assert_eq!(r2["green"], 1);
+    assert_eq!(r2["yellow"], 1);
+    assert_eq!(r2["red"], 2, "台账单边 + 软件单边各一条红：{r2:#}");
+    assert_eq!(r2["gray"], 2, "空号行 + 无号单据各一条灰：{r2:#}");
+    assert_eq!(items(&r2).len(), 6, "4 行 CSV + 2 条软件侧补充");
+}
+
+// ---------------------------------------------------------------- A2
+#[test]
+fn a2_payment_scope_pairs_by_ledger_seq() {
+    let (dir, ctx) = ctx();
+    let doc = create_doc(&ctx, Some("SEQ-1"), "2026-11-01", 100_000, "01-001");
+    let pay = create_payment(&ctx, Some("SEQ-1"), "2026-11-01", 100_000, "01-001");
+    create_doc(&ctx, Some("DOC-ONLY"), "2026-11-02", 30_000, "01-001");
+
+    let csv = write_csv(
+        &dir,
+        "a2.csv",
+        "流水序号,日期,发生额,对方\nSEQ-1,2026-11-01,1000.00,安国市津桓商贸有限公司\n",
+    );
+    let r = compare(&ctx, "payment", &csv, Some(0));
+    println!("A2 报告：{}", serde_json::to_string_pretty(&r).unwrap());
+    assert_eq!(r["scope"], "payment");
+    assert_eq!(r["green"], 1, "{r:#}");
+    let it = by_ref(&r, "SEQ-1");
+    assert_eq!(
+        it["docId"].as_str().unwrap(),
+        pay,
+        "流水域必须配到 payments 行（docId 是流水 id），不是单据 {doc}"
+    );
+    assert_ne!(it["docId"].as_str().unwrap(), doc);
+    assert_eq!(items(&r).len(), 1, "流水侧只有 1 行，单据域独有的行不得混进来：{r:#}");
+    let refs: Vec<String> = items(&r)
+        .iter()
+        .map(|i| i["ledgerRef"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(!refs.iter().any(|x| x == "DOC-ONLY"), "跨域串号：{refs:?}");
+    assert_eq!(r["red"], 0, "单据域独有的行不属于流水域的差集：{r:#}");
+
+    // 反向：单据域用同一份键，必须配到 documents 行
+    let csv_doc = write_csv(
+        &dir,
+        "a2-doc.csv",
+        "单据号,单据日期,单据金额,对方\nSEQ-1,2026-11-01,1000.00,安国市津桓商贸有限公司\n",
+    );
+    let rd = compare(&ctx, "document", &csv_doc, Some(0));
+    println!("A2 单据域报告：{}", serde_json::to_string_pretty(&rd).unwrap());
+    assert_eq!(
+        by_ref(&rd, "SEQ-1")["docId"].as_str().unwrap(),
+        doc,
+        "单据域必须配到 documents 行"
+    );
+    println!("A2 通过：流水域配 {pay}、单据域配 {doc}，两域键不串");
+}
+
+// ---------------------------------------------------------------- A3
+#[test]
+fn a3_tolerance_is_strictly_greater() {
+    let (dir, ctx) = ctx();
+    create_doc(&ctx, Some("C-1"), "2026-11-01", 100_000, "01-001");
+
+    // 差 1 分：容差 0 → 黄；容差 1（等于）→ 绿
+    let csv1 = write_csv(&dir, "a3-1.csv", "单据号,单据金额\nC-1,1000.01\n");
+    let strict = compare(&ctx, "document", &csv1, Some(0));
+    println!("A3 差1分/容差0：{}", serde_json::to_string_pretty(&strict).unwrap());
+    assert_eq!(strict["yellow"], 1, "差 1 > 容差 0 → 黄");
+    assert_eq!(strict["items"][0]["reason"], "amount_gap");
+
+    let equal = compare(&ctx, "document", &csv1, Some(1));
+    println!("A3 差1分/容差1：{}", serde_json::to_string_pretty(&equal).unwrap());
+    assert_eq!(equal["green"], 1, "差 1 == 容差 1 → 绿（等于不算超）");
+    assert_eq!(equal["items"][0]["reason"], "matched");
+
+    // 差 100 分：容差 100 → 绿；容差 99 → 黄
+    let csv100 = write_csv(&dir, "a3-100.csv", "单据号,单据金额\nC-1,1001.00\n");
+    let eq100 = compare(&ctx, "document", &csv100, Some(100));
+    println!("A3 差100分/容差100：{}", serde_json::to_string_pretty(&eq100).unwrap());
+    assert_eq!(eq100["green"], 1, "差 100 == 容差 100 → 绿");
+    let over = compare(&ctx, "document", &csv100, Some(99));
+    println!("A3 差100分/容差99：{}", serde_json::to_string_pretty(&over).unwrap());
+    assert_eq!(over["yellow"], 1, "差 100 > 容差 99 → 黄");
+}
+
+// ---------------------------------------------------------------- A4
+#[test]
+fn a4_unsettled_gap_never_changes_color() {
+    let (dir, ctx) = ctx();
+    create_doc(&ctx, Some("D-1"), "2026-11-01", 100_000, "01-001");
+
+    // 1 分尾差：字段回 1，但不出「未结差」提示，颜色仍绿
+    let csv1 = write_csv(
+        &dir,
+        "a4-1.csv",
+        "单据号,单据日期,单据金额,对方,未结\nD-1,2026-11-01,1000.00,安国市津桓商贸有限公司,999.99\n",
+    );
+    let r1 = compare(&ctx, "document", &csv1, Some(0));
+    println!("A4 尾差1分：{}", serde_json::to_string_pretty(&r1).unwrap());
+    assert_eq!(r1["green"], 1, "未结差不改颜色");
+    assert_eq!(r1["items"][0]["unsettledGapCents"], 1);
+    assert_eq!(r1["items"][0]["color"], "green");
+    let msg1 = r1["items"][0]["message"].as_str().unwrap();
+    assert!(!msg1.contains("未结差"), "1 分尾差不出提示语：{msg1}");
+
+    // 101 分：仍绿，但 message 出现「未结差」
+    let csv2 = write_csv(
+        &dir,
+        "a4-2.csv",
+        "单据号,单据日期,单据金额,对方,未结\nD-1,2026-11-01,1000.00,安国市津桓商贸有限公司,998.99\n",
+    );
+    let r2 = compare(&ctx, "document", &csv2, Some(0));
+    println!("A4 尾差101分：{}", serde_json::to_string_pretty(&r2).unwrap());
+    assert_eq!(r2["items"][0]["unsettledGapCents"], 101);
+    assert_eq!(r2["items"][0]["color"], "green", ">100 分也不改颜色");
+    let msg2 = r2["items"][0]["message"].as_str().unwrap();
+    assert!(msg2.contains("未结差"), ">100 分要出提示：{msg2}");
+
+    // 未结差不影响红/黄判定：金额也差 200 → 黄，未结差 101 只附注
+    let csv3 = write_csv(
+        &dir,
+        "a4-3.csv",
+        "单据号,单据金额,未结\nD-1,1200.00,998.99\n",
+    );
+    let r3 = compare(&ctx, "document", &csv3, Some(0));
+    println!("A4 金额也差：{}", serde_json::to_string_pretty(&r3).unwrap());
+    assert_eq!(r3["items"][0]["color"], "yellow", "颜色只由金额/日期/对方决定");
+    assert!(r3["items"][0]["message"].as_str().unwrap().contains("未结差"));
+}
+
+// ---------------------------------------------------------------- A5
+#[test]
+fn a5_missing_or_duplicate_keys_are_gray_not_red() {
+    let (dir, ctx) = ctx();
+    // ① 软件行无号
+    create_doc(&ctx, None, "2026-11-01", 100_000, "01-001");
+    // ② 台账行无编号（CSV 空号行）
+    // ③ 同号在台账内重复
+    create_doc(&ctx, Some("E-2"), "2026-11-02", 50_000, "01-001");
+
+    let csv = write_csv(
+        &dir,
+        "a5.csv",
+        "单据号,单据日期,单据金额,对方\n,2026-11-03,10.00,安国市津桓商贸有限公司\nE-2,2026-11-02,500.00,安国市津桓商贸有限公司\nE-2,2026-11-02,500.00,安国市津桓商贸有限公司\n",
+    );
+    let r = compare(&ctx, "document", &csv, Some(0));
+    println!("A5 报告：{}", serde_json::to_string_pretty(&r).unwrap());
+    assert_eq!(r["red"], 0, "三种缺键都不得计入红：{r:#}");
+    assert_eq!(r["yellow"], 0);
+    assert_eq!(r["gray"], 4, "空号行 1 + 重复号 2 行 + 软件无号 1 = 4：{r:#}");
+    assert_eq!(r["green"], 0);
+    let reasons: Vec<String> = items(&r)
+        .iter()
+        .map(|i| i["reason"].as_str().unwrap().to_string())
+        .collect();
+    println!("A5 reasons = {reasons:?}");
+    assert_eq!(reasons.iter().filter(|r| *r == "missing_ledger_ref").count(), 1);
+    assert_eq!(reasons.iter().filter(|r| *r == "ledger_duplicate").count(), 2);
+    assert_eq!(reasons.iter().filter(|r| *r == "software_missing_key").count(), 1);
+    assert_eq!(
+        ledger_refs_without_ref(&r),
+        2,
+        "空号行与软件无号行都没有 ledgerRef（其余两行带 E-2）"
+    );
+}
+
+// ---------------------------------------------------------------- A6
+const FORBIDDEN: [&str; 5] = ["ledger_check", "ledger_no", "ledger_seq", "documents", "payments"];
+
+fn assert_no_internal_names(text: &str, where_: &str) {
+    for token in FORBIDDEN {
+        assert!(
+            !text.contains(token),
+            "{where_} 含内部标识「{token}」（用户可见文案不许出现）\n---\n{text}\n---"
+        );
+    }
+    assert!(
+        !text.contains("voucher_id"),
+        "{where_} 含内部标识「voucher_id」\n---\n{text}\n---"
+    );
+}
+
+#[test]
+fn a6_scope_note_is_human_and_free_of_internal_names() {
+    let (dir, ctx) = ctx();
+    create_doc(&ctx, Some("F-1"), "2026-11-01", 100_000, "01-001");
+    let csv = write_csv(&dir, "a6.csv", "单据号,单据金额\nF-1,1200.00\nF-404,9.99\n");
+    let r = compare(&ctx, "document", &csv, Some(0));
+    let note = r["scopeNote"].as_str().unwrap();
+    println!("A6 scopeNote 原文：\n{note}");
+    assert!(
+        note.contains("不等于台账漏记"),
+        "scopeNote 必须明确写「不等于台账漏记」：{note}"
+    );
+    assert!(note.contains("本次"), "scopeNote 要说清是「本次」范围：{note}");
+    assert_no_internal_names(note, "scopeNote");
+
+    // 全部用户可见文案：scopeNote + 每条 message + 灰说明里的固定语（后端侧）
+    let mut visible = String::new();
+    visible.push_str(note);
+    for it in items(&r) {
+        visible.push('\n');
+        visible.push_str(it["message"].as_str().unwrap());
+    }
+    println!("A6 全部用户可见文案（后端）：\n{visible}");
+    assert_no_internal_names(&visible, "全部用户可见文案");
+
+    // 流水域同一句话（域标签不同、措辞一致）
+    let rp = compare(&ctx, "payment", &write_csv(&dir, "a6-p.csv", "流水序号,发生额\nF-1,1.00\n"), Some(0));
+    let note_p = rp["scopeNote"].as_str().unwrap();
+    println!("A6 流水域 scopeNote：\n{note_p}");
+    assert!(note_p.contains("不等于台账漏记"));
+    assert_no_internal_names(note_p, "流水域 scopeNote");
+
+    // 源码里口径：用户可见文案的 grep 断言由 scripts 侧在同一份报告上复跑
+    println!("A6 通过：scopeNote 与全部 message 均无内部标识");
+}
+
+// ---------------------------------------------------------------- A7
+fn insert_voucher(ctx: &CoreContext, voucher_no: &str) -> i64 {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO vouchers
+                    (voucher_no, voucher_date, description, counterparty, amount_cents,
+                     status, tags, note, created_at, updated_at)
+                 VALUES (?1, '2026-11-01', '', '', 100000, 'draft', '[]', '', ?2, ?2)",
+                (voucher_no, "2026-11-01T00:00:00.000Z"),
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+}
+
+fn insert_wps_index(ctx: &CoreContext, voucher_id: i64, sheet_id: i64, record_id: &str, key: &str) {
+    ctx.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO wps_links
+                    (voucher_id, sheet_id, record_id, doc_type, idempotency_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'receivable', ?4, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+                (voucher_id, sheet_id, record_id, format!("idem-{record_id}")),
+            )?;
+            conn.execute(
+                "INSERT INTO wps_record_index
+                    (sheet_id, record_id, record_type, business_key, business_key_kind,
+                     fields_json, pulled_at)
+                 VALUES (?1, ?2, 'receivable', ?3, 'doc_no', '{}', '2026-11-01T00:00:00.000Z')",
+                (sheet_id, record_id, key),
+            )?;
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn create_linked_doc(ctx: &CoreContext, voucher_no: &str, record_id: &str, key: Option<&str>) -> String {
+    let vid = insert_voucher(ctx, voucher_no);
+    insert_wps_index(ctx, vid, 3, record_id, key.unwrap_or(""));
+    let mut args = json!({
+        "direction": "receivable",
+        "bizType": "材料",
+        "docDate": "2026-11-01",
+        "partyCode": "01-001",
+        "projectCode": "GY-2026-001",
+        "amountCents": 100_000,
+        "note": "t103 认领",
+        "materialName": "水泥",
+        "quantity": 1.0,
+        "unit": "吨",
+        "voucherId": vid,
+    });
+    if let Some(k) = key {
+        // 认领用例故意不给号：走 WPS 索引回填
+        let _ = k;
+    }
+    args["ledgerNo"] = json!(null);
+    call(ctx, "document_create", args)
+        .expect("建单据")
+        ["document"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn fingerprint(ctx: &CoreContext, table: &str) -> String {
+    ctx.db
+        .with_conn(|conn| {
+            let names: Vec<String> = conn
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let expr = names
+                .iter()
+                .map(|n| format!("quote(\"{n}\")"))
+                .collect::<Vec<_>>()
+                .join("||'|'||");
+            let dump: String = conn.query_row(
+                &format!("SELECT COALESCE(group_concat({expr}, char(10)), '') FROM {table}"),
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(format!("{}:{}", table, dump))
+        })
+        .unwrap()
+}
+
+#[test]
+fn a7_dry_run_writes_nothing_and_real_claim_does() {
+    let (_dir, ctx) = ctx();
+    let d1 = create_linked_doc(&ctx, "V-101", "rec-101", Some("K-101"));
+    let d2 = create_linked_doc(&ctx, "V-102", "rec-102", Some("K-102"));
+
+    let fp_before = fingerprint(&ctx, "documents");
+    let dry = call(&ctx, "recon_claim", json!({"scope": "document", "dryRun": true})).unwrap();
+    let fp_after_dry = fingerprint(&ctx, "documents");
+    println!("A7 dryRun 结果：{}", serde_json::to_string_pretty(&dry).unwrap());
+    assert_eq!(dry["claimed"], 2, "预演也应统计出会认领 2 条：{dry:#}");
+    assert_eq!(fp_before, fp_after_dry, "dryRun:true 必须零写入（documents 快照不等）");
+
+    let real = call(&ctx, "recon_claim", json!({"scope": "document"})).unwrap();
+    let fp_after_real = fingerprint(&ctx, "documents");
+    println!("A7 真跑结果：{}", serde_json::to_string_pretty(&real).unwrap());
+    assert_eq!(real["claimed"], 2);
+    assert_ne!(fp_before, fp_after_real, "真跑必须变样（否则快照本身无效）");
+
+    let keys: Vec<String> = ctx
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, ledger_no FROM documents ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{}={}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?.unwrap_or_default()
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    println!("A7 认领后 documents：{keys:?}");
+    assert!(keys.contains(&format!("{d1}=K-101")));
+    assert!(keys.contains(&format!("{d2}=K-102")));
+}
+
+// ---------------------------------------------------------------- A8
+#[test]
+fn a8_partial_unique_index_blocks_second_claim() {
+    let (_dir, ctx) = ctx();
+    let first = create_doc(&ctx, Some("G-1"), "2026-11-01", 100_000, "01-001");
+    let err = call(
+        &ctx,
+        "document_create",
+        json!({
+            "direction": "receivable", "bizType": "材料", "docDate": "2026-11-02",
+            "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": 50000,
+            "materialName": "水泥", "quantity": 1.0, "unit": "吨", "ledgerNo": "G-1",
+        }),
+    )
+    .unwrap_err();
+    println!("A8 第二条被拒：code={} message={}", err.code, err.message);
+    assert!(
+        err.message.contains("已被") && err.message.contains("认领"),
+        "文案要是人话「已被…认领」：{}",
+        err.message
+    );
+    assert!(err.message.contains("G-1"), "要点出是哪个号：{}", err.message);
+    assert!(!err.message.contains("UNIQUE"), "不许把 sqlite 原文抛给用户");
+
+    // 清空后同一号可被另一行认领
+    set_ledger_no(&ctx, &first, "");
+    let second = call(
+        &ctx,
+        "document_create",
+        json!({
+            "direction": "receivable", "bizType": "材料", "docDate": "2026-11-02",
+            "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": 50000,
+            "materialName": "水泥", "quantity": 1.0, "unit": "吨", "ledgerNo": "G-1",
+        }),
+    )
+    .unwrap();
+    println!("A8 清空后第二条：{}", serde_json::to_string_pretty(&second).unwrap());
+    assert_eq!(second["document"]["ledgerNo"], "G-1");
+}
+
+// ---------------------------------------------------------------- A9
+#[test]
+fn a9_claim_conflicts_never_overwrite() {
+    let (_dir, ctx) = ctx();
+
+    // 情形一：已有不同号 → 记冲突，保留原号
+    let a = create_linked_doc(&ctx, "V-201", "rec-201", Some("NEW-201"));
+    let a_id = a.clone();
+    set_ledger_no(&ctx, &a_id, "OLD-201");
+
+    // 情形二：目标号已被别行占用 → 记冲突，双方都不动
+    let b = create_linked_doc(&ctx, "V-202", "rec-202", Some("TAKEN-202"));
+    let holder = create_doc(&ctx, Some("TAKEN-202"), "2026-11-02", 90_000, "01-001");
+
+    let out = call(&ctx, "recon_claim", json!({"scope": "document"})).unwrap();
+    println!("A9 认领结果：{}", serde_json::to_string_pretty(&out).unwrap());
+    assert_eq!(out["claimed"], 0, "两条都该进 conflicts：{out:#}");
+    let conflicts = out["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 2, "{out:#}");
+    let c1 = conflicts
+        .iter()
+        .find(|c| c["id"].as_str() == Some(a.as_str()))
+        .expect("缺「已有不同号」冲突");
+    assert_eq!(c1["current"], "OLD-201");
+    assert_eq!(c1["target"], "NEW-201");
+    let c2 = conflicts
+        .iter()
+        .find(|c| c["id"].as_str() == Some(b.as_str()))
+        .expect("缺「目标被占用」冲突");
+    assert!(c2["current"].is_null());
+    assert_eq!(c2["target"], "TAKEN-202");
+    assert_eq!(c2["holder"].as_str().unwrap(), holder);
+
+    // 库内原值不变
+    let now = ctx
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, ledger_no FROM documents ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    println!("A9 认领后库内：{now:?}");
+    let get = |id: &str| {
+        now.iter()
+            .find(|(k, _)| k == id)
+            .and_then(|(_, v)| v.clone())
+    };
+    assert_eq!(get(&a), Some("OLD-201".into()), "已有号不得被覆盖");
+    assert_eq!(get(&b), None, "被占用时不得写入");
+    assert_eq!(get(&holder), Some("TAKEN-202".into()), "占用者不得被抢");
+}
+
+// ---------------------------------------------------------------- A10
+#[test]
+fn a10_compare_and_dry_run_are_read_only() {
+    let (dir, ctx) = ctx();
+    create_doc(&ctx, Some("H-1"), "2026-11-01", 100_000, "01-001");
+    create_doc(&ctx, None, "2026-11-02", 20_000, "01-001");
+    create_payment(&ctx, Some("H-SEQ"), "2026-11-03", 100_000, "01-001");
+    let _ = create_linked_doc(&ctx, "V-301", "rec-301", Some("H-WPS"));
+
+    let tables = ["documents", "payments", "vouchers", "parties", "projects"];
+    let before: Vec<String> = tables.iter().map(|t| fingerprint(&ctx, t)).collect();
+
+    let csv = write_csv(&dir, "a10.csv", "单据号,单据金额\nH-1,1000.00\nH-404,9.99\n");
+    let _ = compare(&ctx, "document", &csv, Some(0));
+    let _ = compare(&ctx, "payment", &write_csv(&dir, "a10p.csv", "流水序号,发生额\nH-SEQ,1000.00\n"), Some(0));
+    let dry = call(&ctx, "recon_claim", json!({"scope": "document", "dryRun": true})).unwrap();
+    println!("A10 dryRun：{}", serde_json::to_string_pretty(&dry).unwrap());
+    assert_eq!(dry["claimed"], 1, "应预演到 1 条会认领");
+
+    let after: Vec<String> = tables.iter().map(|t| fingerprint(&ctx, t)).collect();
+    for (idx, t) in tables.iter().enumerate() {
+        assert_eq!(
+            before[idx], after[idx],
+            "表 {t} 在 compare + claim(dryRun) 后指纹变了"
+        );
+    }
+    println!("A10 通过：{} 张表指纹前后一致", tables.len());
+}

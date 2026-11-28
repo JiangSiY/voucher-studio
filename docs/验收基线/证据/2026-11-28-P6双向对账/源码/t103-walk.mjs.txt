@@ -1,0 +1,82 @@
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+
+const BASE = 'http://127.0.0.1:8871';
+const FORBIDDEN = ['ledger_check', 'ledger_no', 'ledger_seq', 'documents', 'payments', 'voucher_id'];
+const out = { steps: [], texts: {}, counts: {}, forbiddenHits: [] };
+const log = (m) => { out.steps.push(m); console.log(m); };
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+
+await page.goto(`${BASE}/#/login`);
+await page.fill('input[type="password"]', 't103-verify-2026');
+await page.press('input[type="password"]', 'Enter');
+await page.waitForFunction(() => location.hash.includes('workbench') || location.hash.includes('data'), null, { timeout: 15000 });
+log('登录后 hash=' + (await page.evaluate(() => location.hash)));
+
+await page.goto(`${BASE}/#/reconcile`);
+await page.waitForSelector('.rec-domains', { timeout: 15000 });
+
+async function pickCsv(path) {
+  const chooserPromise = page.waitForEvent('filechooser', { timeout: 10000 });
+  await page.click('[data-pick-csv]');
+  const chooser = await chooserPromise;
+  await chooser.setFiles(path);
+  await page.waitForFunction((name) => {
+    const el = document.querySelector('.rec-path');
+    return el && el.textContent.includes(name);
+  }, path.split('/').pop(), { timeout: 15000 });
+}
+
+for (const domain of ['document', 'payment']) {
+  await page.click(`[data-domain="${domain}"]`);
+  await pickCsv(domain === 'document' ? '/tmp/t103/doc.csv' : '/tmp/t103/pay.csv');
+  await page.click('[data-recon-run]');
+  await page.waitForSelector('[data-recon-scope]', { timeout: 15000 });
+  await page.waitForTimeout(300);
+
+  const snap = await page.evaluate(() => {
+    const note = document.querySelector('[data-recon-scope]')?.textContent?.trim() ?? '';
+    const colors = {};
+    document.querySelectorAll('[data-color]').forEach((el) => {
+      colors[el.getAttribute('data-color')] = el.textContent.replace(/\s+/g, ' ').trim();
+    });
+    const rows = document.querySelectorAll('.data-panel tbody tr').length;
+    const text = document.body.innerText;
+    return { note, colors, rows, text };
+  });
+  out.texts[domain] = { note: snap.note, colors: snap.colors, rows: snap.rows };
+  out.counts[domain] = snap.colors;
+  for (const token of FORBIDDEN) {
+    if (snap.text.includes(token)) out.forbiddenHits.push({ domain, token });
+  }
+  if (domain === 'document') {
+    fs.writeFileSync('/tmp/t103/logs/ui-innertext-document.txt', snap.text);
+  } else {
+    fs.writeFileSync('/tmp/t103/logs/ui-innertext-payment.txt', snap.text);
+  }
+  await page.screenshot({ path: `/tmp/t103/shots/recon-${domain}.png`, fullPage: true });
+  log(`${domain}: 计数=${JSON.stringify(snap.colors)} 明细行=${snap.rows}`);
+  log(`${domain} scopeNote=${snap.note}`);
+}
+
+// 补号区（先预演）文案也纳入 A6 扫描
+await page.click('[data-domain="document"]');
+await page.click('[data-claim-preview]');
+await page.waitForTimeout(1200);
+const claimText = await page.evaluate(() => document.querySelector('[data-claim]')?.innerText ?? '');
+fs.writeFileSync('/tmp/t103/logs/ui-claim-area.txt', claimText);
+for (const token of FORBIDDEN) {
+  if (claimText.includes(token)) out.forbiddenHits.push({ domain: 'claim', token });
+}
+log('补号区 innerText 长度=' + claimText.length);
+await page.screenshot({ path: '/tmp/t103/shots/recon-claim.png', fullPage: true });
+
+out.consoleErrors = errors;
+fs.writeFileSync('/tmp/t103/logs/walk.json', JSON.stringify(out, null, 2));
+console.log('CONSOLE_ERRORS=' + JSON.stringify(errors));
+console.log('FORBIDDEN_HITS=' + JSON.stringify(out.forbiddenHits));
+await browser.close();

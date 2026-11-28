@@ -1,0 +1,4 @@
+
+> voucher-studio@0.25.0 lint
+> eslint src --ext .vue,.ts
+

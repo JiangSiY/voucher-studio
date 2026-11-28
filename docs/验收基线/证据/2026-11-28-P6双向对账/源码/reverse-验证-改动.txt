@@ -1,0 +1,25 @@
+t103 两条反向验证的临时改动记录（改完即还原，最终 HEAD b49b7fe 工作树 0 行）
+工作目录：/tmp/t103/wt（git worktree --detach b49b7fe），主树从未改动。
+
+① 让「用户可见文案不含内部标识」这条断言有机会失败
+文件：crates/voucher-core/src/services/recon.rs:283
+  - 改前：      "本次只比{}层（按台账{}配对）。CSV 只覆盖一段时，…"
+  + 改后：      "本次只比{}层（ledger_check 按台账{}配对）。CSV 只覆盖一段时，…"
+  （只加一个词，用来证明 A6 的 grep 断言确实盯着 scope_note，而不是恒真）
+  跑：CARGO_TARGET_DIR=/tmp/t103-target cargo test -p voucher-api --test t103_probe a6_scope_note -- --nocapture
+  结果：FAILED / exit 101 —— scopeNote 含内部标识「ledger_check」
+  还原：git checkout -- crates/voucher-core/src/services/recon.rs（git diff --stat 为空）
+  复绿：同一命令 → 1 passed / exit 0
+
+② 让「dryRun 零写入」这条断言有机会失败
+文件：crates/voucher-api/src/recon.rs:124
+  - 改前：      let rolled_back = conn.execute_batch("ROLLBACK");
+  + 改后：      let rolled_back = conn.execute_batch("COMMIT"); // t103 反向验证：故意提交
+  （把预演事务提交掉：如果 A7 的快照断言是恒真的，这一步不会红）
+  跑：CARGO_TARGET_DIR=/tmp/t103-target cargo test -p voucher-api --test t103_probe a7_dry_run -- --nocapture
+  结果：FAILED / exit 101 —— dryRun:true 必须零写入（documents 快照不等）
+  还原：git checkout -- crates/voucher-api/src/recon.rs（git diff --stat 为空）
+  复绿：同一命令 → 1 passed / exit 0
+
+注：两处改动只存在于 worktree，主树 HEAD b49b7fe 与工作树（0 行）从未被触碰；
+    探针与造数脚本同样是 worktree 内的临时测试文件，跑完已删除，未进仓库。

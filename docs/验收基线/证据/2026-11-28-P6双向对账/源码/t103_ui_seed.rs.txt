@@ -1,0 +1,44 @@
+//! t103 界面走查造数（临时，不入库）：把合成数据写进 VOUCHER_T103_UI_DIR。
+use serde_json::json;
+use voucher_api::{dispatch, CoreContext};
+
+#[test]
+fn seed_recon_ui_data() {
+    let dir = std::env::var("VOUCHER_T103_UI_DIR").expect("需要 VOUCHER_T103_UI_DIR");
+    std::env::set_var(
+        "CENTER_SECRETS_FILE",
+        std::path::Path::new(&dir).join("secrets.json"),
+    );
+    let ctx = CoreContext::init(Some(std::path::PathBuf::from(&dir))).unwrap();
+
+    let mk = |ledger: Option<&str>, date: &str, amount: i64, note: &str| {
+        let mut args = json!({
+            "direction": "receivable", "bizType": "材料", "docDate": date,
+            "partyCode": "01-001", "projectCode": "GY-2026-001", "amountCents": amount,
+            "materialName": "水泥", "quantity": 1.0, "unit": "吨", "note": note,
+        });
+        if let Some(no) = ledger {
+            args["ledgerNo"] = json!(no);
+        }
+        let v = dispatch(&ctx, "document_create", args.clone()).unwrap();
+        v["document"]["id"].as_str().unwrap().to_string()
+    };
+
+    let g = mk(Some("UI-1"), "2026-11-01", 100_000, "UI 绿");
+    let y = mk(Some("UI-2"), "2026-11-02", 100_000, "UI 黄");
+    let nokey = mk(None, "2026-11-03", 50_000, "UI 灰-无号");
+    let pay = dispatch(
+        &ctx,
+        "payment_create",
+        json!({
+            "direction": "in", "payDate": "2026-11-04", "amountCents": 100_000,
+            "partyCode": "01-001", "note": "UI 流水", "ledgerSeq": "UI-SEQ-1",
+        }),
+    )
+    .unwrap()["payment"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    println!("seed ok: docs {g} {y} {nokey}, payment {pay}");
+}
