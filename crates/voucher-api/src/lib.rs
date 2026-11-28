@@ -14,6 +14,7 @@
 
 pub mod accounting;
 pub mod aggregate;
+pub mod album;
 pub mod backup;
 pub mod biz;
 pub mod documents;
@@ -541,6 +542,10 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
         // ---------- P6：单据/流水四色对账（CSV 路，只读；颜色判定只在 core） ----------
         "recon_compare" => recon::compare(ctx, &args)?,
         "recon_claim" => recon::claim(ctx, &args)?,
+
+        // ---------- P7：月册（页数/小计/体积/耗时全部由 core 算） ----------
+        "album_plan" => album::plan(ctx, args)?,
+        "album_build" => album::build(ctx, args)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 
