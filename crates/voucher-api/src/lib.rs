@@ -28,6 +28,7 @@ pub mod parties;
 pub mod paste;
 pub mod payments;
 pub mod progress;
+pub mod recon;
 pub mod settings;
 pub mod settlements;
 pub mod vouchers;
@@ -536,6 +537,9 @@ pub fn dispatch(ctx: &CoreContext, cmd: &str, args: Value) -> ApiResult<Value> {
 
         // ---------- P5：台账粘贴模板（T1 单据 / T2 资金流水；TSV 只由 core 拼） ----------
         "paste_render" => paste::render(ctx, input(&args)?)?,
+
+        // ---------- P6：单据/流水四色对账（CSV 路，只读；颜色判定只在 core） ----------
+        "recon_compare" => recon::compare(ctx, &args)?,
 
         // ---------- WPS 凭据状态（只回 token_set/token_expires_at）----------
 
