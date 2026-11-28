@@ -591,34 +591,65 @@ fn jpeg_over_target_is_downscaled_and_smaller_than_source() {
 }
 
 #[test]
-fn estimate_switches_from_source_bytes_to_measured_after_a_build() {
+fn estimate_is_pure_calibrated_and_stable_without_remembering_builds() {
     let (_tmp, ctx) = test_ctx();
     let id = add_voucher(&ctx, "SZ-4", "2026-11-08", "估算", "商户", Some(100));
     add_jpeg(&ctx, id, "est", 1800, 1200);
-    // 实测均值是进程级静态量：同进程里别的用例先产过册时它会已经是实测值，
-    // 所以这里只断言「本进程一定有可用的估算」——首次兜底走源文件字节。
-    let plan_before = ctx
+    let plan = ctx
         .db
         .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
         .expect("plan");
-    assert!(plan_before.estimated_bytes > 0, "估算不应为 0");
+    assert_eq!(
+        plan.estimate_basis, "calibrated",
+        "有可读附件时应按标定系数估"
+    );
+    assert!(plan.estimated_bytes > 0, "估算不应为 0");
 
+    // 纯函数：同一份数据连问两次，数字必须一模一样（旧实现会把上一本册子的均值记进来）。
+    let again = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
+        .expect("plan");
+    assert_eq!(plan.estimated_bytes, again.estimated_bytes);
+    assert_eq!(plan.estimate_basis, again.estimate_basis);
+
+    // 产一本册子也不该改变下一次的估算（没有进程级记忆）。
     let out = ctx.paths.exports.join("est.pdf");
+    ctx.db
+        .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out))
+        .expect("build");
+    let after = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
+        .expect("plan");
+    assert_eq!(plan.estimated_bytes, after.estimated_bytes);
+    assert_eq!(after.estimate_basis, "calibrated");
+}
+
+#[test]
+fn estimate_is_within_35_percent_of_actual_album_bytes() {
+    // 这是「量级可信」，不是「精确预测」：实际字节随图片内容、字体子集化波动。
+    let (_tmp, ctx) = test_ctx();
+    let a = add_voucher(&ctx, "SZ-5", "2026-11-09", "估算-小图", "商户", Some(100));
+    add_jpeg(&ctx, a, "est-small", 1200, 900);
+    let b = add_voucher(&ctx, "SZ-6", "2026-11-10", "估算-大图", "商户", Some(200));
+    add_jpeg(&ctx, b, "est-large", 2400, 1600);
+
+    let plan = ctx
+        .db
+        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
+        .expect("plan");
+    let out = ctx.paths.exports.join("estimate.pdf");
     let built = ctx
         .db
         .with_conn(|conn| album_build(conn, &ctx.paths, &spec("2026-11", 4), &out))
         .expect("build");
-    let plan_after = ctx
-        .db
-        .with_conn(|conn| album_plan(conn, &ctx.paths, &spec("2026-11", 4)))
-        .expect("plan");
-    assert!(plan_after.estimate_measured);
-    // 实测均值乘张数应落在真实整册体积的同一量级（图片 1 张 + 文本页若干）
-    let ratio = plan_after.estimated_bytes as f64 / built.bytes as f64;
+    let diff = (plan.estimated_bytes as f64 - built.bytes as f64).abs() / built.bytes as f64;
     assert!(
-        (0.2..=5.0).contains(&ratio),
-        "估算与实测同一量级：est={} actual={}",
-        plan_after.estimated_bytes,
-        built.bytes
+        diff <= 0.35,
+        "估算与实际偏差应 ≤35%（量级可信即可）：est={} actual={} diff={:.1}%",
+        plan.estimated_bytes,
+        built.bytes,
+        diff * 100.0
     );
 }

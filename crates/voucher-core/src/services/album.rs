@@ -14,7 +14,6 @@
 //! - **零写入**：本模块只读库、只写调用方给的 PDF 文件；不记批次、不建表、不改 schema。
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Instant;
 
 use printpdf::{
@@ -76,15 +75,19 @@ const SCOL_AMOUNT: f32 = 56.0;
 /// ②段才做编码；这里只按「长边 ≤1600、JPEG q80」估体积（单张经验上限 220KB）
 pub const ALBUM_JPEG_TARGET_LONG_EDGE: u32 = 1600;
 pub const ALBUM_JPEG_QUALITY: u8 = 80;
-/// 最近一次产册的实测均值（进程内记忆）：`estimated_bytes` 用它反推，
-/// 不写死「每张 220KB」这类常数——小票照片和大图能差 10 倍，写死必然误报。
-static LAST_ESTIMATE: Mutex<Option<Estimate>> = Mutex::new(None);
 
-#[derive(Clone, Copy)]
-struct Estimate {
-    avg_image_bytes: u64,
-    avg_text_page_bytes: u64,
-}
+/// 压缩后 / 源文件 的字节比（只对长边超过 [`ALBUM_JPEG_TARGET_LONG_EDGE`] 的图生效）。
+///
+/// 标定样本：2026-11-28 P7a-② 实测的一张 1216×2688 手机照片，源文件 406,679 B，
+/// 缩到 1600 长边、q80 重编码后约 95,400 B（≈0.235）。换编码库、改质量或长边上限、
+/// 或者附件构成从「手机照片」明显变成「扫描件/截图」时，都要重新采样标定。
+const IMAGE_SHRINK_RATIO: f64 = 0.235;
+
+/// 文本页（封面/汇总/明细）平均字节。
+///
+/// 标定样本同上：整册 PDF 字节减去嵌入图字节，再除以非附件页数。
+/// 改版式、字号、表格列数或页脚文案都要重标。
+const TEXT_PAGE_BYTES: u64 = 3_000;
 
 // ---------- 规格与产物 ----------
 
@@ -194,11 +197,10 @@ pub struct AlbumPlan {
     pub by_party: Vec<Subtotal>,
     pub voucher_count: usize,
     pub attachment_count: usize,
-    /// ②段编码后的体积估算：优先用最近一次产册的实测均值；
-    /// 本进程还没产过册时，图片按附件**源文件字节和**（真实数据）估，文本页按 0 计
+    /// ②段编码后的体积估算：附件源文件字节 × 标定系数 + 文本页常数（纯函数，不看历史册子）
     pub estimated_bytes: u64,
-    /// `estimated_bytes` 用的是不是实测均值（false = 首次产册前的源字节兜底）
-    pub estimate_measured: bool,
+    /// 估算依据：`calibrated` = 按标定系数折算；`source-bytes` = 没有附件或读不出源字节时的兜底
+    pub estimate_basis: String,
 }
 
 /// 产册结果
@@ -506,7 +508,7 @@ pub fn album_plan(conn: &Connection, paths: &AppPaths, spec: &AlbumSpec) -> Resu
         ));
     }
     let text_pages = total_pages as usize - attachment_pages;
-    let (estimated_bytes, estimate_measured) = estimate_bytes(paths, &data.images, text_pages);
+    let (estimated_bytes, estimate_basis) = estimate_bytes(paths, &data.images, text_pages);
     Ok(AlbumPlan {
         month: spec.month.clone(),
         total_pages,
@@ -516,45 +518,59 @@ pub fn album_plan(conn: &Connection, paths: &AppPaths, spec: &AlbumSpec) -> Resu
         voucher_count: data.vouchers.len(),
         attachment_count: data.images.len(),
         estimated_bytes,
-        estimate_measured,
+        estimate_basis: estimate_basis.to_string(),
     })
 }
 
-/// 体积估算：有实测均值就乘张数；没有就按附件源文件字节和（图片）+ 0（文本页）。
-/// 之所以不用「每张 220KB」这类常数：小票照片压缩后 ~90KB、截图 4K 能到 ~220KB，
-/// 一册 368 张的误差能到一倍，估了也白估。
-fn estimate_bytes(paths: &AppPaths, images: &[AlbumImage], text_pages: usize) -> (u64, bool) {
-    if let Some(est) = *LAST_ESTIMATE.lock().expect("estimate lock") {
-        return (
-            est.avg_image_bytes * images.len() as u64 + est.avg_text_page_bytes * text_pages as u64,
-            true,
-        );
+/// 体积估算：源文件字节 × 标定系数（大图）+ 原字节（小图直接嵌入）+ 文本页常数。
+///
+/// 纯函数：不读任何跨调用状态——同一份数据、同一个库，估出来的数永远一样。
+/// 之前用进程级静态缓存记住上一本的实测均值，会把别的月份、别的数据目录
+/// 的样本套进来，测试之间也互相污染。
+///
+/// 返回 `(估算字节, 依据)`；依据只有两种：`calibrated` / `source-bytes`。
+fn estimate_bytes(
+    paths: &AppPaths,
+    images: &[AlbumImage],
+    text_pages: usize,
+) -> (u64, &'static str) {
+    let text_bytes = TEXT_PAGE_BYTES.saturating_mul(text_pages as u64);
+    if images.is_empty() {
+        return (text_bytes, "source-bytes");
     }
-    let source: u64 = images
+    let mut image_bytes: u64 = 0;
+    let mut unreadable = false;
+    for img in images {
+        match image_estimate(paths, img) {
+            Some(bytes) => image_bytes += bytes,
+            None => unreadable = true,
+        }
+    }
+    if unreadable {
+        // 有图读不出字节：整册退回「源文件字节和 + 文本页」口径，并如实标注依据。
+        return (source_bytes(paths, images) + text_bytes, "source-bytes");
+    }
+    (image_bytes + text_bytes, "calibrated")
+}
+
+/// 单张附件的预计嵌入字节：长边超 1600 按标定系数折算，其余按源文件原字节（直接嵌入）。
+fn image_estimate(paths: &AppPaths, img: &AlbumImage) -> Option<u64> {
+    let abs = abs_of(paths, &img.path);
+    let len = std::fs::metadata(&abs).ok()?.len();
+    let (w, h) = image::image_dimensions(&abs).ok()?;
+    Some(if w.max(h) > ALBUM_JPEG_TARGET_LONG_EDGE {
+        (len as f64 * IMAGE_SHRINK_RATIO).round() as u64
+    } else {
+        len
+    })
+}
+
+fn source_bytes(paths: &AppPaths, images: &[AlbumImage]) -> u64 {
+    images
         .iter()
         .filter_map(|img| std::fs::metadata(abs_of(paths, &img.path)).ok())
         .map(|m| m.len())
-        .sum();
-    (source, false)
-}
-
-/// 产册结束后记住这批的实测均值（下一本册子的 `estimated_bytes` 用）
-fn remember_estimate(embedded_bytes: u64, images: usize, total_bytes: u64, text_pages: usize) {
-    let avg_image_bytes = if images > 0 {
-        embedded_bytes / images as u64
-    } else {
-        0
-    };
-    let text_bytes = total_bytes.saturating_sub(embedded_bytes);
-    let avg_text_page_bytes = if text_pages > 0 {
-        text_bytes / text_pages as u64
-    } else {
-        0
-    };
-    *LAST_ESTIMATE.lock().expect("estimate lock") = Some(Estimate {
-        avg_image_bytes,
-        avg_text_page_bytes,
-    });
+        .sum()
 }
 
 fn validate_spec(spec: &AlbumSpec) -> Result<()> {
@@ -1188,12 +1204,6 @@ pub fn album_build_observed(
     }
     doc.save(out_path)?;
     let bytes = std::fs::metadata(out_path)?.len();
-    remember_estimate(
-        stats.embedded_bytes,
-        stats.count,
-        bytes,
-        (total as usize).saturating_sub(image_pages),
-    );
     Ok(AlbumBuilt {
         path: out_path.to_path_buf(),
         total_pages: total,
@@ -1455,7 +1465,6 @@ fn draw_detail_page(
 /// 附件处理统计（给 `AlbumBuilt` 与体积实测用）
 #[derive(Default)]
 struct ImageStats {
-    count: usize,
     embedded_bytes: u64,
     long_edge_max: u32,
 }
@@ -1496,7 +1505,6 @@ fn draw_attachment_page(
                     let (pw, ph) = prepared.dims();
                     stats.embedded_bytes += prepared.weight_bytes();
                     stats.long_edge_max = stats.long_edge_max.max(pw.max(ph));
-                    stats.count += 1;
                     c.image(&prepared, x, top, cell_w, box_h);
                 }
                 Err(e) => {
