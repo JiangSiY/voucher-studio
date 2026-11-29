@@ -211,6 +211,12 @@ onMounted(() => {
 
       <div v-if="plan" class="summary">
         <div class="stat">
+          <span class="k">本月口径</span><span class="v">{{ plan.source }}</span>
+        </div>
+        <div v-if="plan.excludedVouchers" class="stat bad">
+          <span class="k">历史凭证未纳入</span><span class="v">{{ plan.excludedVouchers }}</span>
+        </div>
+        <div class="stat">
           <span class="k">凭证张数</span><span class="v">{{ totals.vouchers }}</span>
         </div>
         <div class="stat">

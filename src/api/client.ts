@@ -807,6 +807,10 @@ export interface EntryVoucher {
 
 export interface PeriodPlan {
   period: string;
+  /** 本月数据源：单据（当月 documents 有行）或 凭证（兜底） */
+  source: string;
+  /** 单据口径下同月未纳入的历史凭证张数 */
+  excludedVouchers: number;
   receipts: EntryVoucher[];
   payments: EntryVoucher[];
   accruals: EntryVoucher[];

@@ -31,6 +31,9 @@ use crate::{CoreError, Result};
 pub const RECEIVABLE_CODE: &str = "1122";
 /// 应付账款科目
 pub const PAYABLE_CODE: &str = "2202";
+/// 未分类：不编科目。命中它的单据在投影时记 issue、整批不出凭证，
+/// 导出抄单纸时整批拒导（用户 2026-11-29 拍板：不替业务编科目）。
+pub const UNCLASSIFIED_BIZ_TYPE: &str = "未分类";
 
 /// 默认科目表（来源：V5「9 科目映射」22 条 + `config/kis_acct_map.json`）。
 ///
@@ -44,6 +47,8 @@ const DEFAULT_CATEGORY_MAPS: &[(&str, &str, &str, &str, &str)] = &[
     ("往来款", "1221", "其他应收款", "借", "往来款"),
     ("材料", "540101", "材料成本", "借", "项目成本"),
     ("施工外包", "540102", "施工外包成本", "借", "项目成本"),
+    ("并网费用", "540103", "并网及其他", "借", "项目成本"),
+    // 旧名保留：2026-11-27 词表改名前的单据仍可能带「并网费」
     ("并网费", "540103", "并网及其他", "借", "项目成本"),
     ("上料", "540103", "并网及其他", "借", "项目成本"),
     ("业务费", "540103", "并网及其他", "借", "项目成本"),
@@ -60,24 +65,31 @@ const DEFAULT_CATEGORY_MAPS: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 /// 账户 → 科目。V5 改版后「账户」字段装的是结算方式（银行转账/微信/…），
-/// 所以键直接用这些值；`_default` 兜底走建行。
+/// 所以键直接用这些值；`_default` 兜底走银行。
+///
+/// 2026-11-29 按用户拍板统一走 `1012 其他货币资金`：账套的 28 个一级科目里
+/// 没有 1002，实际跑的是 1012（明细形如 101206）。用户尚未给 1012 的明细清单，
+/// 故先只出一级 1012，实际账户名写在该行摘要里。
 const DEFAULT_ACCOUNT_MAPS: &[(&str, &str, &str)] = &[
-    ("银行转账", "100201", "银行存款-建行"),
-    ("工行", "1002", "银行存款"),
-    ("建行", "100201", "银行存款-建行"),
-    ("农行", "100202", "银行存款-农行"),
+    ("银行转账", "1012", "其他货币资金"),
+    ("工行", "1012", "其他货币资金"),
+    ("建行", "1012", "其他货币资金"),
+    ("农行", "1012", "其他货币资金"),
     ("现金", "1001", "库存现金"),
-    ("微信", "100203", "银行存款-微信"),
-    ("支付宝", "100204", "银行存款-支付宝"),
+    ("微信", "1012", "其他货币资金"),
+    ("支付宝", "1012", "其他货币资金"),
     ("承兑", "1121", "应收票据"),
-    ("其他", "1002", "银行存款"),
-    ("_default", "1002", "银行存款"),
+    ("其他", "1012", "其他货币资金"),
+    ("_default", "1012", "其他货币资金"),
 ];
 
 /// 计提时的贷方科目（分类 → 贷方）。缺省一律 2202 应付账款；
-/// 职工薪酬记应付职工薪酬、税金走应交税费（与脚本 `accrual` 表同口径）。
+/// 职工薪酬与施工意外险记 2241 其他应付款。
+///
+/// 原为 2211 应付职工薪酬，但设计 §10.2 明写 2211 在账套里「未启用」且
+/// 「工资走管理费用 + 应付个人」，故改挂 2241（应付个人）。
 const DEFAULT_ACCRUAL_CREDIT: &[(&str, &str, &str)] = &[
-    ("职工薪酬", "2211", "应付职工薪酬"),
+    ("职工薪酬", "2241", "其他应付款"),
     ("施工意外险", "2241", "其他应付款"),
 ];
 
@@ -92,6 +104,11 @@ pub struct EntryLine {
     pub debit_cents: i64,
     pub credit_cents: i64,
     pub project_key: String,
+    /// 辅助核算名称（只在投影内存里用，不落库）：
+    /// 往来类科目记对方名、成本/收入类科目记项目名、无辅助为空串。
+    /// 导出抄单纸时再按名字查 `parties.legacy_kis_code` / `projects.code` 拼辅助段。
+    #[serde(default)]
+    pub aux_name: String,
     pub source_type: String,
     pub source_ref: String,
 }
@@ -119,6 +136,11 @@ impl EntryVoucher {
 #[serde(rename_all = "camelCase")]
 pub struct PeriodPlan {
     pub period: String,
+    /// 本月数据源：`单据`（当月 `documents` 有行）或 `凭证`（退回 `vouchers+voucher_ext`）。
+    /// 用户 2026-11-29 拍板「新单优先，没单的月用凭证兜底」。
+    pub source: String,
+    /// 单据口径下同月**未被单据/收付款覆盖**的历史凭证张数（页头要注明「另有 N 张未纳入」）
+    pub excluded_vouchers: usize,
     pub receipts: Vec<EntryVoucher>,
     pub payments: Vec<EntryVoucher>,
     pub accruals: Vec<EntryVoucher>,
@@ -246,7 +268,13 @@ fn category_map(conn: &Connection, category: &str) -> Result<Option<(String, Str
         .prepare("SELECT account_code, account_name FROM acct_category_maps WHERE category = ?1")?;
     let mut rows = stmt.query(params![category])?;
     if let Some(r) = rows.next()? {
-        return Ok(Some((r.get(0)?, r.get(1)?)));
+        let code: String = r.get(0)?;
+        let name: String = r.get(1)?;
+        // 空科目 = 该类故意不编科目（如「未分类」），调用方按「没有映射」处理
+        if code.trim().is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some((code, name)));
     }
     Ok(None)
 }
@@ -385,7 +413,52 @@ fn cat_brief(rows: &[&CashRow]) -> String {
     cats.join("、")
 }
 
-/// 生成一期的分录方案（不写库，供「预演」与「写入」共用）
+/// 一期的日期边界，左闭右开：`2026-11` → `("2026-11-01", "2026-12-01")`。
+///
+/// 单据侧用 `documents.doc_date`、流水侧用 `payments.pay_date`；两边同一边界，
+/// 避免「凭证在 11 月、单据在 10 月」的双记或漏记（评审 §6.3）。
+fn period_bounds(period: &str) -> (String, String) {
+    let start = format!("{period}-01");
+    let mut parts = period.split('-');
+    let year: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(9999);
+    let month: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(12);
+    let end = if month >= 12 {
+        format!("{:04}-01-01", year + 1)
+    } else {
+        format!("{:04}-{:02}-01", year, month + 1)
+    };
+    (start, end)
+}
+
+/// 当月 `documents` 是否有行（决定走单据口径还是凭证兜底）。
+fn document_count(conn: &Connection, start: &str, end: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM documents WHERE doc_date >= ?1 AND doc_date < ?2",
+        params![start, end],
+        |r| r.get(0),
+    )?)
+}
+
+/// 单据口径下，同月**没有被单据/收付款覆盖**的历史凭证张数。
+///
+/// `voucher_id` 是新表指向旧凭证的唯一线索（documents / payments 各有一列）；
+/// 两张新表都没挂的旧凭证就是「未纳入」，页头要如实告诉用户，不能装看不见。
+fn uncovered_voucher_count(conn: &Connection, period: &str) -> Result<usize> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM vouchers v
+          WHERE substr(v.voucher_date, 1, 7) = ?1
+            AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.voucher_id = v.id)
+            AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.voucher_id = v.id)",
+        params![period],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
+/// 生成一期的分录方案（不写库，供「预演」与「写入」共用）。
+///
+/// 数据源按月自动选择（用户 2026-11-29 拍板）：当月 `documents` 有行 → 单据口径；
+/// 否则退回 `vouchers + voucher_ext`（存量凭证兜底）。
 pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
     seed_defaults(conn)?;
     let mut plan = PeriodPlan {
@@ -393,13 +466,38 @@ pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
         ..Default::default()
     };
 
-    let receipts = load_cash_rows(conn, period, DOC_TYPE_CASH_IN)?;
-    let payments = load_cash_rows(conn, period, DOC_TYPE_CASH_OUT)?;
-    let accruals = load_accrual_rows(conn, period)?;
+    let (start, end) = period_bounds(period);
+    if document_count(conn, &start, &end)? > 0 {
+        plan.source = "单据".into();
+        plan.excluded_vouchers = uncovered_voucher_count(conn, period)?;
+        // 库存单（stock）的核算未建模：不能静默丢掉，否则月结少记存货。
+        let stock: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM documents
+              WHERE direction = 'stock' AND doc_date >= ?1 AND doc_date < ?2",
+            params![start, end],
+            |r| r.get(0),
+        )?;
+        if stock > 0 {
+            plan.issues.push(format!(
+                "本月有 {stock} 张库存单据：库存核算尚未纳入抄单纸，请先确认如何处理"
+            ));
+        }
+        let receipts = load_payment_rows(conn, "in", &start, &end)?;
+        let payments = load_payment_rows(conn, "out", &start, &end)?;
+        let accruals = load_document_rows(conn, &start, &end)?;
+        build_document_receipts(conn, &mut plan, &receipts)?;
+        build_document_payments(conn, &mut plan, &payments)?;
+        build_document_accruals(conn, &mut plan, &accruals)?;
+    } else {
+        plan.source = "凭证".into();
+        let receipts = load_cash_rows(conn, period, DOC_TYPE_CASH_IN)?;
+        let payments = load_cash_rows(conn, period, DOC_TYPE_CASH_OUT)?;
+        let accruals = load_accrual_rows(conn, period)?;
 
-    build_receipts(conn, &mut plan, &receipts)?;
-    build_payments(conn, &mut plan, &payments)?;
-    build_accruals(conn, &mut plan, &accruals)?;
+        build_receipts(conn, &mut plan, &receipts)?;
+        build_payments(conn, &mut plan, &payments)?;
+        build_accruals(conn, &mut plan, &accruals)?;
+    }
 
     // 借贷不平的凭证直接挂 issue（不在这里调平）
     for v in plan
@@ -417,6 +515,496 @@ pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
         }
     }
     Ok(plan)
+}
+
+/// 一笔收付款（`payments` 行 + 关联出来的往来/项目名）。
+#[derive(Debug, Clone)]
+struct PaymentRow {
+    payment_id: String,
+    date: String,
+    amount_cents: i64,
+    account: String,
+    party_name: String,
+    project_name: String,
+}
+
+/// 一张参与计提的单据（`documents` 行 + 关联出来的往来/项目名）。
+#[derive(Debug, Clone)]
+struct DocumentRow {
+    doc_id: String,
+    direction: String,
+    biz_type: String,
+    date: String,
+    amount_cents: i64,
+    party_name: String,
+    project_name: String,
+}
+
+fn load_payment_rows(
+    conn: &Connection,
+    direction: &str,
+    start: &str,
+    end: &str,
+) -> Result<Vec<PaymentRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.pay_date, p.amount_cents, p.account,
+                COALESCE(pt.name, ''), COALESCE(pr.name, '')
+           FROM payments p
+           LEFT JOIN parties pt ON pt.code = p.party_code
+           LEFT JOIN projects pr ON pr.code = p.project_code
+          WHERE p.direction = ?1 AND p.pay_date >= ?2 AND p.pay_date < ?3
+          ORDER BY p.pay_date, p.id",
+    )?;
+    let rows = stmt.query_map(params![direction, start, end], |r| {
+        Ok(PaymentRow {
+            payment_id: r.get(0)?,
+            date: r.get(1)?,
+            amount_cents: r.get(2)?,
+            account: r.get(3)?,
+            party_name: r.get(4)?,
+            project_name: r.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn load_document_rows(conn: &Connection, start: &str, end: &str) -> Result<Vec<DocumentRow>> {
+    // 只取应收/应付；库存单（stock）的核算未建模，P9 不入总账。
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.direction, d.biz_type, d.doc_date, d.amount_cents,
+                COALESCE(pt.name, ''), COALESCE(pr.name, '')
+           FROM documents d
+           LEFT JOIN parties pt ON pt.code = d.party_code
+           LEFT JOIN projects pr ON pr.code = d.project_code
+          WHERE d.direction IN ('receivable', 'payable')
+            AND d.doc_date >= ?1 AND d.doc_date < ?2
+          ORDER BY d.doc_date, d.id",
+    )?;
+    let rows = stmt.query_map(params![start, end], |r| {
+        Ok(DocumentRow {
+            doc_id: r.get(0)?,
+            direction: r.get(1)?,
+            biz_type: r.get(2)?,
+            date: r.get(3)?,
+            amount_cents: r.get(4)?,
+            party_name: r.get(5)?,
+            project_name: r.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn account_or_default(account: &str) -> String {
+    if account.trim().is_empty() {
+        "未分账户".to_string()
+    } else {
+        account.trim().to_string()
+    }
+}
+
+fn party_or_unknown(name: &str) -> String {
+    if name.trim().is_empty() {
+        "未填对方".to_string()
+    } else {
+        name.trim().to_string()
+    }
+}
+
+fn payment_brief(rows: &[&PaymentRow]) -> String {
+    let mut names: Vec<&str> = rows
+        .iter()
+        .map(|r| r.party_name.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    names.dedup();
+    if names.is_empty() {
+        "未填对方".into()
+    } else if names.len() <= 3 {
+        names.join("、")
+    } else {
+        format!("{} 等{}家", names[..3].join("、"), names.len())
+    }
+}
+
+fn payment_refs(rows: &[&PaymentRow], limit: usize) -> String {
+    let mut refs: Vec<&str> = rows.iter().map(|r| r.payment_id.as_str()).collect();
+    refs.sort_unstable();
+    refs.dedup();
+    if refs.is_empty() {
+        return String::new();
+    }
+    if refs.len() <= limit {
+        refs.join("、")
+    } else {
+        format!("{} 等{}笔", refs[..limit].join("、"), refs.len())
+    }
+}
+
+fn document_brief(rows: &[&DocumentRow]) -> String {
+    let mut names: Vec<&str> = rows
+        .iter()
+        .map(|r| r.party_name.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    names.dedup();
+    if names.is_empty() {
+        "未填对方".into()
+    } else if names.len() <= 3 {
+        names.join("、")
+    } else {
+        format!("{} 等{}家", names[..3].join("、"), names.len())
+    }
+}
+
+fn document_refs(rows: &[&DocumentRow], limit: usize) -> String {
+    let mut refs: Vec<&str> = rows.iter().map(|r| r.doc_id.as_str()).collect();
+    refs.sort_unstable();
+    refs.dedup();
+    if refs.is_empty() {
+        return String::new();
+    }
+    if refs.len() <= limit {
+        refs.join("、")
+    } else {
+        format!("{} 等{}笔", refs[..limit].join("、"), refs.len())
+    }
+}
+
+/// 往汇总表里加一笔：key = (科目编码, 辅助名称)，
+/// value = (科目名称, 金额, 项目名——`project_key` 落库/导出时用，辅助是往来时为空)。
+fn add_amount(
+    map: &mut BTreeMap<(String, String), (String, i64, String)>,
+    code: &str,
+    name: &str,
+    aux: &str,
+    project_key: &str,
+    cents: i64,
+) {
+    let key = (code.to_string(), aux.trim().to_string());
+    let e = map
+        .entry(key)
+        .or_insert_with(|| (name.to_string(), 0, project_key.trim().to_string()));
+    e.1 += cents;
+}
+
+fn lines_from_map(
+    map: BTreeMap<(String, String), (String, i64, String)>,
+    date: &str,
+    summary: &str,
+    debit: bool,
+    source_ref: &str,
+) -> Vec<EntryLine> {
+    map.into_iter()
+        .map(|((code, aux), (name, cents, project_key))| EntryLine {
+            entry_date: date.to_string(),
+            summary: summary.to_string(),
+            account_code: code,
+            account_name: name,
+            debit_cents: if debit { cents } else { 0 },
+            credit_cents: if debit { 0 } else { cents },
+            project_key,
+            aux_name: aux,
+            source_type: "单据".into(),
+            source_ref: source_ref.to_string(),
+        })
+        .collect()
+}
+
+/// 单据口径的收款：借 1012/现金（按日期+账户汇总），贷 1122 应收（按往来对象）。
+fn build_document_receipts(
+    conn: &Connection,
+    plan: &mut PeriodPlan,
+    rows: &[PaymentRow],
+) -> Result<()> {
+    let mut groups: BTreeMap<(String, String), Vec<&PaymentRow>> = BTreeMap::new();
+    for r in rows {
+        groups
+            .entry((r.date.clone(), account_or_default(&r.account)))
+            .or_default()
+            .push(r);
+    }
+    for ((date, account), items) in groups {
+        let Some((code, name)) = account_map(conn, &account)? else {
+            plan.issues.push(format!(
+                "{date} 账户「{account}」没有科目映射（设置 → 科目映射）"
+            ));
+            continue;
+        };
+        let total: i64 = items.iter().map(|r| r.amount_cents).sum();
+        if total <= 0 {
+            plan.issues.push(format!(
+                "{date} 账户「{account}」合计金额为 {total} 分，不能出凭证"
+            ));
+            continue;
+        }
+        let refs = payment_refs(&items, 4);
+        let summary = format!(
+            "收 {account} {} 共{}笔（{}）{refs}",
+            day_of(&date),
+            items.len(),
+            payment_brief(&items)
+        );
+        let mut lines = vec![EntryLine {
+            entry_date: date.clone(),
+            summary: summary.clone(),
+            account_code: code,
+            account_name: name,
+            debit_cents: total,
+            credit_cents: 0,
+            project_key: String::new(),
+            aux_name: String::new(),
+            source_type: "流水".into(),
+            source_ref: refs,
+        }];
+        let mut by_party: BTreeMap<String, Vec<&PaymentRow>> = BTreeMap::new();
+        for r in &items {
+            by_party
+                .entry(party_or_unknown(&r.party_name))
+                .or_default()
+                .push(r);
+        }
+        let mut credit_total = 0i64;
+        for (party, its) in by_party {
+            let amt: i64 = its.iter().map(|r| r.amount_cents).sum();
+            credit_total += amt;
+            lines.push(EntryLine {
+                entry_date: date.clone(),
+                summary: format!("收 {party} {}", project_short(&its[0].project_name)),
+                account_code: RECEIVABLE_CODE.into(),
+                account_name: "应收账款".into(),
+                debit_cents: 0,
+                credit_cents: amt,
+                project_key: its[0].project_name.clone(),
+                aux_name: party,
+                source_type: "流水".into(),
+                source_ref: payment_refs(&its, 4),
+            });
+        }
+        plan.receipts.push(EntryVoucher {
+            kind: "收款".into(),
+            entry_date: date.clone(),
+            summary: format!("收 {account} {} 共{}笔", day_of(&date), items.len()),
+            lines,
+            debit_cents: total,
+            credit_cents: credit_total,
+        });
+    }
+    Ok(())
+}
+
+/// 单据口径的付款：借 2202 应付（按往来对象），贷 1012/现金（按日期+账户汇总）。
+///
+/// 与凭证口径不同：单据口径下付款是「核销应付」，不是「直接记成本」；
+/// 成本已经在计提页按单据入账，这里只冲应付，避免同一笔成本记两次。
+fn build_document_payments(
+    conn: &Connection,
+    plan: &mut PeriodPlan,
+    rows: &[PaymentRow],
+) -> Result<()> {
+    let mut groups: BTreeMap<(String, String), Vec<&PaymentRow>> = BTreeMap::new();
+    for r in rows {
+        groups
+            .entry((r.date.clone(), account_or_default(&r.account)))
+            .or_default()
+            .push(r);
+    }
+    for ((date, account), items) in groups {
+        let Some((code, name)) = account_map(conn, &account)? else {
+            plan.issues.push(format!(
+                "{date} 账户「{account}」没有科目映射（设置 → 科目映射）"
+            ));
+            continue;
+        };
+        let total: i64 = items.iter().map(|r| r.amount_cents).sum();
+        if total <= 0 {
+            plan.issues.push(format!(
+                "{date} 账户「{account}」合计金额为 {total} 分，不能出凭证"
+            ));
+            continue;
+        }
+        let refs = payment_refs(&items, 4);
+        let summary = format!(
+            "付 {account} {} 共{}笔（{}）{refs}",
+            day_of(&date),
+            items.len(),
+            payment_brief(&items)
+        );
+        let mut by_party: BTreeMap<String, Vec<&PaymentRow>> = BTreeMap::new();
+        for r in &items {
+            by_party
+                .entry(party_or_unknown(&r.party_name))
+                .or_default()
+                .push(r);
+        }
+        let mut lines = Vec::new();
+        let mut debit_total = 0i64;
+        for (party, its) in by_party {
+            let amt: i64 = its.iter().map(|r| r.amount_cents).sum();
+            debit_total += amt;
+            lines.push(EntryLine {
+                entry_date: date.clone(),
+                summary: format!("付 {party} {}", project_short(&its[0].project_name)),
+                account_code: PAYABLE_CODE.into(),
+                account_name: "应付账款".into(),
+                debit_cents: amt,
+                credit_cents: 0,
+                project_key: its[0].project_name.clone(),
+                aux_name: party,
+                source_type: "流水".into(),
+                source_ref: payment_refs(&its, 4),
+            });
+        }
+        lines.push(EntryLine {
+            entry_date: date.clone(),
+            summary: summary.clone(),
+            account_code: code,
+            account_name: name,
+            debit_cents: 0,
+            credit_cents: total,
+            project_key: String::new(),
+            aux_name: String::new(),
+            source_type: "流水".into(),
+            source_ref: refs,
+        });
+        plan.payments.push(EntryVoucher {
+            kind: "付款".into(),
+            entry_date: date.clone(),
+            summary: format!("付 {account} {} 共{}笔", day_of(&date), items.len()),
+            lines,
+            debit_cents: debit_total,
+            credit_cents: total,
+        });
+    }
+    Ok(())
+}
+
+/// 单据口径的计提：应收单 → 借 1122 / 贷 收入；应付单 → 借 成本 / 贷 2202。
+///
+/// 分组仍沿用「月份 + 分类」，但额外带方向：同一分类既可能出现在应收也可能出现在应付，
+/// 混在一起会把收入和成本对冲掉。
+fn build_document_accruals(
+    conn: &Connection,
+    plan: &mut PeriodPlan,
+    rows: &[DocumentRow],
+) -> Result<()> {
+    let mut groups: BTreeMap<(String, String, String), Vec<&DocumentRow>> = BTreeMap::new();
+    for r in rows {
+        groups
+            .entry((
+                month_of(&r.date),
+                r.direction.clone(),
+                r.biz_type.trim().to_string(),
+            ))
+            .or_default()
+            .push(r);
+    }
+    for ((month, direction, biz_type), items) in groups {
+        let total: i64 = items.iter().map(|r| r.amount_cents).sum();
+        if total <= 0 {
+            continue;
+        }
+        if biz_type == UNCLASSIFIED_BIZ_TYPE {
+            plan.issues.push(format!(
+                "{} 张单据的分类是「{UNCLASSIFIED_BIZ_TYPE}」：未分类不编科目，请先给单据指定业务类型",
+                items.len()
+            ));
+            continue;
+        }
+        let Some((cat_code, cat_name)) = category_map(conn, &biz_type)? else {
+            plan.issues
+                .push(format!("分类「{biz_type}」没有科目映射（设置 → 科目映射）"));
+            continue;
+        };
+        let receivable = direction == "receivable";
+        let date = items[0].date.clone();
+        let refs = document_refs(&items, 4);
+        let summary = format!(
+            "计提 {biz_type} {month}（{}）：{} {refs}",
+            if receivable { "应收" } else { "应付" },
+            document_brief(&items)
+        );
+        let (accrual_code, accrual_name) = if receivable {
+            (String::new(), String::new())
+        } else {
+            accrual_credit(conn, &biz_type)?
+        };
+        let mut debit_map: BTreeMap<(String, String), (String, i64, String)> = BTreeMap::new();
+        let mut credit_map: BTreeMap<(String, String), (String, i64, String)> = BTreeMap::new();
+        for d in &items {
+            let party = party_or_unknown(&d.party_name);
+            let project = d.project_name.trim();
+            // 项目辅助是收入/成本的唯一维度：科目需要项目却没有项目，记 issue 不出表。
+            if aux_uses_project(&cat_code) && project.is_empty() {
+                plan.issues.push(format!(
+                    "单据 {} 的业务类型「{biz_type}」对应科目 {cat_code} 需要项目辅助核算，但单据没有项目",
+                    d.doc_id
+                ));
+            }
+            let cat_aux = if aux_uses_project(&cat_code) {
+                project.to_string()
+            } else if aux_uses_party(&cat_code) {
+                party.clone()
+            } else {
+                String::new()
+            };
+            if receivable {
+                add_amount(
+                    &mut debit_map,
+                    RECEIVABLE_CODE,
+                    "应收账款",
+                    &party,
+                    "",
+                    d.amount_cents,
+                );
+                add_amount(
+                    &mut credit_map,
+                    &cat_code,
+                    &cat_name,
+                    &cat_aux,
+                    project,
+                    d.amount_cents,
+                );
+            } else {
+                add_amount(
+                    &mut debit_map,
+                    &cat_code,
+                    &cat_name,
+                    &cat_aux,
+                    project,
+                    d.amount_cents,
+                );
+                add_amount(
+                    &mut credit_map,
+                    &accrual_code,
+                    &accrual_name,
+                    &party,
+                    "",
+                    d.amount_cents,
+                );
+            }
+        }
+        let mut lines = lines_from_map(debit_map, &date, &summary, true, &refs);
+        lines.extend(lines_from_map(credit_map, &date, &summary, false, &refs));
+        let debit_total: i64 = lines.iter().map(|l| l.debit_cents).sum();
+        let credit_total: i64 = lines.iter().map(|l| l.credit_cents).sum();
+        plan.accruals.push(EntryVoucher {
+            kind: "计提".into(),
+            entry_date: date,
+            summary,
+            lines,
+            debit_cents: debit_total,
+            credit_cents: credit_total,
+        });
+    }
+    Ok(())
 }
 
 fn build_receipts(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) -> Result<()> {
@@ -462,6 +1050,7 @@ fn build_receipts(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) ->
             debit_cents: total,
             credit_cents: 0,
             project_key: String::new(),
+            aux_name: String::new(),
             source_type: "流水".into(),
             source_ref: refs.clone(),
         });
@@ -491,6 +1080,7 @@ fn build_receipts(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) ->
                 debit_cents: 0,
                 credit_cents: amt,
                 project_key: its[0].project_name.clone(),
+                aux_name: party.clone(),
                 source_type: "流水".into(),
                 source_ref: ref_range(&its, 4),
             });
@@ -548,6 +1138,14 @@ fn build_payments(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) ->
             by_cat.entry(cat).or_default().push(r);
         }
         for (cat, its) in by_cat {
+            if cat == UNCLASSIFIED_BIZ_TYPE {
+                plan.issues.push(format!(
+                    "{} 张单据的分类是「{UNCLASSIFIED_BIZ_TYPE}」：未分类不编科目，请先给单据指定业务类型",
+                    its.len()
+                ));
+                mapped = false;
+                continue;
+            }
             let Some((acc, acc_name)) = category_map(conn, &cat)? else {
                 plan.issues
                     .push(format!("分类「{cat}」没有科目映射（设置 → 科目映射）"));
@@ -564,6 +1162,7 @@ fn build_payments(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) ->
                 debit_cents: amt,
                 credit_cents: 0,
                 project_key: its[0].project_name.clone(),
+                aux_name: its[0].project_name.clone(),
                 source_type: "流水".into(),
                 source_ref: ref_range(&its, 4),
             });
@@ -586,6 +1185,7 @@ fn build_payments(conn: &Connection, plan: &mut PeriodPlan, rows: &[CashRow]) ->
             debit_cents: 0,
             credit_cents: total,
             project_key: String::new(),
+            aux_name: String::new(),
             source_type: "流水".into(),
             source_ref: ref_range(&items, 4),
         });
@@ -674,6 +1274,13 @@ fn build_accruals(conn: &Connection, plan: &mut PeriodPlan, rows: &[AccrualRow])
         if total <= 0 {
             continue;
         }
+        if cat == UNCLASSIFIED_BIZ_TYPE {
+            plan.issues.push(format!(
+                "{} 张单据的分类是「{UNCLASSIFIED_BIZ_TYPE}」：未分类不编科目，请先给单据指定业务类型",
+                items.len()
+            ));
+            continue;
+        }
         let Some((acc, acc_name)) = category_map(conn, &cat)? else {
             plan.issues
                 .push(format!("分类「{cat}」没有科目映射（设置 → 科目映射）"));
@@ -705,6 +1312,9 @@ fn build_accruals(conn: &Connection, plan: &mut PeriodPlan, rows: &[AccrualRow])
                 debit_cents: total,
                 credit_cents: 0,
                 project_key: String::new(),
+                // 计提行只有往来对象、没有项目维度（AccrualRow 无项目列），
+                // 故这里不写项目辅助；等计提口径带上项目再补
+                aux_name: String::new(),
                 source_type: "单据".into(),
                 source_ref: refs.first().map(|s| s.to_string()).unwrap_or_default(),
             },
@@ -716,6 +1326,7 @@ fn build_accruals(conn: &Connection, plan: &mut PeriodPlan, rows: &[AccrualRow])
                 debit_cents: 0,
                 credit_cents: total,
                 project_key: String::new(),
+                aux_name: String::new(),
                 source_type: "单据".into(),
                 source_ref: refs.first().map(|s| s.to_string()).unwrap_or_default(),
             },
@@ -850,10 +1461,158 @@ fn csv_escape(s: &str) -> String {
 }
 
 /// 抄单纸 xlsx（收款/付款/计提/校验 四页）
+#[derive(Debug, Clone)]
+struct AggRow {
+    code: String,
+    name: String,
+    aux: String,
+    debit_cents: i64,
+    credit_cents: i64,
+}
+
+/// 这些科目带**往来**辅助核算（辅助名称取对方名）
+fn aux_uses_party(acc: &str) -> bool {
+    matches!(acc, "1122" | "2202" | "2203" | "1221" | "2241" | "1121")
+}
+
+/// 这些科目带**项目**辅助核算（辅助名称取项目名）
+fn aux_uses_project(acc: &str) -> bool {
+    matches!(
+        acc,
+        "500101"
+            | "500103"
+            | "500104"
+            | "540101"
+            | "540102"
+            | "540103"
+            | "540105"
+            | "540106"
+            | "540107"
+            | "160107"
+            | "1403"
+    )
+}
+
+fn party_legacy(conn: &Connection, name: &str) -> Result<Option<String>> {
+    // 名称/简称是给人看的，code 是业务主键；单据口径传进来的是名称，
+    // 但允许调用方直接给 code（`02-009`），避免同名往来取错行。
+    let mut stmt = conn.prepare(
+        "SELECT legacy_kis_code FROM parties
+          WHERE (code = ?1 OR name = ?1 OR short_name = ?1)
+            AND COALESCE(legacy_kis_code, '') <> ''
+          ORDER BY CASE WHEN code = ?1 THEN 0 ELSE 1 END
+          LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![name])?;
+    if let Some(r) = rows.next()? {
+        return Ok(Some(r.get::<_, String>(0)?));
+    }
+    Ok(None)
+}
+
+fn project_code(conn: &Connection, name: &str) -> Result<Option<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT code FROM projects
+          WHERE (code = ?1 OR name = ?1) AND COALESCE(code, '') <> ''
+          ORDER BY CASE WHEN code = ?1 THEN 0 ELSE 1 END
+          LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![name])?;
+    if let Some(r) = rows.next()? {
+        return Ok(Some(r.get::<_, String>(0)?));
+    }
+    Ok(None)
+}
+
+/// 把一张张凭证的逐笔分录压成「科目 + 辅助核算」的汇总行。
+///
+/// 辅助段规则（用户 2026-11-29 拍板）：往来类科目拼 `parties.legacy_kis_code`
+/// （例：王汗斌 02-009 的 legacy 是 10-001，故落 `1122-10-001`，绝不能按分类推成
+/// `1122-2-009`）；成本/收入类科目拼 `projects.code`。查不到编码整批拒导。
+fn aggregate_group(
+    conn: &Connection,
+    group: &[EntryVoucher],
+) -> Result<(Vec<AggRow>, Vec<String>)> {
+    use std::collections::BTreeMap;
+
+    let mut problems: Vec<String> = Vec::new();
+    // key = (科目编码, 辅助核算名称)；value = (科目名称, 借, 贷)
+    let mut acc: BTreeMap<(String, String), (String, i64, i64)> = BTreeMap::new();
+    for v in group {
+        for line in &v.lines {
+            let is_party = aux_uses_party(&line.account_code);
+            let is_project = aux_uses_project(&line.account_code);
+            let aux_name = if is_party || is_project {
+                line.aux_name.trim().to_string()
+            } else {
+                String::new()
+            };
+            let code = if aux_name.is_empty() {
+                line.account_code.clone()
+            } else {
+                let resolved = if is_party {
+                    party_legacy(conn, &aux_name)?
+                } else {
+                    project_code(conn, &aux_name)?
+                };
+                match resolved {
+                    Some(c) => format!("{}-{}", line.account_code, c),
+                    None => {
+                        let kind = if is_party { "往来对象" } else { "项目" };
+                        let msg = format!(
+                            "科目 {} 的辅助核算「{aux_name}」在{kind}里找不到编码（凭证 {}）",
+                            line.account_code, v.summary
+                        );
+                        if !problems.contains(&msg) {
+                            problems.push(msg);
+                        }
+                        line.account_code.clone()
+                    }
+                }
+            };
+            let e = acc
+                .entry((code, aux_name))
+                .or_insert_with(|| (line.account_name.clone(), 0, 0));
+            e.1 += line.debit_cents;
+            e.2 += line.credit_cents;
+        }
+    }
+    let rows = acc
+        .into_iter()
+        .map(|((code, aux), (name, debit_cents, credit_cents))| AggRow {
+            code,
+            name,
+            aux,
+            debit_cents,
+            credit_cents,
+        })
+        .collect();
+    Ok((rows, problems))
+}
+
+/// 页头口径说明：整月只用一个数据源，必须让抄单的人一眼看见用的是哪种。
+fn period_source_note(plan: &PeriodPlan) -> String {
+    if plan.source == "单据" {
+        if plan.excluded_vouchers > 0 {
+            format!(
+                "本月口径：单据；另有 {} 张历史凭证未纳入",
+                plan.excluded_vouchers
+            )
+        } else {
+            "本月口径：单据".to_string()
+        }
+    } else {
+        "本月口径：凭证".to_string()
+    }
+}
+
 pub fn export_copy_sheet(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf> {
     use rust_xlsxwriter::{Format, FormatAlign, Workbook};
 
     let plan = ctx.db.with_conn(|c| build_period(c, period))?;
+    // 抄单纸是拿去手工录账的，任何 issue（缺映射/未分类/不平）都意味着这张纸会教人记错，
+    // 宁可不出。与 handoff「错了比不出更麻烦」同一条规矩。
+    plan.validate()?;
     let dir = ctx.paths.exports.join(period);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("抄单纸_{period}.xlsx"));
@@ -863,66 +1622,98 @@ pub fn export_copy_sheet(ctx: &crate::CoreContext, period: &str) -> Result<PathB
     let money = Format::new().set_num_format("#,##0.00");
     let wrap = Format::new().set_align(FormatAlign::Left).set_text_wrap();
 
-    let header = ["日期", "摘要", "科目", "借方", "贷方"];
-    for (sheet_name, group, note) in [
+    // 2026-11-29 P9：抄单纸改为**按科目汇总**（原来逐笔平铺、科目只写一级码）。
+    // 列序照金蝶凭证录入的顺序：先选科目、再选辅助核算名称、最后填金额。
+    let header = ["科目编码", "科目名称", "辅助核算名称", "借方", "贷方"];
+    let mut problems: Vec<String> = Vec::new();
+    let grouped = ctx.db.with_conn(|c| {
+        let mut out = Vec::new();
+        for g in [&plan.receipts, &plan.payments, &plan.accruals] {
+            out.push(aggregate_group(c, g)?);
+        }
+        Ok(out)
+    })?;
+    let sheets = [
         (
             "收款",
             &plan.receipts,
-            "收款凭证：借 银行/现金（每张 1 行合计），贷 1122 应收（按客户多行）",
+            "收款凭证（按科目汇总）：借 1012 其他货币资金，贷 1122 应收账款（按客户辅助核算）",
         ),
         (
             "付款",
             &plan.payments,
-            "付款凭证：借 成本/费用（按分类多行），贷 银行/现金（1 行合计）",
+            "付款凭证（按科目汇总）：借 成本/费用（按项目辅助核算），贷 1012 其他货币资金",
         ),
         (
             "计提",
             &plan.accruals,
-            "计提凭证：借 成本/费用，贷 应付/薪酬/税金（月末一次）",
+            "计提凭证（按科目汇总）：借 成本/费用，贷 应付/其他应付款（月末一次）",
         ),
-    ] {
+    ];
+    for ((sheet_name, group, base_note), (rows, mut sheet_problems)) in
+        sheets.into_iter().zip(grouped)
+    {
+        let note = format!("{base_note}。{}", period_source_note(&plan));
         let sheet = wb.add_worksheet();
         sheet.set_name(sheet_name)?;
-        sheet.write_string(0, 0, note)?;
-        sheet.merge_range(0, 0, 0, 4, note, &wrap)?;
+        sheet.write_string(0, 0, &note)?;
+        sheet.merge_range(0, 0, 0, 4, &note, &wrap)?;
         for (c, h) in header.iter().enumerate() {
             sheet.write_with_format(1, c as u16, *h, &bold)?;
         }
-        let mut row = 3u32;
-        for v in group {
-            for line in &v.lines {
-                sheet.write_string(row, 0, &line.entry_date)?;
-                sheet.write_string(row, 1, &line.summary)?;
-                sheet.write_string(
-                    row,
-                    2,
-                    format!("{} {}", line.account_code, line.account_name),
-                )?;
-                if line.debit_cents != 0 {
-                    sheet.write_with_format(row, 3, line.debit_cents as f64 / 100.0, &money)?;
-                }
-                if line.credit_cents != 0 {
-                    sheet.write_with_format(row, 4, line.credit_cents as f64 / 100.0, &money)?;
-                }
-                row += 1;
+        problems.append(&mut sheet_problems);
+        let (mut debit_sum, mut credit_sum) = (0i64, 0i64);
+        let mut row = 2u32;
+        for r in &rows {
+            sheet.write_string(row, 0, &r.code)?;
+            sheet.write_string(row, 1, &r.name)?;
+            sheet.write_string(row, 2, &r.aux)?;
+            if r.debit_cents != 0 {
+                sheet.write_with_format(row, 3, r.debit_cents as f64 / 100.0, &money)?;
             }
-            row += 1; // 凭证之间空一行，抄的时候好分隔
+            if r.credit_cents != 0 {
+                sheet.write_with_format(row, 4, r.credit_cents as f64 / 100.0, &money)?;
+            }
+            debit_sum += r.debit_cents;
+            credit_sum += r.credit_cents;
+            row += 1;
         }
-        for (c, w) in [(0u16, 12.0), (1, 56.0), (2, 24.0), (3, 14.0), (4, 14.0)] {
+        sheet.write_with_format(row, 0, "合计", &bold)?;
+        sheet.write_with_format(row, 3, debit_sum as f64 / 100.0, &money)?;
+        sheet.write_with_format(row, 4, credit_sum as f64 / 100.0, &money)?;
+        // 汇总合计必须等于逐笔分录合计（两边都算一遍来对）
+        let raw_debit: i64 = group.iter().map(|v| v.debit_cents).sum();
+        let raw_credit: i64 = group.iter().map(|v| v.credit_cents).sum();
+        if debit_sum != raw_debit || credit_sum != raw_credit || debit_sum != credit_sum {
+            problems.push(format!(
+                "{sheet_name}页汇总不平：借方 {} 分、贷方 {} 分；逐笔借方 {} 分、贷方 {} 分",
+                debit_sum, credit_sum, raw_debit, raw_credit
+            ));
+        }
+        for (c, w) in [(0u16, 18.0), (1, 30.0), (2, 22.0), (3, 16.0), (4, 16.0)] {
             sheet.set_column_width(c, w)?;
         }
         sheet.set_freeze_panes(2, 0)?;
     }
+    if !problems.is_empty() {
+        // 有问题的抄单纸不出：用户拿它去金蝶录账，错了比不出更麻烦
+        return Err(CoreError::Invalid(format!(
+            "抄单纸未生成：{}",
+            problems.join("；")
+        )));
+    }
 
     let sheet = wb.add_worksheet();
     sheet.set_name("校验")?;
+    let note = period_source_note(&plan);
+    sheet.merge_range(0, 0, 0, 4, &note, &wrap)?;
     for (c, h) in ["项目", "凭证数", "借方合计", "贷方合计", "差额"]
         .iter()
         .enumerate()
     {
-        sheet.write_with_format(0, c as u16, *h, &bold)?;
+        sheet.write_with_format(1, c as u16, *h, &bold)?;
     }
-    let mut r = 1u32;
+    let mut r = 2u32;
     for (name, group) in [
         ("收款", &plan.receipts),
         ("付款", &plan.payments),
@@ -1279,9 +2070,24 @@ mod tests {
         assert!(cats
             .iter()
             .any(|m| m.category == "材料" && m.account_code == "540101"));
+        // 2026-11-29 用户拍板：银行/微信/支付宝统一走 1012（账套无 1002）
         assert!(accs
             .iter()
-            .any(|m| m.account_key == "微信" && m.account_code == "100203"));
+            .any(|m| m.account_key == "微信" && m.account_code == "1012"));
+        assert!(accs
+            .iter()
+            .any(|m| m.account_key == "_default" && m.account_code == "1012"));
+        // 词表改名后「并网费用」必须查得到科目；旧名「并网费」保留兼容
+        for name in ["并网费用", "并网费"] {
+            assert!(
+                cats.iter()
+                    .any(|m| m.category == name && m.account_code == "540103"),
+                "分类「{name}」应映射到 540103"
+            );
+        }
+        // 「未分类」故意不落科目行：它由 UNCLASSIFIED_BIZ_TYPE 常量在投影时拒掉，
+        // 避免被误当成「映射到空科目」而静默出表
+        assert!(!cats.iter().any(|m| m.category == UNCLASSIFIED_BIZ_TYPE));
         // 幂等：再跑一次不会重复
         c.db.with_conn(seed_defaults).unwrap();
         assert_eq!(list_category_maps(&c).unwrap().len(), cats.len());
@@ -1433,6 +2239,9 @@ mod tests {
         let text = std::fs::read_to_string(&csv).unwrap();
         assert!(text.contains("1122"));
         assert!(text.contains("128.50"));
+        // 抄单纸要按「科目 + 辅助核算」汇总，辅助段取往来对象的 legacy 编码，
+        // 故先补一条往来对象主数据（生产里由 P1 的 74 条种子提供）
+        seed_party(&c, "张帅", "10-007");
         let xlsx = export_copy_sheet(&c, "2026-11").unwrap();
         assert!(xlsx.exists());
         let json = export_v5_entries(&c, "2026-11").unwrap();
@@ -1440,6 +2249,339 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["来源类型"], "流水");
+    }
+
+    /// 建一条往来对象（只给抄单纸辅助核算用）
+    fn seed_party(c: &crate::CoreContext, name: &str, legacy: &str) {
+        let id = format!("party-test-{name}");
+        c.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO parties (id, code, name, category, roles, legacy_kis_code, status,
+                                      created_at, updated_at)
+                 VALUES (?1, ?2, ?2, '02', '[\"customer\"]', ?3, 'active',
+                         datetime('now'), datetime('now'))",
+                params![id, name, legacy],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn copy_sheet_refuses_when_party_has_no_legacy_code() {
+        let (_dir, c) = ctx();
+        add(
+            &c,
+            1,
+            "2026-11-02",
+            50_000,
+            "无名氏",
+            BizFields {
+                doc_type: "资金收".to_string(),
+                category: "工商业安装款".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        post_period(&c, "2026-11").unwrap();
+        // 往来对象里没有「无名氏」→ 整批拒导，且点名是谁
+        let err = export_copy_sheet(&c, "2026-11").unwrap_err().to_string();
+        assert!(
+            err.contains("1122") && err.contains("无名氏"),
+            "拒导文案应点名科目与辅助对象，实际：{err}"
+        );
+    }
+
+    /// 建一个项目（只给抄单纸项目辅助用）
+    fn add_project(c: &crate::CoreContext, code: &str, name: &str) {
+        c.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, code, name, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, datetime('now'), datetime('now'))",
+                params![format!("proj-test-{code}"), code, name],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 建一张单据（P1 三表口径：金额恒正、方向由 direction 表达）
+    fn add_document(
+        c: &crate::CoreContext,
+        direction: &str,
+        biz_type: &str,
+        date: &str,
+        amount_cents: i64,
+        party_code: &str,
+        project_code: &str,
+    ) -> String {
+        c.db.with_conn(|conn| {
+            let doc = crate::services::documents::create(
+                conn,
+                &crate::services::documents::DocumentInput {
+                    direction: direction.into(),
+                    biz_type: biz_type.into(),
+                    sub_type: if direction == "stock" {
+                        Some("采购入库".into())
+                    } else {
+                        None
+                    },
+                    doc_date: date.into(),
+                    amount_cents,
+                    party_code: party_code.into(),
+                    project_code: project_code.into(),
+                    ..Default::default()
+                },
+            )?;
+            Ok(doc.id)
+        })
+        .unwrap()
+    }
+
+    /// 建一笔收付款（不核销，只验证投影）
+    fn add_payment(
+        c: &crate::CoreContext,
+        direction: &str,
+        date: &str,
+        amount_cents: i64,
+        account: &str,
+        party_code: &str,
+        project_code: &str,
+    ) {
+        c.db.with_conn(|conn| {
+            crate::services::payments::create(
+                conn,
+                &crate::services::payments::PaymentInput {
+                    direction: direction.into(),
+                    pay_date: date.into(),
+                    account: account.into(),
+                    amount_cents,
+                    party_code: party_code.into(),
+                    project_code: project_code.into(),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn documents_month_uses_documents_and_party_legacy_not_category() {
+        let (_dir, c) = ctx();
+        add_project(&c, "GY-2026-900", "测试电站");
+        // 同月的历史凭证（没挂单据）：应被计入「未纳入」，但不进单据口径
+        add(
+            &c,
+            1,
+            "2026-11-02",
+            12_000,
+            "老客户",
+            BizFields {
+                doc_type: DOC_TYPE_CASH_IN.into(),
+                category: "电费".into(),
+                flow_dir: "收".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        // 新单据：应收 50,000（王汗斌 02-009，电费，项目）
+        add_document(
+            &c,
+            "receivable",
+            "电费",
+            "2026-11-10",
+            50_000,
+            "02-009",
+            "GY-2026-900",
+        );
+        // 新流水：收款 30,000（王汗斌）
+        add_payment(
+            &c,
+            "in",
+            "2026-11-12",
+            30_000,
+            "银行转账",
+            "02-009",
+            "GY-2026-900",
+        );
+        // 次月 1 日不算本月（左闭右开）
+        add_document(
+            &c,
+            "receivable",
+            "电费",
+            "2026-12-01",
+            99_999,
+            "02-009",
+            "GY-2026-900",
+        );
+
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        assert_eq!(plan.source, "单据", "当月有单据时用单据口径");
+        assert_eq!(plan.excluded_vouchers, 1, "同月 1 张历史凭证未纳入");
+        assert_eq!(plan.receipts.len(), 1);
+        assert_eq!(plan.receipts[0].debit_cents, 30_000);
+        assert!(plan.receipts[0]
+            .lines
+            .iter()
+            .any(|l| l.account_code == RECEIVABLE_CODE && l.aux_name == "平泰用户王汗斌"));
+        assert_eq!(plan.accruals.len(), 1, "12-01 的单据不得混进 11 月");
+        let v = &plan.accruals[0];
+        assert_eq!(v.debit_cents, 50_000);
+        assert!(v.lines.iter().any(|l| l.account_code == RECEIVABLE_CODE
+            && l.debit_cents == 50_000
+            && l.aux_name == "平泰用户王汗斌"));
+        assert!(v.lines.iter().any(|l| l.account_code == "500103"
+            && l.credit_cents == 50_000
+            && l.aux_name == "测试电站"));
+        assert!(plan.validate().is_ok());
+
+        // 汇总：王汗斌必须落 1122-10-001，绝不能按分类推成 1122-2-009
+        let (rows, problems) =
+            c.db.with_conn(|conn| aggregate_group(conn, &plan.accruals))
+                .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            rows.iter()
+                .any(|r| r.code == "1122-10-001" && r.aux == "平泰用户王汗斌"),
+            "应落 1122-10-001：{rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r.code.contains("2-009")),
+            "不得按 category 推出 1122-2-009：{rows:?}"
+        );
+        assert!(rows.iter().any(|r| r.code == "500103-GY-2026-900"));
+
+        let path = export_copy_sheet(&c, "2026-11").unwrap();
+        assert!(path.exists());
+        assert_eq!(
+            period_source_note(&plan),
+            "本月口径：单据；另有 1 张历史凭证未纳入"
+        );
+    }
+
+    #[test]
+    fn month_without_documents_falls_back_to_vouchers() {
+        let (_dir, c) = ctx();
+        add(
+            &c,
+            1,
+            "2026-11-02",
+            12_000,
+            "张帅",
+            BizFields {
+                doc_type: DOC_TYPE_CASH_IN.into(),
+                category: "电费".into(),
+                flow_dir: "收".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        assert_eq!(plan.source, "凭证");
+        assert_eq!(plan.excluded_vouchers, 0);
+        assert_eq!(plan.receipts.len(), 1);
+        assert_eq!(period_source_note(&plan), "本月口径：凭证");
+    }
+
+    #[test]
+    fn documents_payable_accrual_and_payment_settle_payable() {
+        let (_dir, c) = ctx();
+        add_project(&c, "GY-2026-901", "测试电站二");
+        add_document(
+            &c,
+            "payable",
+            "施工外包",
+            "2026-11-05",
+            40_000,
+            "03-001",
+            "GY-2026-901",
+        );
+        add_payment(
+            &c,
+            "out",
+            "2026-11-06",
+            40_000,
+            "银行转账",
+            "03-001",
+            "GY-2026-901",
+        );
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        assert_eq!(plan.source, "单据");
+        assert!(plan.accruals[0]
+            .lines
+            .iter()
+            .any(|l| l.account_code == "540102"
+                && l.debit_cents == 40_000
+                && l.aux_name == "测试电站二"));
+        assert!(plan.accruals[0]
+            .lines
+            .iter()
+            .any(|l| l.account_code == PAYABLE_CODE
+                && l.credit_cents == 40_000
+                && l.aux_name == "纪松超"));
+        assert!(plan.payments[0]
+            .lines
+            .iter()
+            .any(|l| l.account_code == PAYABLE_CODE && l.aux_name == "纪松超"));
+        assert!(plan.payments[0]
+            .lines
+            .iter()
+            .any(|l| l.account_code == "1012" && l.credit_cents == 40_000));
+        let (rows, problems) =
+            c.db.with_conn(|conn| aggregate_group(conn, &plan.payments))
+                .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(rows.iter().any(|r| r.code == "2202-3-001"));
+        assert!(rows.iter().any(|r| r.code == "1012"));
+    }
+
+    #[test]
+    fn documents_unclassified_is_reported_and_copy_sheet_refuses() {
+        let (_dir, c) = ctx();
+        add_document(
+            &c,
+            "payable",
+            UNCLASSIFIED_BIZ_TYPE,
+            "2026-11-07",
+            10_000,
+            "03-001",
+            "",
+        );
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        assert!(
+            plan.issues
+                .iter()
+                .any(|i| i.contains(UNCLASSIFIED_BIZ_TYPE)),
+            "{:?}",
+            plan.issues
+        );
+        assert!(plan.validate().is_err());
+        assert!(export_copy_sheet(&c, "2026-11").is_err());
+    }
+
+    #[test]
+    fn documents_stock_is_reported_not_silently_dropped() {
+        let (_dir, c) = ctx();
+        add_document(&c, "stock", "材料", "2026-11-08", 5_000, "03-001", "");
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        assert_eq!(plan.source, "单据");
+        assert!(
+            plan.issues.iter().any(|i| i.contains("库存单据")),
+            "{:?}",
+            plan.issues
+        );
+        assert!(export_copy_sheet(&c, "2026-11").is_err());
     }
 
     #[test]
