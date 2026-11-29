@@ -1,0 +1,10 @@
+== grep -a -c 字面量（生产二进制）==
+album_plan               0
+album_build              0
+recon_compare            0
+recon_claim              0
+document_status_bulk     0
+biz_type_list            0
+counterparty_list        0
+
+== 对照：已知旧命令 counterparty_list 同为 0 → 字面量法不可用 ==

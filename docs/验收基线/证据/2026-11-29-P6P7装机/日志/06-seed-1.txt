@@ -1,0 +1,2 @@
+{"amountCents":123400,"counterparty":"安国市津桓商贸有限公司","createdAt":"2026-11-29T09:15:17.446Z","description":"装机验证-1","id":1,"ledgerRef":"T123-L1","note":"","status":"draft","tags":[],"updatedAt":"2026-11-29T09:15:17.446Z","voucherDate":"2026-11-05","voucherNo":"T123-001"}
+[http=200]

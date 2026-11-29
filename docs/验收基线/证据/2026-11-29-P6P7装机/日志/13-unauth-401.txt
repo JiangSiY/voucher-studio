@@ -1,0 +1,8 @@
+== album_plan (no cookie) ==
+{"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+[http=401]
+== nosuch_command_xyz (no cookie) ==
+{"error":{"code":"unauthorized","message":"未登录，请先输入访问密码"}}
+[http=401]
+{"error":{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}}
+[http=400]

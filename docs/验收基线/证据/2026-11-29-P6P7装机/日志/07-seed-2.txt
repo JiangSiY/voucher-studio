@@ -1,0 +1,2 @@
+{"amountCents":50000,"counterparty":"保定立旺","createdAt":"2026-11-29T09:15:17.463Z","description":"装机验证-2","id":2,"ledgerRef":"T123-L2","note":"","status":"draft","tags":[],"updatedAt":"2026-11-29T09:15:17.463Z","voucherDate":"2026-11-06","voucherNo":"T123-002"}
+[http=200]

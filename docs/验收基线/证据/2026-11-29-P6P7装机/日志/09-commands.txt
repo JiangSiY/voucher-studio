@@ -1,0 +1,18 @@
+===== album_plan =====
+{"attachmentCount":0,"byBizType":[],"byParty":[],"estimateBasis":"source-bytes","estimatedBytes":6000,"month":"2026-11","sections":[{"kind":"cover","pageFrom":1,"pageTo":1},{"kind":"detail","pageFrom":2,"pageTo":2}],"totalPages":2,"voucherCount":2}
+[http=200]
+===== biz_type_list =====
+{"bizTypeRoles":{"上料":"cost","业务招待":"expense","业务费":"cost","其他报销":"expense","合作方分成":"cost","工商业安装款":"revenue","并网款":"revenue","并网费用":"expense","往来款":"transfer","施工外包":"cost","施工意外险":"expense","未分类":"unclassified","材料":"cost","电站租金":"expense","电站运维成本":"expense","电费":"electricity","职工薪酬":"expense","自持电站建设":"investment","车辆费用":"expense","运维服务":"revenue","运费":"cost"},"bizTypes":["工商业安装款","并网款","运维服务","材料","施工外包","上料","业务费","运费","合作方分成","自持电站建设","并网费用","电站运维成本","电站租金","职工薪酬","业务招待","车辆费用","施工意外险","其他报销","电费","往来款","未分类"],"roleLabels":{"cost":"项目成本","electricity":"电费","expense":"期间费用","investment":"投资","revenue":"收入","transfer":"不进损益","unclassified":"未分类"},"stockSubTypes":["领用出库","采购入库","退货入库","盘亏","盘盈"]}
+[http=200]
+===== document_status_bulk =====
+{"missing":[1,2],"statuses":{}}
+[http=200]
+===== recon_compare =====
+{"error":{"code":"not_found","message":"数据未找到: CSV 不存在：/tmp/t123/none.csv"}}
+[http=404]
+===== recon_claim =====
+{"claimed":0,"conflicts":[],"noIndex":0,"skippedExisting":0}
+[http=200]
+===== nosuch_command_xyz =====
+{"error":{"code":"unknown_command","message":"未知命令：nosuch_command_xyz"}}
+[http=400]

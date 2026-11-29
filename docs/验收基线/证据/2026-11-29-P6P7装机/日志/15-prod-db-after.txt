@@ -1,0 +1,4 @@
+vouchers|368
+documents|0
+51705 /Users/apple/Library/Application Support/Center/bin/center-server
+52008 bash -c cd /tmp/t123 && BIN="$HOME/Library/Application Support/Center/bin/center-server" && cp "$BIN" /tmp/t123/prodrun-center-server && chmod +x /tmp/t123/prodrun-center-server && shasum -a 256 /tmp/t123/prodrun-center-server | tee logs/03-copy.txt && mkdir -p /tmp/t123/data && CENTER_DATA_DIR=/tmp/t123/data CENTER_ADDR=127.0.0.1:8867 CENTER_WEB_DIR="$HOME/Library/Application Support/VoucherStudio/web" CENTER_PASSWORD=t123-verify-2026 CENTER_SECRETS_FILE=/tmp/t123/data/secrets.json nohup /tmp/t123/prodrun-center-server > logs/04-server.log 2>&1 & sleep 4; curl -s -o /dev/null -w "iso_health=%{http_code}\n" http://127.0.0.1:8867/api/health; tail -5 logs/04-server.log

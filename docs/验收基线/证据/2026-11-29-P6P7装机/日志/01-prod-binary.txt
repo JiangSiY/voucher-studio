@@ -1,0 +1,17 @@
+== file ==
+-rwxr-xr-x@ 1 apple  staff  11173536 Nov 29 17:12 /Users/apple/Library/Application Support/Center/bin/center-server
+size=11173536 mtime=2026-11-29 17:12:57
+== sha256 ==
+1d799eca38f53b6eb6e6f037eb7c5844b964ef8b05696e7f0d3fad2df4afdefe  /Users/apple/Library/Application Support/Center/bin/center-server
+== codesign ==
+codesign -v exit=0
+Identifier=center-server-555549448870a1c9ee223b76a1aae71cd0b55241
+Format=Mach-O thin (arm64)
+CodeDirectory v=20400 size=21999 flags=0x2(adhoc) hashes=681+2 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+== pid ==
+51705 /Users/apple/Library/Application Support/Center/bin/center-server
+== health ==
+http=200
+{"ok":true,"version":"0.25.0"}

@@ -1,0 +1,3 @@
+vouchers|2
+documents|0
+payments|0
