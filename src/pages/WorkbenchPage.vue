@@ -48,23 +48,51 @@ const exports = ref<ExportBatch[]>([]);
 const bookedCount = ref(0);
 const coverage = ref<ExportCoverage | null>(null);
 
+type RangeKey = "month" | "3m" | "year";
+const RANGES: { key: RangeKey; label: string }[] = [
+  { key: "month", label: "本月" },
+  { key: "3m", label: "近 3 月" },
+  { key: "year", label: "今年" },
+];
+const range = ref<RangeKey>("month");
+const rangeLabel = computed(() => RANGES.find((r) => r.key === range.value)?.label ?? "本月");
+const rangeQuery = computed(() => {
+  const { from, to } = rangeBounds();
+  return `dateFrom=${from}&dateTo=${to}`;
+});
+type ChartMetric = "amount" | "count";
+const chartMetric = ref<ChartMetric>("amount");
+const hoveredPoint = ref<number | null>(null);
+
 function ymd(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function monthBounds(): { from: string; to: string } {
+function rangeBounds(): { from: string; to: string } {
+  if (range.value === "year") {
+    return {
+      from: `${now.getFullYear()}-01-01`,
+      to: `${now.getFullYear()}-12-31`,
+    };
+  }
+  if (range.value === "3m") {
+    const first = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+    const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: ymd(first), to: ymd(last) };
+  }
   const first = new Date(now.getFullYear(), now.getMonth(), 1);
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
   return { from: ymd(first), to: ymd(last) };
 }
 
 async function load() {
-  const { from, to } = monthBounds();
+  const { from, to } = rangeBounds();
   const results = await Promise.allSettled([
     api.dashboardOverview(from, to, null),
     api.monthlySummary(12),
-    api.topCounterparties(12, 5),
-    api.tagStats(12, 5),
+    // 传 dateFrom/dateTo 时后端忽略 months；用 0 表示「按日期区间」
+    api.topCounterparties(0, 5, from, to),
+    api.tagStats(0, 5, from, to),
     api.dataHealth(),
     api.listVouchers({ page: 1, pageSize: 5, sort: "updated_desc" }),
     api.listExportBatches(5),
@@ -182,27 +210,27 @@ const kpis = computed(() => {
   const prevAmount = ov?.prevAmountCents ?? null;
   const countDelta =
     prevCount == null
-      ? "较上月 —"
-      : `较上月 ${count - prevCount >= 0 ? "+" : ""}${count - prevCount}`;
-  let amountDelta = "较上月 —";
+      ? "较上期 —"
+      : `较上期 ${count - prevCount >= 0 ? "+" : ""}${count - prevCount}`;
+  let amountDelta = "较上期 —";
   if (prevAmount && prevAmount > 0) {
     const pct = ((amount - prevAmount) / prevAmount) * 100;
-    amountDelta = `较上月 ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+    amountDelta = `较上期 ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
   }
   return [
     {
       key: "count",
-      label: "本月条目",
+      label: `${rangeLabel.value}条目`,
       value: String(count),
       delta: countDelta,
-      to: "/data?view=month",
+      to: `/data?${rangeQuery.value}`,
     },
     {
       key: "amount",
-      label: "本月金额",
+      label: `${rangeLabel.value}金额`,
       value: fmtMoney(amount),
       delta: amountDelta,
-      to: "/data?view=month",
+      to: `/data?${rangeQuery.value}`,
     },
     {
       key: "booked",
@@ -213,28 +241,68 @@ const kpis = computed(() => {
     },
     {
       key: "exported",
-      label: "本月已导出",
+      label: `${rangeLabel.value}已导出`,
       value: String(coverage.value?.exported ?? 0),
       delta: "已生成 PDF / 表格",
-      to: "/data?exported=any",
+      to: `/data?exported=any&${rangeQuery.value}`,
     },
   ];
 });
 
-const trendPath = computed(() => {
-  const vals = months.value.map((m) => m.amountCents);
-  if (vals.length < 2) return "";
+const trendValues = computed(() =>
+  months.value.map((m) => (chartMetric.value === "amount" ? m.amountCents : m.count)),
+);
+
+interface ChartPoint {
+  i: number;
+  month: string;
+  amountCents: number;
+  count: number;
+  x: number;
+  y: number;
+  leftPct: number;
+  topPct: number;
+}
+
+const chartPoints = computed<ChartPoint[]>(() => {
+  const vals = trendValues.value;
+  if (vals.length < 2) return [];
   const max = Math.max(...vals, 1);
-  return vals
-    .map((v, i) => {
-      const x = (i / (vals.length - 1)) * 600;
-      const y = 150 - (v / max) * 130;
-      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  return months.value.map((m, i) => {
+    const value = vals[i] ?? 0;
+    const x = (i / (vals.length - 1)) * 600;
+    const y = 150 - (value / max) * 130;
+    return {
+      i,
+      month: m.month,
+      amountCents: m.amountCents,
+      count: m.count,
+      x,
+      y,
+      leftPct: (x / 600) * 100,
+      topPct: (y / 160) * 100,
+    };
+  });
 });
 
+const trendPath = computed(() =>
+  chartPoints.value
+    .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(" "),
+);
+
 const trendArea = computed(() => (trendPath.value ? `${trendPath.value} L600,160 L0,160 Z` : ""));
+
+function pointLabel(p: ChartPoint): string {
+  return `${p.month}：${fmtMoney(p.amountCents)}，${p.count} 张`;
+}
+
+function drillMonth(month: string): void {
+  const [y, m] = month.split("-").map(Number);
+  if (!y || !m) return;
+  const last = new Date(y, m, 0).getDate();
+  void router.push(`/data?dateFrom=${month}-01&dateTo=${month}-${String(last).padStart(2, "0")}`);
+}
 
 const customerRows = computed(() =>
   customers.value.map((c) => ({ name: c.name || "未填", value: fmtShortMoney(c.amountCents) })),
@@ -267,7 +335,24 @@ const recentRows = computed(() =>
       <p class="wb-date">{{ dateText }} · 这是今天的账目概况</p>
     </div>
 
-    <section class="wb-kpis" aria-label="本月关键数据">
+    <div class="wb-range segmented" role="group" aria-label="统计区间">
+      <button
+        v-for="r in RANGES"
+        :key="r.key"
+        class="seg-item"
+        type="button"
+        :class="{ active: range === r.key }"
+        :aria-pressed="range === r.key"
+        @click="
+          range = r.key;
+          void load();
+        "
+      >
+        {{ r.label }}
+      </button>
+    </div>
+
+    <section class="wb-kpis" :aria-label="`${rangeLabel}关键数据`">
       <button
         v-for="k in kpis"
         :key="k.key"
@@ -285,30 +370,92 @@ const recentRows = computed(() =>
       <article class="wb-card wb-card--span2">
         <header class="wb-card-head">
           <h2 class="wb-card-title">近 12 个月</h2>
-          <span class="wb-card-link">金额</span>
+          <div class="wb-chart-metrics" role="group" aria-label="图表指标">
+            <button
+              type="button"
+              :aria-pressed="chartMetric === 'amount'"
+              :class="{ active: chartMetric === 'amount' }"
+              @click="chartMetric = 'amount'"
+            >
+              金额
+            </button>
+            <button
+              type="button"
+              :aria-pressed="chartMetric === 'count'"
+              :class="{ active: chartMetric === 'count' }"
+              @click="chartMetric = 'count'"
+            >
+              张数
+            </button>
+          </div>
         </header>
         <div v-if="trendPath" class="wb-chart">
-          <svg
-            viewBox="0 0 600 160"
-            preserveAspectRatio="none"
-            role="img"
-            aria-label="近 12 个月金额趋势"
-          >
-            <defs>
-              <linearGradient id="wb-trend" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--accent)" stop-opacity=".22" />
-                <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <path :d="trendArea" fill="url(#wb-trend)" />
-            <path :d="trendPath" fill="none" stroke="var(--accent)" stroke-width="2" />
-          </svg>
+          <div class="wb-chart-plot">
+            <svg
+              viewBox="0 0 600 160"
+              preserveAspectRatio="none"
+              role="img"
+              :aria-label="`近 12 个月${chartMetric === 'amount' ? '金额' : '张数'}趋势`"
+            >
+              <defs>
+                <linearGradient id="wb-trend" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity=".22" />
+                  <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <path :d="trendArea" fill="url(#wb-trend)" />
+              <path :d="trendPath" fill="none" stroke="var(--accent)" stroke-width="2" />
+            </svg>
+            <button
+              v-for="p in chartPoints"
+              :key="p.month"
+              class="wb-chart-hit"
+              type="button"
+              :style="{ left: `${p.leftPct}%`, top: `${p.topPct}%` }"
+              :aria-label="pointLabel(p)"
+              @mouseenter="hoveredPoint = p.i"
+              @focus="hoveredPoint = p.i"
+              @mouseleave="hoveredPoint = null"
+              @blur="hoveredPoint = null"
+              @click="drillMonth(p.month)"
+            ></button>
+            <div
+              v-if="hoveredPoint !== null && chartPoints[hoveredPoint]"
+              class="wb-chart-tip"
+              role="status"
+              :style="{
+                left: `${chartPoints[hoveredPoint].leftPct}%`,
+                top: `${chartPoints[hoveredPoint].topPct}%`,
+              }"
+            >
+              {{ pointLabel(chartPoints[hoveredPoint]) }}
+            </div>
+          </div>
           <div class="wb-chart-axis">
             <span>{{ months[0]?.month.slice(5) }}</span>
             <span>{{ months[months.length - 1]?.month.slice(5) }}</span>
           </div>
         </div>
         <p v-else class="wb-empty">{{ loading ? "正在读取…" : "还没有足够的月度数据。" }}</p>
+        <details class="wb-chart-table">
+          <summary>数据表</summary>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">月份</th>
+                <th scope="col">金额</th>
+                <th scope="col">张数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in months" :key="`t-${m.month}`">
+                <td>{{ m.month }}</td>
+                <td>{{ fmtMoney(m.amountCents) }}</td>
+                <td>{{ m.count }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </details>
       </article>
 
       <article class="wb-card">
@@ -408,5 +555,98 @@ const recentRows = computed(() =>
 .wb-todo-action {
   min-height: var(--control-h-md);
   padding: 0 var(--s-3);
+}
+</style>
+
+<style scoped>
+/* M11：待办动作的命中区不能靠 UA 默认（约 23px）。 */
+.wb-todo-action {
+  min-height: var(--control-h-md);
+  padding: 0 var(--s-3);
+}
+
+.wb-range {
+  margin-bottom: var(--s-4);
+}
+
+.wb-chart-metrics {
+  display: flex;
+  gap: var(--s-1);
+}
+
+.wb-chart-metrics button {
+  height: var(--control-h-sm);
+  padding: 0 var(--s-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.wb-chart-metrics button.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.wb-chart-plot {
+  position: relative;
+}
+
+.wb-chart-hit {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.wb-chart-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.wb-chart-tip {
+  position: absolute;
+  z-index: 2;
+  transform: translate(-50%, calc(-100% - 8px));
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-small);
+  background: var(--bg-popover);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow-popover);
+}
+
+.wb-chart-table {
+  margin-top: var(--s-3);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+}
+
+.wb-chart-table summary {
+  cursor: pointer;
+  color: var(--text-3);
+}
+
+.wb-chart-table table {
+  width: 100%;
+  margin-top: var(--s-2);
+  border-collapse: collapse;
+}
+
+.wb-chart-table th,
+.wb-chart-table td {
+  padding: var(--s-1) var(--s-2);
+  border-bottom: 1px solid var(--separator);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
 }
 </style>

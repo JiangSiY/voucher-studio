@@ -1026,6 +1026,16 @@ function seedFiltersFromQuery(): void {
     filters.keyword = kw;
     seeded = true;
   }
+  const from = typeof q.dateFrom === "string" ? q.dateFrom.trim() : "";
+  if (from) {
+    filters.dateFrom = from;
+    seeded = true;
+  }
+  const to = typeof q.dateTo === "string" ? q.dateTo.trim() : "";
+  if (to) {
+    filters.dateTo = to;
+    seeded = true;
+  }
   if (seeded) {
     appliedFilters.value = { ...filters };
     // 展开筛选面板：滤条件是后端生效的，但用户得看得见「现在为什么只剩这几条」，

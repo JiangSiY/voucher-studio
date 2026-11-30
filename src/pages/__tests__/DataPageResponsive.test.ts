@@ -25,6 +25,11 @@ describe("数据表响应式", () => {
     expect(page).toMatch(/\.data-table td\[data-col="金额"\][\s\S]{0,200}white-space:\s*nowrap/);
   });
 
+  it("深链支持 dateFrom / dateTo（工作台下钻）", () => {
+    expect(page).toContain("q.dateFrom");
+    expect(page).toContain("q.dateTo");
+  });
+
   it("两组 chip 有可见组名，两个「全部」不再混排", () => {
     expect(page).toContain("data-chip-label");
     expect(page).toContain("全部类型");
