@@ -57,12 +57,17 @@ pub fn ensure_dates_open(conn: &Connection, dates: &[&str]) -> Result<()> {
     )))
 }
 
-fn validate_period(period: &str) -> Result<()> {
+/// 期间格式校验（YYYY-MM，月份 01–12）。
+///
+/// 会计投影/导出也复用它：`exports.join(period)` 之前必须先过这一关，
+/// 否则 `../` 之类的字符串会被当成目录名拼到数据目录之外。
+pub(crate) fn validate_period(period: &str) -> Result<()> {
     let p = period.trim();
     let valid = p.len() == 7
         && p.as_bytes().get(4) == Some(&b'-')
         && p[..4].bytes().all(|b| b.is_ascii_digit())
-        && p[5..].bytes().all(|b| b.is_ascii_digit());
+        && p[5..].bytes().all(|b| b.is_ascii_digit())
+        && p[5..].parse::<u32>().is_ok_and(|m| (1..=12).contains(&m));
     if valid {
         Ok(())
     } else {

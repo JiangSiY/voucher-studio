@@ -460,6 +460,7 @@ fn uncovered_voucher_count(conn: &Connection, period: &str) -> Result<usize> {
 /// 数据源按月自动选择（用户 2026-11-29 拍板）：当月 `documents` 有行 → 单据口径；
 /// 否则退回 `vouchers + voucher_ext`（存量凭证兜底）。
 pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
+    crate::services::period::validate_period(period)?;
     seed_defaults(conn)?;
     let mut plan = PeriodPlan {
         period: period.to_string(),
@@ -1365,11 +1366,15 @@ fn party_brief_accrual(rows: &[&AccrualRow]) -> String {
 /// 为什么只在 draft 上覆盖：`exported` / `booked` 代表已经反映到金蝶，
 /// 删掉会让台账号与凭证号对不上。
 pub fn post_period(ctx: &crate::CoreContext, period: &str) -> Result<PostResult> {
-    let plan = ctx.db.with_conn(|c| build_period(c, period))?;
-    plan.validate()?;
+    // S1：预演、删旧 draft、写新分录必须在同一事务里。
+    // 中途任何一条 INSERT 失败都整体回滚，不能留下「旧分录已删、新分录只写一半」的坏账。
+    // 闭包内只拿 `&Transaction`；`build_period` 接收 `&Connection`，由 Deref 自动转换，
+    // 不得在闭包里再调 `with_conn`/`with_tx`（重入护栏会直接报错）。
+    let (vouchers, lines, debit, credit) = ctx.db.with_tx(|tx| {
+        let plan = build_period(tx, period)?;
+        plan.validate()?;
 
-    let (vouchers, lines, debit, credit) = ctx.db.with_conn(|c| {
-        c.execute(
+        tx.execute(
             "DELETE FROM gl_entries WHERE period = ?1 AND status = 'draft'",
             params![period],
         )?;
@@ -1384,8 +1389,8 @@ pub fn post_period(ctx: &crate::CoreContext, period: &str) -> Result<PostResult>
             .chain(plan.accruals.iter())
         {
             vouchers += 1;
-            for (i, line) in v.lines.iter().enumerate() {
-                c.execute(
+            for line in &v.lines {
+                tx.execute(
                     "INSERT INTO gl_entries
                        (period, entry_date, voucher_no, summary, account_code, account_name,
                         debit_cents, credit_cents, project_key, source_type, source_ref,
@@ -1410,7 +1415,6 @@ pub fn post_period(ctx: &crate::CoreContext, period: &str) -> Result<PostResult>
                 lines += 1;
                 debit += line.debit_cents;
                 credit += line.credit_cents;
-                let _ = i;
             }
         }
         Ok((vouchers, lines, debit, credit))
@@ -1427,6 +1431,8 @@ pub fn post_period(ctx: &crate::CoreContext, period: &str) -> Result<PostResult>
 
 /// 导出：KIS 引入 CSV（UTF-8 BOM，Excel 直接可开）
 pub fn export_kis_csv(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf> {
+    // H1：先校验再拼路径，绝不能让 `../` 进入 `exports.join(period)`。
+    crate::services::period::validate_period(period)?;
     let entries = list_entries(ctx, period)?;
     let dir = ctx.paths.exports.join(period);
     std::fs::create_dir_all(&dir)?;
@@ -1439,25 +1445,17 @@ pub fn export_kis_csv(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf>
         out.push_str(&format!(
             "{},{},{},{},{},{:.2},{:.2},{}\n",
             e.entry_date,
-            csv_escape(&e.voucher_no),
-            csv_escape(&e.summary),
+            crate::utils::csv::escape_text(&e.voucher_no),
+            crate::utils::csv::escape_text(&e.summary),
             e.account_code,
-            csv_escape(&e.account_name),
+            crate::utils::csv::escape_text(&e.account_name),
             e.debit_cents as f64 / 100.0,
             e.credit_cents as f64 / 100.0,
-            csv_escape(&e.project_key),
+            crate::utils::csv::escape_text(&e.project_key),
         ));
     }
     std::fs::write(&path, out)?;
     Ok(path)
-}
-
-fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
 }
 
 /// 抄单纸 xlsx（收款/付款/计提/校验 四页）
@@ -1609,6 +1607,7 @@ fn period_source_note(plan: &PeriodPlan) -> String {
 pub fn export_copy_sheet(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf> {
     use rust_xlsxwriter::{Format, FormatAlign, Workbook};
 
+    crate::services::period::validate_period(period)?;
     let plan = ctx.db.with_conn(|c| build_period(c, period))?;
     // 抄单纸是拿去手工录账的，任何 issue（缺映射/未分类/不平）都意味着这张纸会教人记错，
     // 宁可不出。与 handoff「错了比不出更麻烦」同一条规矩。
@@ -1744,6 +1743,7 @@ pub fn export_copy_sheet(ctx: &crate::CoreContext, period: &str) -> Result<PathB
 
 /// 导出：V5「8 凭证分录」批量写入用的 JSON（来源类型 + 来源编号幂等）
 pub fn export_v5_entries(ctx: &crate::CoreContext, period: &str) -> Result<PathBuf> {
+    crate::services::period::validate_period(period)?;
     let entries = list_entries(ctx, period)?;
     let dir = ctx.paths.exports.join(period);
     std::fs::create_dir_all(&dir)?;
@@ -1791,6 +1791,7 @@ pub struct GlEntry {
 }
 
 pub fn list_entries(ctx: &crate::CoreContext, period: &str) -> Result<Vec<GlEntry>> {
+    crate::services::period::validate_period(period)?;
     ctx.db.with_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT id, period, entry_date, voucher_no, summary, account_code, account_name,
@@ -1987,6 +1988,7 @@ pub fn list_periods(ctx: &crate::CoreContext) -> Result<Vec<PeriodRow>> {
 
 /// 关闭 / 重开期间。关账后不再允许覆盖 draft（要改先重开）。
 pub fn set_period_status(ctx: &crate::CoreContext, period: &str, status: &str) -> Result<()> {
+    crate::services::period::validate_period(period)?;
     if status != "open" && status != "closed" {
         return Err(CoreError::Invalid(format!(
             "期间状态只能是 open / closed，收到「{status}」"
@@ -2249,6 +2251,162 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["来源类型"], "流水");
+    }
+
+    /// S1：`post_period` 的「删旧 draft + 写新分录」必须在同一事务里。
+    /// 用 SQLite 触发器强制第二张凭证插入失败，验证旧分录原样保留、没有半套新行。
+    #[test]
+    fn post_period_rolls_back_draft_when_insert_fails() {
+        fn snapshot(c: &crate::CoreContext) -> Vec<(i64, String, String, String, i64, i64)> {
+            list_entries(c, "2026-11")
+                .unwrap()
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.id,
+                        e.voucher_no,
+                        e.account_code,
+                        e.summary,
+                        e.debit_cents,
+                        e.credit_cents,
+                    )
+                })
+                .collect()
+        }
+
+        let (_dir, c) = ctx();
+        add(
+            &c,
+            1,
+            "2026-11-05",
+            12_850,
+            "张帅",
+            BizFields {
+                doc_type: DOC_TYPE_CASH_IN.into(),
+                category: "电费".into(),
+                flow_dir: "收".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        post_period(&c, "2026-11").unwrap();
+        let before = snapshot(&c);
+        assert!(!before.is_empty(), "首次 post 应留下 draft 分录");
+
+        // 第二张凭证（不同日期 → 独立凭证号 记-002）
+        add(
+            &c,
+            2,
+            "2026-11-06",
+            20_000,
+            "李四",
+            BizFields {
+                doc_type: DOC_TYPE_CASH_IN.into(),
+                category: "电费".into(),
+                flow_dir: "收".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        c.db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER fail_second BEFORE INSERT ON gl_entries
+                 WHEN NEW.voucher_no = '记-002'
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err = post_period(&c, "2026-11").unwrap_err().to_string();
+        assert!(
+            err.contains("boom") || err.to_lowercase().contains("abort"),
+            "应把触发器错误透出，实际：{err}"
+        );
+
+        // 没有事务时：旧行被 DELETE，且已插入的半套 记-001 会留下（id 变化/多出行）。
+        let after = snapshot(&c);
+        assert_eq!(
+            after, before,
+            "失败后旧 draft 必须原样保留，不得留下半套新行"
+        );
+
+        c.db.with_conn(|conn| {
+            conn.execute("DROP TRIGGER fail_second", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let r = post_period(&c, "2026-11").unwrap();
+        assert_eq!(r.vouchers, 2, "删除触发器后应正常写入两张凭证");
+        assert_eq!(snapshot(&c).len(), 4);
+    }
+
+    /// M16：KIS 导出的文本列也要中和公式前缀，数值列保持不变。
+    #[test]
+    fn kis_csv_neutralizes_formula_prefix() {
+        let (_dir, c) = ctx();
+        add(
+            &c,
+            1,
+            "2026-11-05",
+            12_850,
+            "张帅",
+            BizFields {
+                doc_type: DOC_TYPE_CASH_IN.into(),
+                category: "电费".into(),
+                flow_dir: "收".into(),
+                account: "银行转账".into(),
+                ..Default::default()
+            },
+        );
+        post_period(&c, "2026-11").unwrap();
+        c.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE gl_entries SET summary = '=1+1' WHERE period = '2026-11'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let path = export_kis_csv(&c, "2026-11").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("'=1+1"),
+            "KIS CSV 摘要必须中和公式前缀：{text}"
+        );
+        assert!(text.contains("128.50"), "金额列必须保持数值：{text}");
+    }
+
+    /// H1：非法期间必须在查询/导出之前被拒，绝不能拿去拼 `exports/<period>`。
+    #[test]
+    fn invalid_period_is_rejected_before_query_or_export() {
+        let (_dir, c) = ctx();
+        for bad in ["../evil", "2026-11/..", "2026-13", "2026-00", "2026-1", ""] {
+            assert!(
+                c.db.with_conn(|conn| build_period(conn, bad)).is_err(),
+                "build_period 应拒绝非法期间 {bad:?}"
+            );
+            assert!(
+                list_entries(&c, bad).is_err(),
+                "list_entries 应拒绝非法期间 {bad:?}"
+            );
+            assert!(
+                export_kis_csv(&c, bad).is_err(),
+                "export_kis_csv 应拒绝非法期间 {bad:?}"
+            );
+            assert!(
+                export_copy_sheet(&c, bad).is_err(),
+                "export_copy_sheet 应拒绝非法期间 {bad:?}"
+            );
+            assert!(
+                export_v5_entries(&c, bad).is_err(),
+                "export_v5_entries 应拒绝非法期间 {bad:?}"
+            );
+        }
+        assert!(
+            !c.paths.exports.join("../evil").exists(),
+            "非法期间不得在 exports 之外创建目录"
+        );
     }
 
     /// 建一条往来对象（只给抄单纸辅助核算用）

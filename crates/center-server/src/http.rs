@@ -422,8 +422,9 @@ mod tests {
             .await
             .expect("write login");
         let mut login_buf = Vec::new();
+        // PBKDF2 在 debug 构建下明显慢于 release；600k 轮时 3s 会假失败。
         let _ =
-            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut login_buf)).await;
+            tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut login_buf)).await;
         let login_text = String::from_utf8_lossy(&login_buf).to_string();
         assert!(login_text.contains(" 200 "), "登录响应：{login_text}");
         let lower = login_text.to_ascii_lowercase();

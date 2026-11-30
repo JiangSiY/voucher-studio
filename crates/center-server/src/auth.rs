@@ -25,7 +25,7 @@ use crate::state::{now_iso, ApiErr, AppState};
 
 pub const COOKIE_NAME: &str = "center_session";
 const SESSION_DAYS: i64 = 30;
-const PBKDF2_ROUNDS: u32 = 120_000;
+const PBKDF2_ROUNDS: u32 = 600_000;
 
 /// 同一「IP + 用户名」连续失败多少次后锁定（方案 §7.1#1 / C1-10）。
 pub const LOGIN_MAX_FAILURES: u32 = 5;
@@ -130,15 +130,29 @@ fn new_token() -> String {
 }
 
 fn hash_password(pw: &str) -> String {
+    hash_password_with_rounds(pw, PBKDF2_ROUNDS)
+}
+
+/// 指定轮数哈希（测试旧格式 / 未来调参用；生产入口只走 `hash_password`）。
+fn hash_password_with_rounds(pw: &str, rounds: u32) -> String {
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let mut out = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, PBKDF2_ROUNDS, &mut out);
+    pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, rounds, &mut out);
     format!(
-        "pbkdf2-sha256${PBKDF2_ROUNDS}${}${}",
+        "pbkdf2-sha256${rounds}${}${}",
         salt.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         out.iter().map(|b| format!("{b:02x}")).collect::<String>()
     )
+}
+
+/// 旧哈希（120k 轮）在登录成功后需要透明升级到当前轮数。
+fn needs_rehash(stored: &str) -> bool {
+    stored
+        .split('$')
+        .nth(1)
+        .and_then(|r| r.parse::<u32>().ok())
+        .is_some_and(|r| r < PBKDF2_ROUNDS)
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -363,6 +377,20 @@ pub fn login(
         let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
         g.success(&key);
     }
+    // M18：旧 120k 哈希验证通过后透明升级；失败只告警，不阻断本次登录。
+    if needs_rehash(&hash) {
+        let upgraded = hash_password(&body.password);
+        if let Err(e) = st.ctx.db.with_conn(|c| {
+            c.execute(
+                "UPDATE auth_users SET password_hash = ?1, updated_at = datetime('now')
+                  WHERE id = ?2",
+                rusqlite::params![upgraded, uid],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("旧密码哈希透明升级失败（本次登录不受影响）：{e}");
+        }
+    }
     let token = create_session(&st.ctx, uid, &user_agent(headers))
         .map_err(|e| ApiErr::internal(e.to_string()))?;
     Ok(AuthReply {
@@ -558,6 +586,57 @@ mod tests {
             )
             .is_ok(),
             "成功登录必须清零失败计数"
+        );
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M18：旧 120k 哈希仍可验证；登录成功后必须透明升级到 600k。
+    #[test]
+    fn login_rehashes_old_120k_password_hash() {
+        const OLD_ROUNDS: u32 = 120_000;
+        const NEW_ROUNDS: u32 = 600_000;
+        assert!(hash_password("x").starts_with(&format!("pbkdf2-sha256${NEW_ROUNDS}$")));
+        let old = hash_password_with_rounds("correct-password", OLD_ROUNDS);
+        assert!(verify_password("correct-password", &old));
+        assert!(needs_rehash(&old));
+        assert!(!needs_rehash(&hash_password("x")));
+
+        let (dir, st) = test_state("rehash", "correct-password");
+        st.ctx
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE auth_users SET password_hash = ?1 WHERE username = 'owner'",
+                    rusqlite::params![old],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let headers = HeaderMap::new();
+        login(
+            &st,
+            &headers,
+            &PasswordBody {
+                password: "correct-password".into(),
+            },
+            "10.0.0.99",
+        )
+        .expect("旧哈希应能登录");
+        let stored: String = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT password_hash FROM auth_users WHERE username = 'owner'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            stored.starts_with(&format!("pbkdf2-sha256${NEW_ROUNDS}$")),
+            "登录后应升级到 {NEW_ROUNDS} 轮，实际：{stored}"
         );
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
