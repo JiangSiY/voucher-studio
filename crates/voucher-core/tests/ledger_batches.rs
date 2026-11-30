@@ -239,6 +239,60 @@ fn undo_twice_is_rejected_and_unknown_batch_is_not_found() {
 }
 
 #[test]
+fn import_rejects_impossible_calendar_date() {
+    let (dir, ctx) = test_ctx();
+    let body =
+        "流水序号,日期,金额,账户,对方,项目\nBAD-DATE,2026-02-31,100.00,银行转账,测试,测试项目\n";
+    let csv = write_csv(dir.path(), "bad-date.csv", body);
+    let s = import_ledger_csv(&ctx, &csv, LedgerKind::Shoukuan, false).expect("行级错误");
+    assert_eq!(s.created, 0);
+    assert_eq!(s.errors.len(), 1);
+    assert!(
+        s.errors[0].reason.contains("日期不合法"),
+        "{:?}",
+        s.errors[0]
+    );
+    assert_eq!(voucher_count(&ctx).expect("张数"), 0);
+}
+
+#[test]
+fn import_ledger_is_blocked_by_period_lock() {
+    let (dir, ctx) = test_ctx();
+    let csv = three_rows(dir.path());
+    voucher_core::services::period::lock_period(&ctx, "2026-10").expect("锁 2026-10");
+
+    let s = import_ledger_csv(&ctx, &csv, LedgerKind::Shoukuan, false).expect("导入应返回行级错误");
+    assert_eq!(s.created, 0, "封账月不得新建凭证");
+    assert_eq!(s.errors.len(), 3, "三行都应报封账错误");
+    assert!(s.errors.iter().all(|e| e.reason.contains("已封账")));
+    assert_eq!(voucher_count(&ctx).expect("张数"), 0);
+}
+
+#[test]
+fn undo_batch_is_blocked_by_period_lock() {
+    let (dir, ctx) = test_ctx();
+    let csv = three_rows(dir.path());
+    let s = import_ledger_csv(&ctx, &csv, LedgerKind::Shoukuan, false).expect("导入");
+    let batch_id = s.batch_id.expect("批次");
+
+    voucher_core::services::period::lock_period(&ctx, "2026-10").expect("锁 2026-10");
+    let err = ledger::undo_batch(&ctx, batch_id).expect_err("封账月撤销必须被拒");
+    assert!(
+        matches!(err, CoreError::Invalid(ref msg) if msg.contains("2026-10 已封账")),
+        "实际：{err:?}"
+    );
+
+    // 迁移不变式：撤销被拒时批次不能标记已撤销，三张凭证都还在。
+    assert_eq!(voucher_count(&ctx).expect("张数"), 3);
+    let batch = ctx
+        .db
+        .with_conn(|conn| import_batch_repo::get(conn, batch_id))
+        .expect("取批次")
+        .expect("批次仍在");
+    assert!(batch.undone_at.is_none(), "失败不得写 undone_at");
+}
+
+#[test]
 fn reimport_keeps_first_batch_ownership() {
     let (dir, ctx) = test_ctx();
     let csv = three_rows(dir.path());

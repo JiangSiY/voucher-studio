@@ -53,3 +53,8 @@ export function fmtSize(bytes: number): string {
 export function fmtDate(iso: string): string {
   return iso?.replace("T", " ").replace(/\.\d+Z$/, "") ?? "";
 }
+
+/** 本地日期的 YYYY-MM-DD；禁止用 `toISOString()` 取日期（UTC 会在 UTC+8 凌晨退一天）。 */
+export function ymdLocal(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}

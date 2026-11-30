@@ -150,8 +150,19 @@ pub struct PeriodPlan {
     pub receipts: Vec<EntryVoucher>,
     pub payments: Vec<EntryVoucher>,
     pub accruals: Vec<EntryVoucher>,
+    /// 投影合计：由 core 算好下发，前端只展示，禁止再 `reduce`（AGENTS 零计算红线）。
+    pub totals: AccountingTotals,
     /// 需要人看一眼的问题（缺映射、缺分类、金额为零…）；不为空时 `post` 会拒绝
     pub issues: Vec<String>,
+}
+
+/// `PeriodPlan` 的合计（命令层/前端只消费，不重算）。
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountingTotals {
+    pub vouchers: usize,
+    pub debit_cents: i64,
+    pub credit_cents: i64,
 }
 
 impl PeriodPlan {
@@ -511,6 +522,11 @@ pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
             ));
         }
     }
+    plan.totals = AccountingTotals {
+        vouchers: plan.total_vouchers(),
+        debit_cents: plan.debit_cents(),
+        credit_cents: plan.credit_cents(),
+    };
     Ok(plan)
 }
 

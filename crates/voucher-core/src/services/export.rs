@@ -108,7 +108,7 @@ fn write_link_list_csv(
     out.push_str("主凭证,关系类型,相关凭证,说明,参考金额（元）,是否并入合计\n");
     for r in rows {
         let amount = match r.amount_cents {
-            Some(c) => format!("{}.{:02}", c / 100, c % 100),
+            Some(c) => crate::models::voucher::format_money_plain(c),
             None => String::new(),
         };
         push_csv_row(

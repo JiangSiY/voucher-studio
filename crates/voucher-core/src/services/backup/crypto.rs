@@ -20,6 +20,7 @@
 //! 合成产物（materialize → 全量 zip）与「导出完整备份」保持明文：前者是临时中间物，
 //! 后者是用户主动拷走的文件（自行决定去留）。
 
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -143,6 +144,33 @@ fn unseal_with<R: Read, W: Write>(src: R, mut dst: W, password: &str) -> Result<
     Ok(())
 }
 
+/// 创建临时明文文件：Unix 上直接从创建时就 0600，避免 `File::create` + 事后 chmod
+/// 之间留下可被同机其它用户读取的窗口。
+fn create_private(path: &Path) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::create(path)
+    }
+}
+
+/// 明文临时文件的 RAII 清理；panic / 提前 return 也不会把明文留在 /tmp。
+struct TempPlainGuard(PathBuf);
+impl Drop for TempPlainGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// 解密 age 信封 → 临时明文 zip（写进 `dir`），返回临时路径（调用方负责删除）。
 pub(super) fn unseal_to_temp_dir(sealed: &Path, dir: &Path) -> Result<PathBuf> {
     let password = require_stored_password()?;
@@ -153,7 +181,7 @@ pub(super) fn unseal_to_temp_dir(sealed: &Path, dir: &Path) -> Result<PathBuf> {
     ));
     unseal_with(
         std::fs::File::open(sealed)?,
-        std::fs::File::create(&dest)?,
+        create_private(&dest)?,
         &password,
     )?;
     Ok(dest)
@@ -177,9 +205,8 @@ pub(super) fn with_readable_zip<T>(path: &Path, f: impl FnOnce(&Path) -> Result<
         return f(path);
     }
     let plain = unseal_to_temp_dir(path, &std::env::temp_dir())?;
-    let r = f(&plain);
-    let _ = std::fs::remove_file(&plain);
-    r
+    let _guard = TempPlainGuard(plain.clone());
+    f(&plain)
 }
 
 /// 探测 zip 条目是否加密（含 zip crate 把「需密码」表达为 UnsupportedArchive 的旧路径）。

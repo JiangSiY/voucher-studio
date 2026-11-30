@@ -114,12 +114,24 @@ pub fn cli_import_ledger(
             format!("CSV 不存在：{}", args.csv_path),
         ));
     }
-    core(ingestion::import_ledger_csv(
+    let summary = core(ingestion::import_ledger_csv(
         ctx,
         &path,
         args.kind,
         args.dry_run,
-    ))
+    ))?;
+    // stage 模式的上传文件：写完（非 dry-run）就删，避免台账 CSV 永久留在 temp/uploads。
+    // 只删数据目录 temp/uploads 下的文件，绝不删除调用方传入的任意本地路径。
+    if !args.dry_run {
+        let upload_root = ctx.paths.temp.join("uploads");
+        if path.starts_with(&upload_root) {
+            let _ = std::fs::remove_file(&path);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+    }
+    Ok(summary)
 }
 
 pub fn cli_list_pending(ctx: &CoreContext) -> ApiResult<Vec<qsvc::PendingLedgerItem>> {

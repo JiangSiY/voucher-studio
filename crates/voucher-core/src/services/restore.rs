@@ -155,27 +155,72 @@ pub fn stage_pending_restore(ctx: &CoreContext) -> Result<Option<RestoreSummary>
 }
 
 /// 把 `.pending` 文件换入活库/配置/附件。调用方必须保证**没有**数据库连接正打开活库。
-/// 失败时原文件回滚，`.pending` 留在原地。
+///
+/// 关键不变量（P1 修复）：三类产物要么全部落位，要么把已落位的部分回滚。
+/// 绝不允许出现「数据库已换入、配置/附件失败、marker 仍留着」——那会让下一次启动
+/// 重放旧备份，覆盖用户在两次启动之间新录入的数据。
 pub fn apply_pending_files(paths: &AppPaths) -> ApplyReport {
     let mut report = ApplyReport::default();
     let db_pending = paths.base.join("voucher.db.pending");
+    let mut db_applied = false;
     if db_pending.is_file() {
         if let Err(e) = apply_db(paths) {
             report.errors.push(e);
             // 数据库没落位就不要再换配置/附件，避免出现「库是旧的、配置是新的」
             return report;
         }
-        report.db_applied = true;
+        db_applied = true;
     }
+
+    let mut config_applied = false;
     match apply_config(paths) {
-        Ok(applied) => report.config_applied = applied,
-        Err(e) => report.errors.push(e),
+        Ok(applied) => config_applied = applied,
+        Err(e) => {
+            report.errors.push(e);
+            rollback_after_failure(paths, db_applied, config_applied, false);
+            return report;
+        }
     }
+
+    let mut attachments_applied = false;
     match apply_attachments(paths) {
-        Ok(applied) => report.attachments_applied = applied,
-        Err(e) => report.errors.push(e),
+        Ok(applied) => attachments_applied = applied,
+        Err(e) => {
+            report.errors.push(e);
+            rollback_after_failure(paths, db_applied, config_applied, attachments_applied);
+            return report;
+        }
     }
+
+    // 全部成功才删除覆盖前副本；任何一步失败上面的分支会回滚并保留 marker。
+    cleanup_restore_backups(paths);
+    report.db_applied = db_applied;
+    report.config_applied = config_applied;
+    report.attachments_applied = attachments_applied;
     report
+}
+
+/// 失败后回滚已落位的部分。回滚本身失败时**隔离 marker**，宁可让本次恢复停在
+/// “需要人工确认”的状态，也不让下一次启动无声重放旧备份。
+fn rollback_after_failure(
+    paths: &AppPaths,
+    db_applied: bool,
+    config_applied: bool,
+    attachments_applied: bool,
+) {
+    let db_ok = !db_applied || rollback_db(paths);
+    let config_ok = !config_applied || rollback_config(paths);
+    let attachments_ok = !attachments_applied || rollback_attachments(paths);
+    if db_ok && config_ok && attachments_ok {
+        log::warn!("恢复落位失败：已回滚本次已落位的部分，保留 restore.pending 供重试");
+        return;
+    }
+    log::error!(
+        "恢复落位失败且回滚不完整（db={db_ok} config={config_ok} attachments={attachments_ok}）；\
+         已隔离 restore.pending，禁止下次启动自动重放"
+    );
+    let _ = quarantine_pending_marker(paths);
+    clear_stale_pending(paths);
 }
 
 fn apply_db(paths: &AppPaths) -> std::result::Result<(), String> {
@@ -201,21 +246,44 @@ fn apply_db(paths: &AppPaths) -> std::result::Result<(), String> {
     let _ = std::fs::rename(&shm, &shm_old);
 
     if std::fs::rename(&pending, &live).is_ok() {
-        log::info!("已应用待恢复的数据库备份");
-        let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::remove_file(&wal_old);
-        let _ = std::fs::remove_file(&shm_old);
+        log::info!("已应用待恢复的数据库备份（覆盖前副本保留到本次恢复整体成功）");
         Ok(())
     } else {
         log::error!("待恢复数据库落位失败，正在回滚到原数据库");
-        let _ = std::fs::rename(&backup, &live);
-        let _ = std::fs::rename(&wal_old, &wal);
-        let _ = std::fs::rename(&shm_old, &shm);
+        let _ = rollback_db(paths);
         Err(format!(
             "待恢复数据库落位失败（rename 失败），已回滚原库；{} 保留待重试",
             pending.display()
         ))
     }
+}
+
+/// 回滚数据库落位：删除新库，恢复 `.old-restore`。返回是否恢复到可用状态。
+fn rollback_db(paths: &AppPaths) -> bool {
+    let live = paths.db_file();
+    let wal = paths.base.join("voucher.db-wal");
+    let shm = paths.base.join("voucher.db-shm");
+    let backup = paths.base.join("voucher.db.old-restore");
+    let wal_old = paths.base.join("voucher.db-wal.old-restore");
+    let shm_old = paths.base.join("voucher.db-shm.old-restore");
+
+    let _ = std::fs::remove_file(&live);
+    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_file(&shm);
+    let mut ok = true;
+    if backup.exists() {
+        if let Err(e) = std::fs::rename(&backup, &live) {
+            log::error!("恢复回滚：无法还原数据库 {}：{e}", backup.display());
+            ok = false;
+        }
+    }
+    if wal_old.exists() {
+        let _ = std::fs::rename(&wal_old, &wal);
+    }
+    if shm_old.exists() {
+        let _ = std::fs::rename(&shm_old, &shm);
+    }
+    ok
 }
 
 fn apply_config(paths: &AppPaths) -> std::result::Result<bool, String> {
@@ -243,14 +311,26 @@ fn apply_config(paths: &AppPaths) -> std::result::Result<bool, String> {
         return Err("待恢复配置落位失败：无法移开当前配置，已保持原状".into());
     }
     if std::fs::rename(&pending, &live).is_ok() {
-        log::info!("已应用待恢复的配置");
-        let _ = std::fs::remove_file(&backup);
+        log::info!("已应用待恢复的配置（覆盖前副本保留到本次恢复整体成功）");
         Ok(true)
     } else {
         log::error!("待恢复配置落位失败，正在回滚");
-        let _ = std::fs::rename(&backup, &live);
+        let _ = rollback_config(paths);
         Err("待恢复配置落位失败（rename 失败），已回滚原配置".into())
     }
+}
+
+fn rollback_config(paths: &AppPaths) -> bool {
+    let live = paths.config_file();
+    let backup = paths.config_dir.join("app.json.old-restore");
+    let _ = std::fs::remove_file(&live);
+    if backup.exists() {
+        if let Err(e) = std::fs::rename(&backup, &live) {
+            log::error!("恢复回滚：无法还原配置 {}：{e}", backup.display());
+            return false;
+        }
+    }
+    true
 }
 
 fn apply_attachments(paths: &AppPaths) -> std::result::Result<bool, String> {
@@ -264,8 +344,7 @@ fn apply_attachments(paths: &AppPaths) -> std::result::Result<bool, String> {
         let _ = std::fs::rename(&paths.attachments, &old);
     }
     if std::fs::rename(&pending_att, &paths.attachments).is_ok() {
-        log::info!("已应用待恢复的附件目录");
-        let _ = std::fs::remove_dir_all(&old);
+        log::info!("已应用待恢复的附件目录（覆盖前副本保留到本次恢复整体成功）");
         Ok(true)
     } else if old.is_dir() {
         let _ = std::fs::rename(&old, &paths.attachments);
@@ -273,6 +352,40 @@ fn apply_attachments(paths: &AppPaths) -> std::result::Result<bool, String> {
     } else {
         Err("待恢复附件目录落位失败，且没有可回滚的旧目录".into())
     }
+}
+
+fn rollback_attachments(paths: &AppPaths) -> bool {
+    let old = paths.attachments.with_extension("old-restore");
+    let _ = std::fs::remove_dir_all(&paths.attachments);
+    if old.is_dir() {
+        if let Err(e) = std::fs::rename(&old, &paths.attachments) {
+            log::error!("恢复回滚：无法还原附件目录 {}：{e}", old.display());
+            return false;
+        }
+    }
+    true
+}
+
+fn cleanup_restore_backups(paths: &AppPaths) {
+    for p in [
+        paths.base.join("voucher.db.old-restore"),
+        paths.base.join("voucher.db-wal.old-restore"),
+        paths.base.join("voucher.db-shm.old-restore"),
+        paths.config_dir.join("app.json.old-restore"),
+    ] {
+        let _ = std::fs::remove_file(&p);
+    }
+    let _ = std::fs::remove_dir_all(paths.attachments.with_extension("old-restore"));
+}
+
+fn quarantine_pending_marker(paths: &AppPaths) -> std::io::Result<()> {
+    let marker = pending_marker(paths);
+    if !marker.exists() {
+        return Ok(());
+    }
+    let stamp = chrono::Local::now().format("%Y%m%dT%H%M%S");
+    let dest = paths.base.join(format!("{PENDING_MARKER}.failed-{stamp}"));
+    std::fs::rename(marker, dest)
 }
 
 /// 清掉 `.pending` 残留（只清 pending，不动活库）。staging 前调用。
@@ -517,6 +630,36 @@ mod tests {
         );
         assert!(pending.is_file(), "失败时 pending 必须保留");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_failure_rolls_back_db_so_marker_can_retry_safely() {
+        let dir = temp_dir("partial-config");
+        create_live_db(&dir, "原库数据");
+        let paths = AppPaths::resolve(Some(dir.clone())).expect("paths");
+        let live = paths.db_file();
+        let before = std::fs::read(&live).expect("read live db");
+
+        // 把同一份库复制成待恢复库；config 故意写坏，让 DB 先落位、config 后失败。
+        std::fs::copy(&live, paths.base.join("voucher.db.pending")).expect("copy pending db");
+        std::fs::write(paths.config_dir.join("app.json.pending"), b"not-json{{")
+            .expect("write bad pending config");
+
+        let report = apply_pending_files(&paths);
+        assert!(
+            !report.db_applied,
+            "配置失败后数据库必须回滚，不能留下半恢复状态"
+        );
+        assert!(!report.ok(), "必须报告配置错误");
+        assert_eq!(
+            std::fs::read(&live).expect("read live after"),
+            before,
+            "回滚后活库必须与恢复前逐字节一致"
+        );
+        assert!(
+            !paths.base.join("voucher.db.old-restore").exists(),
+            "回滚后不应残留覆盖前副本"
+        );
     }
 
     #[test]

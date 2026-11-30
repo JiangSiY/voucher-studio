@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::db::repos::{import_batch_repo, voucher_repo};
 use crate::models::{ImportBatch, NewImportBatch, VoucherStatus};
+use crate::services::voucher_mgr;
 use crate::{CoreContext, CoreError, Result};
 
 /// 台账阶段
@@ -248,14 +249,15 @@ pub fn undo_batch(ctx: &CoreContext, batch_id: i64) -> Result<UndoBatchResult> {
         drop(rows);
         drop(stmt);
 
-        for id in &doomed {
-            voucher_repo::delete(tx, *id)?;
-        }
+        // 走与普通删除相同的入口：逐张做封账校验并收集附件相对路径。
+        // 本批的 doomed 已按“无附件”筛选，但复用同一入口可保证未来 predicate
+        // 放宽时也不会绕过期间锁/文件清理。
+        let (removed, _rels) = voucher_mgr::delete_vouchers_in_tx(tx, &doomed)?;
         import_batch_repo::mark_undone(tx, batch_id)?;
 
         Ok(UndoBatchResult {
             batch_id,
-            removed: u32::try_from(doomed.len()).unwrap_or(u32::MAX),
+            removed: u32::try_from(removed).unwrap_or(u32::MAX),
             kept,
         })
     })

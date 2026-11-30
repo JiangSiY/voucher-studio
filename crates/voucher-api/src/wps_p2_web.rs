@@ -68,9 +68,11 @@ pub fn current_gate(_ctx: &CoreContext) -> P2Gate {
 }
 
 pub fn enabled() -> bool {
+    // 安全默认：未显式设置一律视为关闭。此前 Err(_) => true 会让手工启动
+    // `cargo run -p center-server` 在存在旧 grant/token 时意外发网。
     match std::env::var("CENTER_P2_ENABLE") {
         Ok(value) => !(value == "0" || value.eq_ignore_ascii_case("false")),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 

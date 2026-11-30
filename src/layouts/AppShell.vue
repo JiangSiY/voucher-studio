@@ -14,6 +14,14 @@ import { useInboxStore } from "../stores/inbox";
 
 const inbox = useInboxStore();
 
+/**
+ * Hash 路由下用 `href` 指向 `#main-content` 会被 vue-router 当成路由，跳到工作台。
+ * 用按钮 + 显式 focus，保持 skip link 的键盘语义且不改变 URL。
+ */
+function focusMain(): void {
+  document.getElementById("main-content")?.focus();
+}
+
 onMounted(() => {
   // 网页版登录后不会走 App.vue 的桌面初始化分支；这里补一次待办，
   // 备份按钮的状态点与工作台待办才有值。桌面版 App.vue 已拉过，重复调用无害。
@@ -23,7 +31,7 @@ onMounted(() => {
 
 <template>
   <div class="app-shell">
-    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <button class="skip-link" type="button" @click="focusMain">跳到主要内容</button>
     <TopBar />
     <main id="main-content" class="content" tabindex="-1">
       <router-view />
@@ -39,10 +47,13 @@ onMounted(() => {
   top: 8px;
   z-index: 200;
   padding: 8px 12px;
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--bg-popover);
   color: var(--text);
   font-size: var(--fs-caption);
+  font-family: inherit;
+  cursor: pointer;
 }
 
 .skip-link:focus {

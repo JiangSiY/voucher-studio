@@ -8,6 +8,7 @@
 //! 路径穿越（`../`）在落盘前被剥掉；临时文件处理完立即删除。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -16,6 +17,9 @@ use crate::state::{ApiErr, AppState};
 
 /// 单个请求最大字节数（前后端都按这个值卡；50 张 10MB 的图也够）
 pub const MAX_BODY: usize = 512 * 1024 * 1024;
+
+/// 上传临时目录序号：同一进程并发请求即使同一秒、同名文件也不能互相覆盖。
+static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct Part {
     pub name: String,
@@ -135,6 +139,14 @@ pub fn stage_files(st: &Arc<AppState>, parts: &[Part]) -> Result<Staged, ApiErr>
     let mut mode = "import".to_string();
     let mut kind = "shoukuan".to_string();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    // 每个请求一个唯一子目录：旧实现用「秒级时间戳 + 本次序号」，两个并发同名上传
+    // 会拿到完全相同的路径并静默覆盖（已实测两份文件只剩一份）。
+    let dir = st.ctx.paths.temp.join("uploads").join(format!(
+        "{stamp}-{}-{}",
+        std::process::id(),
+        UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| ApiErr::internal(format!("建临时目录失败：{e}")))?;
 
     // 先解析控制字段（mode/kind/attachTo/runOcr）：multipart 的段顺序不保证，
     // 文件段在前时若边扫边判断扩展名，会误用默认 mode。
@@ -166,10 +178,7 @@ pub fn stage_files(st: &Arc<AppState>, parts: &[Part]) -> Result<Staged, ApiErr>
                 format!("不支持的文件类型：{name}（支持 {}）", allowed.join("/")),
             ));
         }
-        let dir = st.ctx.paths.temp.join("uploads");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| ApiErr::internal(format!("建临时目录失败：{e}")))?;
-        let dest = dir.join(format!("{stamp}-{}-{name}", paths.len() + 1));
+        let dest = dir.join(format!("{}-{name}", paths.len() + 1));
         std::fs::write(&dest, &p.data)
             .map_err(|e| ApiErr::internal(format!("写入上传文件失败：{e}")))?;
         paths.push(dest);
@@ -190,6 +199,10 @@ pub fn stage_files(st: &Arc<AppState>, parts: &[Part]) -> Result<Staged, ApiErr>
 pub fn cleanup(paths: &[PathBuf]) {
     for p in paths {
         let _ = std::fs::remove_file(p);
+        // 每个上传请求有独立子目录；文件删完后顺手收掉空目录，避免 temp/uploads 膨胀。
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
     }
 }
 

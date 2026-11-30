@@ -75,7 +75,7 @@ fn stamp() -> String {
 
 fn money(cents: Option<i64>) -> String {
     match cents {
-        Some(c) => format!("￥{}.{:02}", c / 100, c.abs() % 100),
+        Some(c) => format!("￥{}", crate::models::voucher::format_money_plain(c)),
         None => "￥—".into(),
     }
 }
@@ -294,6 +294,8 @@ mod tests {
     #[test]
     fn money_formats_cents() {
         assert_eq!(money(Some(12_850)), "￥128.50");
+        assert_eq!(money(Some(-50)), "￥-0.50");
+        assert_eq!(money(Some(-1_234)), "￥-12.34");
         assert_eq!(money(None), "￥—");
     }
 

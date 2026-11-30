@@ -44,6 +44,9 @@ pub fn create_voucher(ctx: &CoreContext, new: NewVoucher) -> Result<Voucher> {
         } else {
             validate_date(&new.voucher_date)?
         };
+        // 封账红线必须落在唯一的新建入口：此前只有 create_with_attachment 在
+        // 事务外单独检查，create_memo_voucher / 导入 / 台账路径都能绕过。
+        crate::services::period::ensure_dates_open(tx, &[date.as_str()])?;
 
         let voucher_no = if new.voucher_no.trim().is_empty() {
             engine.next_no(tx, &date)?
@@ -110,6 +113,9 @@ pub fn create_with_attachment(
     let created = create_voucher(ctx, new)?;
     let cleanup = || {
         let _ = std::fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
     };
     let imported = crate::services::ingestion::import_files(
         ctx,

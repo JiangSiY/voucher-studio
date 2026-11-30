@@ -318,10 +318,9 @@ pub fn todos(ctx: &CoreContext) -> Result<Todos> {
             )? as u64;
 
             // 陈旧草稿：阈值按"当前时刻 - N 天"与 updated_at（ISO 文本，可比）
-            let threshold = (chrono::Local::now()
-                - chrono::Duration::days(STALE_DRAFT_DAYS as i64))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
+            let threshold = (chrono::Utc::now() - chrono::Duration::days(STALE_DRAFT_DAYS as i64))
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string();
             let stale_drafts: u64 = conn.query_row(
                 "SELECT COUNT(*) FROM vouchers WHERE status = 'draft' AND updated_at < ?1",
                 params![threshold],

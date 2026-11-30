@@ -83,8 +83,11 @@ pub(super) fn fs_retention(dir: &Path, cfg: &BackupConfig) -> Result<()> {
         let entry = entry?;
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        // `voucher-backup-export-*` 是用户主动“导出完整备份”后留下的副本，不是
+        // 自动备份序列的一部分；GFS 清理不应悄悄删掉用户拷走的文件。
         let is_backup = (name.starts_with("voucher-backup-") || name.starts_with(SNAPSHOT_PREFIX))
-            && name.ends_with(".zip");
+            && name.ends_with(".zip")
+            && !name.starts_with("voucher-backup-export-");
         if !is_backup {
             continue;
         }

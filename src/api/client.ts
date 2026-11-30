@@ -814,6 +814,12 @@ export interface PeriodPlan {
   receipts: EntryVoucher[];
   payments: EntryVoucher[];
   accruals: EntryVoucher[];
+  /** 由 voucher-core 算好的合计；前端只展示，不再 reduce。 */
+  totals: {
+    vouchers: number;
+    debitCents: number;
+    creditCents: number;
+  };
   issues: string[];
 }
 

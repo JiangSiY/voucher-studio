@@ -49,13 +49,13 @@ const vouchers = computed<EntryVoucher[]>(() => {
   if (!p) return [];
   return [...p.receipts, ...p.payments, ...p.accruals];
 });
-// 后端不序列化合计（只给逐张凭证），合计在前端加——少一处两边各算一遍的口径漂移
+// 后端已把合计放在 `plan.totals`（core 计算）；前端只映射字段，不再 reduce。
 const totals = computed(() => {
-  const list = vouchers.value;
+  const t = plan.value?.totals;
   return {
-    debit: list.reduce((n, v) => n + v.debitCents, 0),
-    credit: list.reduce((n, v) => n + v.creditCents, 0),
-    vouchers: list.length,
+    debit: t?.debitCents ?? 0,
+    credit: t?.creditCents ?? 0,
+    vouchers: t?.vouchers ?? 0,
   };
 });
 const balanced = computed(() => totals.value.debit === totals.value.credit);

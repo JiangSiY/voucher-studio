@@ -113,19 +113,23 @@ SRC="$REPO/target/release/center-server"
 # 2) 前端新鲜度：dist 比源文件旧就重建（避免“改了前端但装的是旧 chunk”）
 needs_web_build() {
   [[ -f "$SRC_WEB_DIR/index.html" ]] || return 0
-  if find "$REPO/src" "$REPO/index.html" "$REPO/vite.config.ts" "$REPO/package.json" \
+  if find "$REPO/src" "$REPO/public" "$REPO/index.html" "$REPO/vite.config.ts" \
+    "$REPO/package.json" "$REPO/package-lock.json" \
     -newer "$SRC_WEB_DIR/index.html" -print -quit 2>/dev/null | grep -q .; then
     return 0
   fi
   return 1
 }
 if needs_web_build; then
-  if [[ "$NO_WEB_BUILD" == "1" ]]; then
+  if [[ "$DRY_RUN" == "1" ]]; then
+    say "dry-run：前端产物缺失或过期；正式安装会执行 npm run build（本次不执行）"
+  elif [[ "$NO_WEB_BUILD" == "1" ]]; then
     warn "前端产物 $SRC_WEB_DIR 缺失或已过期；去掉 --no-web-build 或先 npm run build"
     exit 1
+  else
+    say "前端产物缺失或过期，执行 npm run build"
+    ( cd "$REPO" && npm run build )
   fi
-  say "前端产物缺失或过期，执行 npm run build"
-  ( cd "$REPO" && npm run build )
 fi
 [[ -f "$SRC_WEB_DIR/index.html" ]] || { warn "没找到 $SRC_WEB_DIR/index.html"; exit 1; }
 

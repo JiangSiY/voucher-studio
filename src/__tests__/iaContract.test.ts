@@ -60,6 +60,10 @@ describe("主骨架：工作台 + 四页签", () => {
     expect(shellSrc).not.toContain("unified-toolbar");
     expect(shellSrc).not.toContain("mobile-tabbar");
     expect(shellSrc).toContain('id="main-content"');
+    // Hash 路由下不能用 href="#main-content"（会被当成路由）；skip link 必须是按钮 + focus。
+    expect(shellSrc).not.toContain('href="#main-content"');
+    expect(shellSrc).toMatch(/class="skip-link"[\s\S]*?@click="focusMain"/);
+    expect(shellSrc).toContain('getElementById("main-content")?.focus()');
     expect(shellSrc).toContain("<TopBar");
     expect(shellSrc).toContain("<ModalHost");
   });

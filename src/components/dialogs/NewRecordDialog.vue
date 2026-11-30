@@ -10,6 +10,7 @@ import { computed, reactive, ref, watch } from "vue";
 import Dialog from "../ui/Dialog.vue";
 import FluentIcon from "../FluentIcon.vue";
 import { api, type NewVoucherInput, type Voucher } from "../../api/client";
+import { ymdLocal } from "../../composables/format";
 import { parseYuanToCents } from "../../composables/money";
 import { toast, toastError } from "../../stores/toast";
 
@@ -17,7 +18,7 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: []; saved: [v: Voucher] }>();
 
 const form = reactive({
-  date: new Date().toISOString().slice(0, 10),
+  date: ymdLocal(),
   counterparty: "",
   amount: "",
   description: "",
@@ -39,7 +40,7 @@ watch(
 );
 
 function reset() {
-  form.date = new Date().toISOString().slice(0, 10);
+  form.date = ymdLocal();
   form.counterparty = "";
   form.amount = "";
   form.description = "";

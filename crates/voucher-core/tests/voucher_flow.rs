@@ -1680,6 +1680,21 @@ fn period_lock_blocks_writes_until_unlock() -> Result<()> {
 
     voucher_core::services::period::lock_period(&ctx, "2026-08")?;
 
+    // 新建（包括无图备忘条目走同一个 create_voucher）也必须被拦住：
+    // 旧实现只有 update/delete 检查，锁后仍能 create。
+    let err_create = voucher_mgr::create_voucher(
+        &ctx,
+        NewVoucher {
+            voucher_date: "2026-08-20".into(),
+            description: "锁后新建".into(),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(err_create, Err(CoreError::Invalid(ref e)) if e.contains("2026-08 已封账")),
+        "锁后新建必须被拦截：{err_create:?}"
+    );
+
     // 更新（改摘要）被拦
     let err = voucher_mgr::update_voucher(
         &ctx,

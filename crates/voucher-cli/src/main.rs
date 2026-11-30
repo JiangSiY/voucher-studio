@@ -27,6 +27,8 @@ use voucher_core::services::wps_p2::{
     UnavailableP2Transport,
 };
 use voucher_core::services::{ingestion, query};
+use voucher_core::utils::file_lock::FileLockGuard;
+use voucher_core::utils::paths::AppPaths;
 use voucher_core::CoreContext;
 
 /// CLI 只允许这三种本机主机名：任何其他主机在发网前直接拒绝。
@@ -123,6 +125,25 @@ fn existing_db_path(
         ));
     }
     Ok(db)
+}
+
+/// 写命令的单实例锁：与 `center-server` 使用同一个 `.lock`。
+/// 只读命令（`list-pending`）不加锁，避免挡住正在运行的服务端。
+fn lock_data_dir(data_dir: &Option<PathBuf>) -> std::result::Result<FileLockGuard, ExitCode> {
+    let paths = AppPaths::resolve(data_dir.clone())
+        .map_err(|err| fail(1, format!("无法解析数据目录：{err}")))?;
+    paths
+        .ensure_all()
+        .map_err(|err| fail(1, format!("无法准备数据目录：{err}")))?;
+    FileLockGuard::try_acquire(&paths.lock_file()).map_err(|err| {
+        fail(
+            1,
+            format!(
+                "数据目录已被另一个实例占用（{}）：{err}；请先停止 center-server / 另一个 CLI",
+                paths.base.display()
+            ),
+        )
+    })
 }
 
 /// restore 的覆盖守卫：动手之前判，判不过一个字都不写。
@@ -282,7 +303,9 @@ fn restore_into(zip: &std::path::Path, target: &std::path::Path) -> voucher_core
 
     let staged_db = staging.join("data").join("voucher.db");
     if staged_db.exists() {
-        std::fs::copy(&staged_db, target.join("voucher.db"))?;
+        let tmp = target.join("voucher.db.restore-tmp");
+        std::fs::copy(&staged_db, &tmp)?;
+        voucher_core::utils::jsonio::commit_file(&tmp, &target.join("voucher.db"))?;
     }
     let staged_att = staging.join("attachments");
     if staged_att.is_dir() {
@@ -294,7 +317,9 @@ fn restore_into(zip: &std::path::Path, target: &std::path::Path) -> voucher_core
     if staged_cfg.exists() {
         let cfg_dir = target.join("config");
         std::fs::create_dir_all(&cfg_dir)?;
-        std::fs::copy(&staged_cfg, cfg_dir.join("app.json"))?;
+        let tmp = cfg_dir.join("app.json.restore-tmp");
+        std::fs::copy(&staged_cfg, &tmp)?;
+        voucher_core::utils::jsonio::commit_file(&tmp, &cfg_dir.join("app.json"))?;
     }
     println!(
         "已还原：{}（附件 {} 个，校验={}）",
@@ -1614,6 +1639,10 @@ fn main() -> ExitCode {
                 Ok(path) => path,
                 Err(code) => return code,
             };
+            let _lock = match lock_data_dir(&data_dir) {
+                Ok(guard) => guard,
+                Err(code) => return code,
+            };
             let ctx = match CoreContext::init(data_dir.clone()) {
                 Ok(c) => c,
                 Err(e) => return fail(1, e),
@@ -1650,9 +1679,23 @@ fn main() -> ExitCode {
             }
             let target = PathBuf::from(target);
             let allow_overwrite = args.iter().any(|arg| arg == "--allow-overwrite");
-            // 判定必须早于 restore_into：它会 create_dir_all + CoreContext::init（建库+迁移）。
-            if let Err(code) = restore_overwrite_guard(&target, allow_overwrite) {
-                return code;
+            // 不加 --allow-overwrite 时先做纯判定：拒绝分支不能创建 .lock/目录，
+            // 否则会改动“本应保持原样”的目标目录（restore_guard 测试锁定此语义）。
+            if !allow_overwrite {
+                if let Err(code) = restore_overwrite_guard(&target, false) {
+                    return code;
+                }
+            }
+            // 允许覆盖时先拿单实例锁，再执行可能移动旧库的守卫；目标若是正在运行的生产库，
+            // 守卫绝不能在没有锁的情况下先把 voucher.db 移走。
+            let _lock = match lock_data_dir(&Some(target.clone())) {
+                Ok(guard) => guard,
+                Err(code) => return code,
+            };
+            if allow_overwrite {
+                if let Err(code) = restore_overwrite_guard(&target, true) {
+                    return code;
+                }
             }
             match restore_into(&zip, &target) {
                 Ok(summary) => {

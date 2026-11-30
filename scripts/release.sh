@@ -85,7 +85,11 @@ else
   run npm run build
   run cargo fmt --all --check
   run cargo clippy --workspace --all-targets -- -D warnings
-  run cargo test --workspace --no-fail-fast -- --include-ignored
+  # 测试用临时文件凭据后端：无 GUI 的发布机读 Keychain 会阻塞（挂账 #43/#67）。
+  TEST_SECRETS="$(mktemp "${TMPDIR:-/tmp}/voucher-release-secrets.XXXXXX")"
+  printf '{}' >"${TEST_SECRETS}"
+  run env CENTER_SECRETS_FILE="${TEST_SECRETS}" cargo test --workspace --no-fail-fast -- --include-ignored
+  rm -f "${TEST_SECRETS}"
   run bash scripts/guards.sh layering
   run bash scripts/guards.sh platform
   run bash scripts/audit.sh --fast

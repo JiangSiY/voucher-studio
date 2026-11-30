@@ -233,7 +233,7 @@ while IFS= read -r f; do
   [ -z "${cut}" ] && cut=$(( $(wc -l < "${f}") + 1 ))
   n=$(head -n $((cut - 1)) "${f}" | grep -cE '\.unwrap\(\)|\.expect\(' || true)
   prod_unwrap=$((prod_unwrap + n))
-done < <(find crates/voucher-core/src -name '*.rs')
+done < <(find crates/*/src -name '*.rs')
 # 基线：批一删壳后桌面壳的启动 expect 随目录退役，生产 unwrap/expect 基线降为 **0**。
 # 超出基线即视为回归，需逐处复核。
 if [ "${prod_unwrap}" -le 0 ]; then
@@ -242,16 +242,16 @@ else
   warn "生产 unwrap/expect 共 ${prod_unwrap} 处（超出基线 0，逐处复核是否可消除）"
 fi
 
-n=$(grep -rcE '\bpanic!\(' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE '\bpanic!\(' crates/*/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 [ "${n}" -le 1 ] && ok "panic! 共 ${n} 处" || warn "panic! 共 ${n} 处（应在测试或不可达分支）"
 
-n=$(grep -rcE '\bunsafe\b' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE '\bunsafe\b' crates/*/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 printf '  [OK]   unsafe 共 %s 处（逐处需有注释说明安全性）\n' "${n}"
 
-n=$(grep -rcE 'unwrap_or_default\(' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE 'unwrap_or_default\(' crates/*/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 warn "unwrap_or_default 共 ${n} 处（静默容错：确认是「有意」还是「掩盖损坏」）"
 
-n=$(grep -rcE 'format!\("[^"]*(SELECT|INSERT|UPDATE|DELETE)' crates/voucher-core/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+n=$(grep -rcE 'format!\("[^"]*(SELECT|INSERT|UPDATE|DELETE)' crates/*/src 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 [ "${n}" -le 20 ] && ok "SQL format! 拼接 ${n} 处（需逐处确认只拼结构、不拼用户输入）" || warn "SQL format! 拼接 ${n} 处"
 
 # ---------- 5. 前端健壮性 ----------
@@ -378,7 +378,7 @@ if [ "${DEPS}" -eq 1 ]; then
   fi
 else
   section "8. 依赖漏洞扫描（未启用）"
-  ok "未启用（加 --deps 运行；CI 侧由 deps-audit job 非阻塞覆盖）"
+  ok "未启用（加 --deps 运行；CI 侧由 deps-audit job 阻塞覆盖）"
 fi
 
 # ---------- 9. 平台与打包抽查 ----------

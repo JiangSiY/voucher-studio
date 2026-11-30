@@ -718,7 +718,7 @@ fn strip_one_prefix(raw: &str) -> Option<String> {
 }
 
 fn yuan(cents: i64) -> String {
-    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+    crate::models::voucher::format_money_plain(cents)
 }
 
 // ---------------------------------------------------------------------------

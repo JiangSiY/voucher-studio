@@ -284,7 +284,9 @@ impl VoucherQuery {
         if self.page_size == 0 {
             20
         } else {
-            self.page_size
+            // 命令层没有别的上限；直接调用 API 可以传 u32::MAX。给分页一个硬上限，
+            // 避免单次响应把整库拉回内存（前端正常页大小仍不受影响）。
+            self.page_size.min(200)
         }
     }
 
@@ -550,7 +552,9 @@ pub fn list(conn: &Connection, q: &VoucherQuery) -> Result<(Vec<Voucher>, u64)> 
 
     let page_size = q.page_size();
     let page = q.page().max(1);
-    let offset = ((page - 1) * page_size) as i64;
+    let offset = u64::from(page - 1)
+        .saturating_mul(u64::from(page_size))
+        .min(i64::MAX as u64) as i64;
     let sql = format!(
         "SELECT {COLS} FROM vouchers {where_sql} {order} LIMIT {page_size} OFFSET {offset}"
     );
@@ -607,8 +611,8 @@ pub fn list_grouped(conn: &Connection, q: &VoucherQuery) -> Result<VoucherListPa
 
     let page_size = q.page_size() as u64;
     let page = q.page() as u64;
-    let offset = (page - 1) * page_size;
-    let end = offset + page_size;
+    let offset = page.saturating_sub(1).saturating_mul(page_size);
+    let end = offset.saturating_add(page_size);
     let mut items = Vec::new();
     let mut group_keys = HashMap::new();
     let mut cursor = 0u64;
@@ -817,7 +821,7 @@ fn build_filter_where(q: &VoucherQuery) -> Result<(String, Vec<String>)> {
     if let Some(days) = q.stale_days.filter(|d| *d > 0) {
         where_clauses.push(format!("updated_at < ?{}", bind.len() + 1));
         bind.push(
-            (chrono::Local::now() - chrono::Duration::days(i64::from(days)))
+            (chrono::Utc::now() - chrono::Duration::days(i64::from(days)))
                 .format("%Y-%m-%dT%H:%M:%S")
                 .to_string(),
         );

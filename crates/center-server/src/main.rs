@@ -28,6 +28,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use voucher_core::utils::file_lock::FileLockGuard;
 use voucher_core::CoreContext;
 
 use state::AppState;
@@ -98,8 +99,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = std::env::var("CENTER_DATA_DIR").ok().map(PathBuf::from);
     // 服务端是无 GUI 的常驻进程：绝不能走 Keychain（读一次就卡死，见 crypto.rs 注释）。
     // 在 init 之前把凭据后端指到数据目录里的 0600 文件。
+    let paths = voucher_core::utils::paths::AppPaths::resolve(data_dir.clone())?;
+    paths.ensure_all()?;
+    // 单实例锁：桌面壳退役后没有 Tauri 单实例插件了，服务端/CLI 共用数据目录时
+    // 必须在这里拦住第二个写者。锁在 main 返回时释放；崩溃残留的 .lock 会被 flock 接管。
+    let _instance_lock = FileLockGuard::try_acquire(&paths.lock_file()).map_err(|e| {
+        log::error!(
+            "数据目录已被另一个实例占用：{}（{e}）",
+            paths.base.display()
+        );
+        e
+    })?;
     if std::env::var("CENTER_SECRETS_FILE").is_err() {
-        let paths = voucher_core::utils::paths::AppPaths::resolve(data_dir.clone())?;
         std::env::set_var("CENTER_SECRETS_FILE", paths.config_dir.join("secrets.json"));
     }
     // B5：恢复落位必须在**开始监听之前**完成。桌面壳由 Tauri 启动时调

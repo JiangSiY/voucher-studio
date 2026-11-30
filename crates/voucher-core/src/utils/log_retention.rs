@@ -7,6 +7,11 @@ use std::time::{Duration, SystemTime};
 
 /// 删除 `dir` 下修改时间早于 `days` 天的普通文件；返回删除文件数。
 pub fn cleanup_older_than(dir: &Path, days: u64) -> std::io::Result<usize> {
+    cleanup_older_than_except(dir, days, &[])
+}
+
+/// 同 [`cleanup_older_than`]，但保留指定文件名（例如 logbook.jsonl 审计日志）。
+pub fn cleanup_older_than_except(dir: &Path, days: u64, keep: &[&str]) -> std::io::Result<usize> {
     let cutoff = SystemTime::now()
         .checked_sub(Duration::from_secs(days.saturating_mul(24 * 60 * 60)))
         .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -20,6 +25,10 @@ pub fn cleanup_older_than(dir: &Path, days: u64) -> std::io::Result<usize> {
         let entry = entry?;
         let metadata = std::fs::symlink_metadata(entry.path())?;
         if !metadata.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        if keep.iter().any(|k| name.to_string_lossy() == *k) {
             continue;
         }
         let modified = metadata.modified()?;
@@ -69,6 +78,25 @@ mod tests {
         assert!(!old.exists());
         assert!(recent.exists());
         assert!(dir.join("nested").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keep_logbook_even_when_old() {
+        let dir = temp_dir();
+        let logbook = dir.join("logbook.jsonl");
+        let old = dir.join("center-server.err.log");
+        fs::write(&logbook, b"audit").expect("write logbook");
+        fs::write(&old, b"old").expect("write old log");
+        for p in [&logbook, &old] {
+            let f = fs::OpenOptions::new().write(true).open(p).expect("open");
+            f.set_modified(SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60))
+                .expect("set mtime");
+        }
+        let removed = cleanup_older_than_except(&dir, 30, &["logbook.jsonl"]).expect("cleanup");
+        assert_eq!(removed, 1);
+        assert!(logbook.exists(), "审计 logbook 不应被日志清理删除");
+        assert!(!old.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

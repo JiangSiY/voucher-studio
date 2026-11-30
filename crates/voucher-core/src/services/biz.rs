@@ -887,6 +887,18 @@ fn rename_attachments(
     archive_name: &str,
     strict: bool,
 ) -> Result<Vec<RenamedFile>> {
+    // 归档名来自项目/对方/物料等自由文本；它必须是单个文件名，不能带目录分隔符或
+    // 控制字符。旧实现直接 join 后 rename：含 `/` 会返回底层 IO 错误，含 `..` 的
+    // 路径形状则不应进入这一层。这里提前换成可读错误，且不移动任何附件。
+    if archive_name.trim().is_empty()
+        || archive_name == "."
+        || archive_name == ".."
+        || archive_name.contains(['/', '\\', '\0', ':'])
+    {
+        return Err(CoreError::Invalid(format!(
+            "归档名不能包含目录分隔符或控制字符（收到「{archive_name}」）；请检查项目/对方/物料名称"
+        )));
+    }
     let attachments = ctx
         .db
         .with_conn(|conn| crate::db::repos::attachment_repo::list_by_voucher(conn, voucher.id))?;

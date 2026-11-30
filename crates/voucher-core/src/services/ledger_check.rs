@@ -380,7 +380,7 @@ pub fn export_issues(ctx: &CoreContext, report: &CheckReport) -> Result<String> 
 }
 
 fn yuan(cents: i64) -> String {
-    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+    crate::models::voucher::format_money_plain(cents)
 }
 
 #[cfg(test)]

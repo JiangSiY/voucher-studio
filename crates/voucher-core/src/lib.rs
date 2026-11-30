@@ -76,6 +76,15 @@ impl CoreContext {
     pub fn init(base_dir: Option<PathBuf>) -> Result<Self> {
         let paths = AppPaths::resolve(base_dir)?;
         paths.ensure_all()?;
+        // 日志保留：launchd 的 stdout/stderr 与 logbook 都在 logs/ 下；30 天清理，
+        // 但保留 append-only 的 logbook.jsonl（审计日志不能因长期无备份动作被删）。
+        if let Err(e) = crate::utils::log_retention::cleanup_older_than_except(
+            &paths.logs,
+            30,
+            &[crate::services::logbook::LOGBOOK_FILE],
+        ) {
+            log::warn!("清理旧日志失败（不影响启动）：{e}");
+        }
 
         let conn = db::connection::open(&paths.db_file())?;
         // 首次建 WPS 同步表前，对已有库做一次快照；失败则中止，不允许无备份改库。

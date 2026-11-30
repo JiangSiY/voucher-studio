@@ -763,9 +763,28 @@ pub fn download_webdav_backup(ctx: &CoreContext, file_name: &str) -> Result<Stri
         if snap_bytes.is_empty() {
             return Err(CoreError::Invalid("远端返回空文件（备份可能损坏）".into()));
         }
-        let bundle_name = parse_manifest_bytes(&snap_bytes)
-            .and_then(|m| m.attachments_bundle)
-            .ok_or_else(|| CoreError::Invalid("快照缺少附件包引用（格式异常）".into()))?;
+        let manifest = parse_manifest_bytes(&snap_bytes)
+            .ok_or_else(|| CoreError::Invalid("快照 manifest 无法解析（格式异常）".into()))?;
+        let Some(bundle_name) = manifest.attachments_bundle else {
+            // 无附件的快照没有 bundle：直接把它落到本地 backups，恢复链路与旧全量一致。
+            // 旧实现把 None 当成“格式异常”，导致新用户/无附件库的云端备份永远下载不下来。
+            let full_name = format!(
+                "voucher-backup-{}",
+                file_name.trim_start_matches(SNAPSHOT_PREFIX)
+            );
+            let dest = ctx.paths.backups.join(&full_name);
+            if dest.exists() {
+                return Ok(dest.to_string_lossy().into_owned());
+            }
+            let tmp = ctx.paths.temp.join(format!("webdav-dl-{full_name}"));
+            std::fs::write(&tmp, &snap_bytes)?;
+            if let Some(dir) = dest.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            crate::utils::jsonio::commit_file(&tmp, &dest)?;
+            log::info!("WebDAV 无附件快照下载完成：{file_name} → {full_name}");
+            return Ok(dest.to_string_lossy().into_owned());
+        };
         let bundle_bytes = webdav_get(&t.client, &t.base, &t.username, &t.password, &bundle_name)?;
         if bundle_bytes.is_empty() {
             return Err(CoreError::Invalid(format!(

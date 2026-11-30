@@ -580,7 +580,7 @@ pub fn check(conn: &Connection, input: &OcrCheckInput) -> Result<OcrCheckReport>
 
 /// 分 → 「1234.56」（与单据/核销模块同一写法，避免界面两处口径）。
 fn yuan(cents: i64) -> String {
-    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+    crate::models::voucher::format_money_plain(cents)
 }
 
 #[cfg(test)]

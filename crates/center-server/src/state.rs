@@ -69,7 +69,14 @@ impl From<voucher_api::ApiError> for ApiErr {
         let status = match e.code {
             "unauthorized" => 401,
             "not_found" => 404,
-            _ => 400,
+            // 用户可修正的输入错误：保持 4xx
+            "invalid" | "invalid_args" | "required_missing" => 400,
+            "lock_held" => 409,
+            "not_implemented" => 501,
+            // 服务端/环境错误：必须是 5xx，否则 HTTP 层不会记 error 日志，
+            // 前端也会把数据库/IO 故障误当成参数问题。
+            "keyring_unavailable" => 503,
+            _ => 500,
         };
         Self {
             status,

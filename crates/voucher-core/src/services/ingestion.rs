@@ -628,13 +628,14 @@ pub(crate) fn parse_ledger_date(raw: &str) -> Result<(String, String)> {
     ) else {
         return Err(invalid());
     };
-    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1900..=2200).contains(&year) {
         return Err(invalid());
     }
-    Ok((
-        format!("{year:04}-{month:02}-{day:02}"),
-        format!("{year:04}-{month:02}"),
-    ))
+    // 不能只判 1..=31：2 月 31 日、4 月 31 日这类“形状对、日历错”的日期会让
+    // 后续期间/排序/导出拿到不存在的日期。用 NaiveDate 做真实日历校验。
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day).ok_or_else(invalid)?;
+    let normalized = date.format("%Y-%m-%d").to_string();
+    Ok((normalized.clone(), normalized[..7].to_string()))
 }
 
 fn create_voucher_from_ledger(
@@ -649,6 +650,7 @@ fn create_voucher_from_ledger(
     let (voucher_date, month) = parse_ledger_date(&row.date)?;
 
     ctx.db.with_tx(|tx| {
+        crate::services::period::ensure_dates_open(tx, &[voucher_date.as_str()])?;
         let today = crate::utils::paths::today();
         let voucher_no = engine.next_no(tx, &today)?;
 
@@ -701,6 +703,8 @@ fn update_voucher_ledger_tags(ctx: &CoreContext, voucher_id: i64, kind: LedgerKi
     ctx.db.with_tx(|tx| {
         let mut voucher = crate::db::repos::voucher_repo::get(tx, voucher_id)?
             .ok_or(CoreError::NotFound("凭证不存在".into()))?;
+        // 命中已有台账行时只改标签，但仍是对封账月凭证的写操作，必须与其它写入口同口径。
+        crate::services::period::ensure_dates_open(tx, &[voucher.voucher_date.as_str()])?;
         let tag_prefix = format!("kind:{}", kind.as_str());
         voucher.tags.retain(|t| !t.starts_with("kind:"));
         voucher.tags.push(tag_prefix);
@@ -771,9 +775,14 @@ fn import_one(
             Some(id) => {
                 let v = crate::db::repos::voucher_repo::get(tx, id)?
                     .ok_or_else(|| CoreError::NotFound(format!("凭证 {id} 不存在")))?;
+                // 附加模式在 import_files 入口已有一次检查；这里放进事务内再检查，
+                // 避免检查与写入之间期间被锁上的 TOCTOU。
+                crate::services::period::ensure_dates_open(tx, &[v.voucher_date.as_str()])?;
                 (id, v.voucher_no)
             }
             None => {
+                // 图片导入一图一凭证，默认日期是今天；封账后不得再生成本月新凭证。
+                crate::services::period::ensure_dates_open(tx, &[today.as_str()])?;
                 let voucher_no = engine.next_no(tx, &today)?;
                 let v = crate::db::repos::voucher_repo::insert(
                     tx,

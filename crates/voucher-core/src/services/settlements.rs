@@ -45,7 +45,7 @@ fn now() -> String {
 }
 
 fn yuan(cents: i64) -> String {
-    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+    crate::models::voucher::format_money_plain(cents)
 }
 
 fn row_settlement(r: &rusqlite::Row<'_>) -> rusqlite::Result<Settlement> {

@@ -18,18 +18,21 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, Incoming};
 use hyper::header::{HeaderValue, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
@@ -272,22 +275,22 @@ async fn api(
             let raw = query_param(query, "path")
                 .ok_or_else(|| ApiErr::bad_request("invalid", "缺少 path 参数"))?;
             let p = files::resolve_in_data_dir(&st, &raw, files::DataScope::Asset)?;
-            let bytes = tokio::fs::read(&p)
+            let file = tokio::fs::File::open(&p)
                 .await
                 .map_err(|e| ApiErr::not_found(format!("读取失败：{e}")))?;
             let mime = files::mime_of(&p);
-            let mut extra = vec![("cache-control".into(), "private, max-age=3600".into())];
+            let mut extra = vec![("cache-control".into(), "private, no-store".into())];
             if mime.starts_with("text/html") || mime == "image/svg+xml" {
                 extra.push(("content-security-policy".into(), CSP_ASSET.into()));
             }
-            Ok(bytes_resp(200, mime, bytes, extra))
+            Ok(file_resp(mime, file, extra))
         }
         ("GET", "/api/download") => {
             require_user(&st, &headers)?;
             let raw = query_param(query, "path")
                 .ok_or_else(|| ApiErr::bad_request("invalid", "缺少 path 参数"))?;
             let p = files::resolve_in_data_dir(&st, &raw, files::DataScope::Download)?;
-            let bytes = tokio::fs::read(&p)
+            let file = tokio::fs::File::open(&p)
                 .await
                 .map_err(|e| ApiErr::not_found(format!("读取失败：{e}")))?;
             let name = p
@@ -297,17 +300,19 @@ async fn api(
             let mime = files::mime_of(&p);
             // 文件名含中文时必须用 filename*，否则 Chrome 会乱码
             let encoded = percent_encode(&name);
-            Ok(bytes_resp(
-                200,
+            Ok(file_resp(
                 mime,
-                bytes,
-                vec![(
-                    "content-disposition".into(),
-                    format!(
-                        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-                        encoded, encoded
+                file,
+                vec![
+                    (
+                        "content-disposition".into(),
+                        format!(
+                            "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                            encoded, encoded
+                        ),
                     ),
-                )],
+                    ("cache-control".into(), "private, no-store".into()),
+                ],
             ))
         }
         _ => Err(ApiErr::not_found(format!("未知接口：{path}"))),
@@ -343,6 +348,94 @@ fn sse_resp(rx: broadcast::Receiver<ServerEvent>) -> Resp {
 fn json_resp(status: u16, body: Value, extra: Vec<(String, String)>) -> Resp {
     let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     bytes_resp(status, "application/json; charset=utf-8", bytes, extra)
+}
+
+/// 文件流式响应体：按块读文件，不再把整个 PDF/备份读进内存。
+/// 读错误只能提前结束连接（Body 的错误类型是 Infallible），日志留现场。
+struct FileBody {
+    file: tokio::fs::File,
+    buf: Vec<u8>,
+    eof: bool,
+}
+
+impl FileBody {
+    fn new(file: tokio::fs::File) -> Self {
+        Self {
+            file,
+            buf: vec![0u8; 64 * 1024],
+            eof: false,
+        }
+    }
+}
+
+impl Body for FileBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.eof {
+            return Poll::Ready(None);
+        }
+        let FileBody { file, buf, eof } = this;
+        let mut read_buf = ReadBuf::new(buf);
+        match Pin::new(file).poll_read(cx, &mut read_buf) {
+            Poll::Ready(Ok(())) => {
+                let filled = read_buf.filled();
+                if filled.is_empty() {
+                    *eof = true;
+                    Poll::Ready(None)
+                } else {
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(filled)))))
+                }
+            }
+            Poll::Ready(Err(e)) => {
+                log::warn!("流式响应读取失败，连接提前结束：{e}");
+                *eof = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.eof
+    }
+}
+
+/// 与 [`bytes_resp`] 相同的安全响应头，但 body 走文件流。
+fn file_resp(mime: &str, file: tokio::fs::File, extra: Vec<(String, String)>) -> Resp {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            CONTENT_TYPE,
+            HeaderValue::from_str(mime)
+                .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+        )
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("x-frame-options", "DENY")
+        .header(
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=()",
+        );
+    if mime.starts_with("text/html") {
+        builder = builder.header("content-security-policy", CSP_APP);
+    }
+    for (k, v) in extra {
+        if let (Ok(name), Ok(val)) = (
+            hyper::header::HeaderName::try_from(k.as_str()),
+            HeaderValue::from_str(&v),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    builder
+        .body(FileBody::new(file).boxed())
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"{}")).boxed()))
 }
 
 fn bytes_resp(status: u16, mime: &str, bytes: Vec<u8>, extra: Vec<(String, String)>) -> Resp {
