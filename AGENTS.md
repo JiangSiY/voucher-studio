@@ -3,6 +3,19 @@
 凭证管理**纯 Web 工具**（Rust 后端 + Vue 3 前端，浏览器为客户端）。业务核心在 `crates/voucher-core`，命令层与 HTTP 服务在 `crates/voucher-api` + `crates/center-server`，前端在 `src/`。
 **桌面壳（Tauri）已于 2026-11-25 批一退役**：`src-tauri/` 不存在，`tauri dev` / `tauri build` / `package-macos.sh` 均已删除，不要再照旧文档执行。
 现行方案：`docs/开发方案-Web版.md`（版本记在该文件头部）；过程与证据档案：`docs/开发日志.md`。
+文档冲突时按此顺序取舍：本文档 → `docs/开发方案-Web版.md` → `docs/开发日志.md` → `README.md`（**历史记录**，大量 Tauri 命令已过时，**不要照做**）。
+
+## 目录
+
+| 路径 | 职责 |
+|---|---|
+| `crates/voucher-core` | 业务核心。金额、汇总、分页等**计算必须留在这里** |
+| `crates/voucher-api` | 命令层：只解包、校验、错误码映射，**零计算** |
+| `crates/center-server` | HTTP 服务，默认 `127.0.0.1:8787` |
+| `crates/voucher-cli` | CLI 工具 |
+| `src/` | Vue 3 + Vite + Pinia + vue-router，dev 端口 5173（strictPort） |
+| `crates/*/tests`、`src/__tests__` | 集成 / 契约测试 |
+| `deploy/`、`scripts/` | 部署脚本、门禁与审计脚本 |
 
 ## 关键命令
 
@@ -25,6 +38,11 @@ bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && bash scr
 - `. "$HOME/.cargo/env"`（工具链 PATH；harness 的 shell 快照会覆盖 PATH，不 source 会 `cargo: command not found`）
 
 **已不需要 OpenCV / libclang**（2026-11-25 批二删除扫描增强与本地 Vision 后，全仓 `Cargo.toml` 已无 `opencv` 依赖，`grep -rn opencv crates/` = 0）：原先的 `PKG_CONFIG_PATH="$HOME/.local/opencv-4.10/lib/pkgconfig"`、`$HOME/lib` 下的 libclang 符号链接 与 `pkg-config --modversion opencv4` 判据**一律作废**，不要再照着准备；只有当某个 crate 重新引入 `opencv` 时才需要（届时再把本节补回）。
+
+## 红线
+
+- **零计算**：页数、金额、汇总、分页、体积估算都由 `voucher-core` 算好，`voucher-api` 命令层只做解包、校验、错误码映射与透传，不落任何业务计算。
+- **`SCHEMA_VERSION` 慎改**（当前 4）：加列一律 `has_column` + `ALTER TABLE` 幂等迁移；**bump 会触发 v<4 的清库分支，把用户数据清空**（见 `crates/voucher-core/src/db/schema.rs`）。
 
 ## 文档纪律（四条）
 
@@ -58,3 +76,7 @@ bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && bash scr
 - **提交一律带显式 pathspec**：`git commit -F /tmp/msg.txt -- <paths...>`；代码与文档分开提交（同上条「一个逻辑变更一笔提交」）。**禁止** `git commit -a`、**禁止** `git commit --amend` 配 pathspec（两者都会把共享工作树里他人未提交的改动卷进自己的提交，P1 期间已发生两次：api-dev 的 amend 卷走 core-dev 的两文件、t56 的 `baa2814` 卷走 core-dev 的 #107 销账）。本条同时落实 `docs/交接-开发执行-v1.md` 铁律⑤（提交信息走文件，避免 `-m` 里的反引号被 bash 当命令替换）——**提交机制以本节为唯一真源**，交接文档那一条只保留铁律本身，不再另开一份。
 - **提交后立刻自证**：`git show --stat HEAD` 逐行核对文件清单，只允许出现本单 in-scope 的路径；再 `git show --stat HEAD | head -1` 确认提交信息是本单的。**若发现卷走了他人改动，不要 `git reset`、不要改写历史**（共享工作树里的 reset 会把别人已提交的内容一起撤掉，P1 期间 `git reset --mixed` 已伤过一次），改为**前向提交**修正：补一笔更正文档/说明提交，写明「本笔（sha）误含 X 的改动，归属见 Y」（范本：`d73e4cb` 为 `baa2814` 卷走内容补号 + 说明）。
 - **推送前先 `git fetch`**，确认与 `origin/main` 的关系再推（历史上出现过"本地领先/落后各若干"的分叉情形）。
+
+## 工作方式
+
+- 动手前先读本文档与 `docs/开发方案-Web版.md` 相关章节；改完按上文门禁跑验证，**把实际结果（命令与输出）给用户看**，不要只说「应该没问题」。
