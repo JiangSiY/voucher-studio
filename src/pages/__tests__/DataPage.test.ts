@@ -153,6 +153,47 @@ describe("人工勾已入账（B5 遗留补收尾）", () => {
     expect(mockApi.getVoucher).not.toHaveBeenCalled();
   });
 
+  it("旧请求晚到不覆盖新列表（loadSeq）", async () => {
+    type Page = {
+      items: Voucher[];
+      total: number;
+      thumbs: Record<string, never>;
+      meta: Record<string, never>;
+    };
+    let resolveFirst!: (v: Page) => void;
+    let resolveSecond!: (v: Page) => void;
+    const wrapper = await mountPage();
+
+    // 首屏已用默认 mock；随后两次切视图各发一条，后发先至
+    mockApi.listVouchers
+      .mockReturnValueOnce(new Promise((r) => (resolveFirst = r as never)))
+      .mockReturnValueOnce(new Promise((r) => (resolveSecond = r as never)));
+    const chip = (label: string) => wrapper.findAll(".chip").find((c) => c.text() === label)!;
+    await chip("待核对").trigger("click");
+    await flushPromises();
+    await chip("待入账").trigger("click");
+    await flushPromises();
+
+    resolveSecond({
+      items: [v({ id: 2, description: "新列表" })],
+      total: 1,
+      thumbs: {},
+      meta: {},
+    });
+    await flushPromises();
+    expect(wrapper.find(".data-row").text()).toContain("新列表");
+
+    resolveFirst({
+      items: [v({ id: 1, description: "旧列表" })],
+      total: 1,
+      thumbs: {},
+      meta: {},
+    });
+    await flushPromises();
+    expect(wrapper.find(".data-row").text()).toContain("新列表");
+    expect(wrapper.find(".data-row").text()).not.toContain("旧列表");
+  });
+
   it("移动卡片的入账标记也能改（卡片本体不再是 button，避免嵌套控件）", async () => {
     mockApi.setLedgerBooked.mockResolvedValue(undefined);
     const wrapper = await mountPage();

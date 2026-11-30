@@ -438,8 +438,10 @@ onUnmounted(() => {
     <div class="action-bar">
       <div class="segmented" role="tablist">
         <button
+          id="print-tab-pdf"
           class="seg-item"
           role="tab"
+          aria-controls="print-panel"
           :aria-selected="exportFormat === 'pdf'"
           :class="{ active: exportFormat === 'pdf' }"
           @click="exportFormat = 'pdf'"
@@ -447,8 +449,10 @@ onUnmounted(() => {
           PDF（打印归档）
         </button>
         <button
+          id="print-tab-xlsx"
           class="seg-item"
           role="tab"
+          aria-controls="print-panel"
           :aria-selected="exportFormat === 'xlsx'"
           :class="{ active: exportFormat === 'xlsx' }"
           @click="exportFormat = 'xlsx'"
@@ -456,8 +460,10 @@ onUnmounted(() => {
           Excel
         </button>
         <button
+          id="print-tab-csv"
           class="seg-item"
           role="tab"
+          aria-controls="print-panel"
           :aria-selected="exportFormat === 'csv'"
           :class="{ active: exportFormat === 'csv' }"
           @click="exportFormat = 'csv'"
@@ -662,7 +668,12 @@ onUnmounted(() => {
       <p v-if="albumError" class="album-error" data-album-error>{{ albumError }}</p>
     </section>
 
-    <div class="print-split">
+    <div
+      class="print-split"
+      id="print-panel"
+      role="tabpanel"
+      :aria-labelledby="`print-tab-${exportFormat}`"
+    >
       <!-- 左：选择 + 选项 -->
       <div>
         <div class="fluent-panel">

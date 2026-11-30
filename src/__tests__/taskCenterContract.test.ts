@@ -45,10 +45,10 @@ describe("任务中心", () => {
     expect(center).toContain("is-indeterminate");
   });
 
-  it("不跟 toast 抢角落：toast 在右上角，任务中心在内容区左下（无侧栏偏移）", () => {
-    // 规范 §1.5：通知条在右上角（2026-10-16 按规范改正，见 toastSpecContract）
+  it("不跟 toast 抢角落：toast 在右上角、顶栏下方，任务中心在内容区左下", () => {
+    // 工作台规范 §5：通知条下移到顶栏下方（2026-11-30 审计修复）
     expect(baseCss).toMatch(
-      /\.toast-host \{[\s\S]{0,400}?top: var\(--s-5\);[\s\S]{0,80}right: var\(--s-5\)/,
+      /\.toast-host \{[\s\S]{0,400}?top: calc\(var\(--topbar-h\) \+ var\(--s-3\)\)[\s\S]{0,80}right: var\(--s-5\)/,
     );
     const css = center.slice(center.indexOf("<style scoped>"));
     expect(css).toMatch(/\.task-center \{[\s\S]{0,160}left: var\(--s-5\)/);

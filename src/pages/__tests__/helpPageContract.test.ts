@@ -30,9 +30,9 @@ describe("帮助弹层：快捷键只列已实装", () => {
   });
 });
 
-describe("帮助弹层：与四页签一致", () => {
-  it("四个页签都能在帮助里找到说明", () => {
-    for (const name of ["工作台", "数据", "对账", "会计投影"]) {
+describe("帮助弹层：与七页签一致", () => {
+  it("七个页签都能在帮助里找到说明", () => {
+    for (const name of ["工作台", "数据", "对账", "核算", "电表", "会计投影", "主数据"]) {
       expect(dialog).toContain(name);
       expect(topBar).toContain(name);
     }
@@ -40,9 +40,10 @@ describe("帮助弹层：与四页签一致", () => {
     expect(dialog).not.toContain("打印中心");
   });
 
-  it("平台说明为 macOS，保留搜索上限，且不再提侧栏", () => {
+  it("平台说明为纯 Web + 服务端密钥文件，保留搜索上限，且不再提侧栏", () => {
     expect(dialog).not.toContain("Windows 凭据管理器");
-    expect(flat(dialog)).toContain("macOS 钥匙串");
+    expect(flat(dialog)).toContain("config/secrets.json");
+    expect(flat(dialog)).toContain("系统钥匙串");
     expect(flat(dialog)).toContain("100 条");
     expect(dialog).not.toContain("收起侧边栏");
   });

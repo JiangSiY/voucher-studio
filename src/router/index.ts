@@ -103,6 +103,13 @@ export const router = createRouter({
  * 会话守卫：纯 Web 未登录一律回 /login（桌面壳的"免登录放行"分支已随壳退役）。
  * `session.refresh()` 只在首次导航时 await 一次，之后只看内存状态。
  */
+/** 浏览器标签/历史记录统一为「页面名 · 凭证中心」。 */
+router.afterEach((to) => {
+  if (typeof document === "undefined") return;
+  const title = typeof to.meta?.title === "string" ? to.meta.title : "";
+  document.title = title ? `${title} · 凭证中心` : "凭证中心";
+});
+
 router.beforeEach(async (to) => {
   if (to.name === "login") return true;
   let session: ReturnType<typeof useSessionStore>;

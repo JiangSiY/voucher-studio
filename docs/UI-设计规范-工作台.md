@@ -26,7 +26,7 @@
 ## 3. 数据页
 
 - 表格列语义：编号/日期/金额/状态/入账 `nowrap`；客户/摘要 `max-width + ellipsis`；金额右对齐、`tabular-nums`。
-- **响应式**：≤767px 用卡片（当前实现）；审计后目标为 ≤1000px 用卡片、1001px+ 用表格，表格外层 `overflow-x:auto`，不得让页面整体横向滚动。
+- **响应式**：≤1000px 用卡片，1001px+ 用表格；表格外层 `overflow-x:auto`，不得让页面整体横向滚动。数据页用满宽度（`.content > .page--wide`），不被 1180 内容上限压窄。
 - 排序：服务端默认 `date_desc`；日期列首屏显示 `▼` 与 `aria-sort="descending"`，点击按升→降→取消。
 - 筛选：单据类型与视图两组 chip 必须有可见组名/分隔，不得把两个「全部」混在一起。
 - 行展开复用 `VoucherEditor`；新建/导入/打印导出各只有一个入口（`dataPageContract`）。
@@ -39,8 +39,7 @@
 
 ## 5. 通知与反馈
 
-- 通知条固定在**右上角**（当前 `top: var(--s-5)`，右 20px），圆角 10、宽 320；不得遮挡页头与主按钮。
-  **审计后目标**：下移到顶栏下方 `top: calc(var(--topbar-h) + var(--s-3))`，批次 2 与 `toastSpecContract` 同批落地。
+- 通知条固定在**右上角、顶栏下方**：`top: calc(var(--topbar-h) + var(--s-3))`，右 20px，圆角 10、宽 320；不得遮挡页头与主按钮。
 - 危险提示 `role=alert`/`aria-live=assertive`；普通提示 `role=status`/`aria-live=polite`。
 - 登录失败、保存失败等错误必须可被读屏播报；错误文案说明原因与下一步，不写“出错了”。
 

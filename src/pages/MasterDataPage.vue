@@ -390,6 +390,7 @@ onMounted(() => {
 
 <template>
   <div class="page page--wide">
+    <h1 class="sr-only">主数据</h1>
     <div class="md-toolbar">
       <div>
         <h2 class="md-title">主数据</h2>

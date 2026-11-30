@@ -53,7 +53,7 @@ async function logout() {
       <span class="brand-name">凭证中心</span>
     </div>
 
-    <nav class="tabstrip" aria-label="主导航">
+    <nav class="tabstrip" aria-label="主导航（窄屏可横向滚动）">
       <RouterLink v-for="t in tabs" :key="t.to" :to="t.to" class="tab">
         <span class="tab-label">{{ t.label }}</span>
         <span class="tab-short" aria-hidden="true">{{ t.short }}</span>

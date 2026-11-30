@@ -59,6 +59,15 @@ describe("控件高度一致性", () => {
     expect(reimpl, `这些页面重复实现了搜索框样式：${reimpl.join(", ")}`).toEqual([]);
   });
 
+  it("排序/待办/通知关闭的命中区不小于 --control-h-md（M11）", () => {
+    const dataPage = repoFile("src/pages/DataPage.vue");
+    expect(dataPage).toMatch(/\.data-sort\s*\{[^}]*min-height:\s*var\(--control-h-md\)/);
+    const workbench = repoFile("src/pages/WorkbenchPage.vue");
+    expect(workbench).toMatch(/\.wb-todo-action\s*\{[^}]*min-height:\s*var\(--control-h-md\)/);
+    const toast = repoFile("src/components/ToastHost.vue");
+    expect(toast).toContain("--control-h-sm");
+  });
+
   it("控件元素（button/input/select 或 .btn/.input）不得内联覆盖 height / 垂直 padding", () => {
     // 只查**控件本身**：容器（div/section）上的 padding 是布局，不属于本约定
     const files = srcFilesRelative([".vue"]);

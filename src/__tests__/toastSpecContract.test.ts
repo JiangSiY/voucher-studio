@@ -13,13 +13,13 @@ const read = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.u
 
 const css = read("src/styles/base.css");
 const tokens = read("src/styles/tokens.css");
-const spec = read("docs/UI-设计规范-macOS27.md");
+const spec = read("docs/UI-设计规范-工作台.md");
 
-describe("通知条与规范 §1.5 一致", () => {
-  it("位置：右上角（右下角让给任务中心浮层）", () => {
+describe("通知条与工作台规范一致", () => {
+  it("位置：右上角、顶栏下方（不遮挡页头；右下角让给任务中心浮层）", () => {
     const host = css.slice(css.indexOf(".toast-host {"), css.indexOf(".toast-item {"));
     expect(host).toMatch(/position: fixed/);
-    expect(host).toMatch(/top: var\(--s-5\)/);
+    expect(host).toMatch(/top: calc\(var\(--topbar-h\) \+ var\(--s-3\)\)/);
     expect(host).toMatch(/right: var\(--s-5\)/);
     expect(host).not.toMatch(/bottom:/);
   });
@@ -37,7 +37,10 @@ describe("通知条与规范 §1.5 一致", () => {
     expect(css).toMatch(/\.toast-host \{\s*max-width: min\(320px, calc\(100vw - 32px\)\);\s*\}/);
   });
 
-  it("规范表里的那一行也保持 右上角 / 圆角 10 / 宽 320（改实现就得改规范）", () => {
-    expect(spec).toMatch(/\| 通知条（toast） \|[^|\n]*右上角[^|\n]*圆角 10[^|\n]*宽 320/);
+  it("规范里的位置也保持 顶栏下方 / 圆角 10 / 宽 320（改实现就得改规范）", () => {
+    expect(spec).toContain("右上角、顶栏下方");
+    expect(spec).toContain("calc(var(--topbar-h) + var(--s-3))");
+    expect(spec).toContain("圆角 10");
+    expect(spec).toContain("宽 320");
   });
 });

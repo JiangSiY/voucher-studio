@@ -50,7 +50,7 @@ import LedgerImportDialog from "../components/ledger/LedgerImportDialog.vue";
 type View = "all" | "missing" | "legacy" | "booked" | "draft" | "month" | "batches";
 
 const views: { key: View; label: string }[] = [
-  { key: "all", label: "全部" },
+  { key: "all", label: "全部状态" },
   { key: "missing", label: "待补凭证" },
   { key: "legacy", label: "历史未补" },
   { key: "booked", label: "待入账" },
@@ -338,6 +338,9 @@ const query = computed<VoucherQuery>(() => {
   return withFilters(viewQuery(base));
 });
 
+/** 每次 load 自增；晚到的旧响应直接丢弃，避免筛选项快速切换时串列表。 */
+let loadSeq = 0;
+
 async function load() {
   if (activeView.value === "batches" && batchId.value === null) {
     items.value = [];
@@ -346,10 +349,12 @@ async function load() {
     groupKeys.value = {};
     return;
   }
+  const seq = ++loadSeq;
   loading.value = true;
   error.value = "";
   try {
     const res = await api.listVouchers(query.value);
+    if (seq !== loadSeq) return;
     items.value = res.items;
     // 换页/换筛选后旧勾选不再对应屏幕上的行：一律清掉，避免「看不见的行被导出」
     if (selectedVouchers.value.size) selectedVouchers.value = new Set();
@@ -373,10 +378,11 @@ async function load() {
     void loadBizRows(res.items);
     void loadDocStatuses(items.value);
   } catch (e) {
+    if (seq !== loadSeq) return;
     error.value = String(e);
     toastError(e);
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -463,7 +469,7 @@ async function loadDocKindList() {
 
 /** chip 列表：全部 / 七类（服务端顺序）/ 未分类 */
 const docKindChips = computed<{ key: string; label: string }[]>(() => [
-  { key: "", label: "全部类" },
+  { key: "", label: "全部类型" },
   ...(docKindList.value?.kinds ?? []).map((k) => ({ key: k.code, label: k.display })),
   { key: NONE_KIND, label: UNCLASSIFIED_LABEL },
 ]);
@@ -657,10 +663,14 @@ function sortable(col: string): boolean {
   return col in SORT_COL;
 }
 
+/** 空 sortKey 时服务端实际按 date_desc；列头必须如实显示，不能所有列都 aria-sort=none。 */
+const effectiveSortKey = computed(() => sortKey.value || "date");
+const effectiveSortDir = computed<"asc" | "desc">(() => (sortKey.value ? sortDir.value : "desc"));
+
 function sortMark(col: string): string {
   const key = SORT_COL[col];
-  if (!key || key !== sortKey.value) return "";
-  return sortDir.value === "asc" ? "▲" : "▼";
+  if (!key || key !== effectiveSortKey.value) return "";
+  return effectiveSortDir.value === "asc" ? "▲" : "▼";
 }
 
 function cycleSort(col: string) {
@@ -921,6 +931,10 @@ function cellMoney(r: Voucher, col: string): number | null {
 
 function cellClass(col: string): Record<string, boolean> {
   return {
+    "data-no": col === "编号",
+    "data-date": col === "日期",
+    "data-party": col === "客户" || col === "对方",
+    "data-desc": col === "摘要",
     "data-amount": columnType(col) === "money",
     "col-hide-sm": HIDE_SM.has(col),
   };
@@ -1101,33 +1115,40 @@ watch(query, load);
 
 <template>
   <div class="page page--wide">
+    <h1 class="sr-only">数据</h1>
     <div class="data-toolbar">
-      <div class="data-chips" role="group" aria-label="单据类型" data-kind-chips>
-        <button
-          v-for="k in docKindChips"
-          :key="k.key"
-          class="chip chip-kind"
-          :class="{ 'is-active': activeDocKind === k.key }"
-          type="button"
-          :aria-pressed="activeDocKind === k.key"
-          @click="setDocKind(k.key)"
-        >
-          {{ k.label }}
-        </button>
+      <div class="data-chip-group">
+        <span class="data-chip-label">类型</span>
+        <div class="data-chips" role="group" aria-label="单据类型" data-kind-chips>
+          <button
+            v-for="k in docKindChips"
+            :key="k.key"
+            class="chip chip-kind"
+            :class="{ 'is-active': activeDocKind === k.key }"
+            type="button"
+            :aria-pressed="activeDocKind === k.key"
+            @click="setDocKind(k.key)"
+          >
+            {{ k.label }}
+          </button>
+        </div>
       </div>
 
-      <div class="data-chips" role="group" aria-label="视图">
-        <button
-          v-for="v in views"
-          :key="v.key"
-          class="chip"
-          :class="{ 'is-active': activeView === v.key }"
-          type="button"
-          :aria-pressed="activeView === v.key"
-          @click="setView(v.key)"
-        >
-          {{ v.label }}
-        </button>
+      <div class="data-chip-group">
+        <span class="data-chip-label">视图</span>
+        <div class="data-chips" role="group" aria-label="视图">
+          <button
+            v-for="v in views"
+            :key="v.key"
+            class="chip"
+            :class="{ 'is-active': activeView === v.key }"
+            type="button"
+            :aria-pressed="activeView === v.key"
+            @click="setView(v.key)"
+          >
+            {{ v.label }}
+          </button>
+        </div>
       </div>
 
       <div class="data-actions">
@@ -1296,219 +1317,228 @@ watch(query, load);
     </div>
 
     <div class="data-panel">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th class="data-check" scope="col"><span class="sr-only">选择</span></th>
-            <th
-              v-for="col in visibleColumns"
-              :key="col"
-              :class="cellClass(col)"
-              :data-col="col"
-              scope="col"
-              :aria-sort="
-                sortMark(col) === '▲' ? 'ascending' : sortMark(col) === '▼' ? 'descending' : 'none'
-              "
-            >
-              <button
-                v-if="sortable(col)"
-                class="data-sort"
-                type="button"
-                :data-sort="col"
-                :title="`按${col}排序`"
-                @click.stop="cycleSort(col)"
+      <div class="data-table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th class="data-check" scope="col"><span class="sr-only">选择</span></th>
+              <th
+                v-for="col in visibleColumns"
+                :key="col"
+                :class="cellClass(col)"
+                :data-col="col"
+                scope="col"
+                :aria-sort="
+                  sortMark(col) === '▲'
+                    ? 'ascending'
+                    : sortMark(col) === '▼'
+                      ? 'descending'
+                      : 'none'
+                "
               >
-                {{ col }}<span class="data-sort-mark" data-sort-mark>{{ sortMark(col) }}</span>
-              </button>
-              <template v-else>{{ col }}</template>
-              <span v-if="requiredCols.has(col)" class="col-req" title="该类必填">*</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <!--
+                <button
+                  v-if="sortable(col)"
+                  class="data-sort"
+                  type="button"
+                  :data-sort="col"
+                  :title="`按${col}排序`"
+                  @click.stop="cycleSort(col)"
+                >
+                  {{ col }}<span class="data-sort-mark" data-sort-mark>{{ sortMark(col) }}</span>
+                </button>
+                <template v-else>{{ col }}</template>
+                <span v-if="requiredCols.has(col)" class="col-req" title="该类必填">*</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <!--
             渲染序列 = 组头 + 行（分组态）。组头/组内条数全部取服务端 `groups`；
             折叠只改 `displayRows`（显示层），`rows` 与导出集合不受影响。
           -->
-          <template
-            v-for="item in displayRows"
-            :key="item.type === 'row' ? item.row.id : `${item.type}-${item.key}`"
-          >
-            <tr v-if="item.type === 'head'" class="data-group" :data-group="item.key">
-              <td :colspan="visibleColumns.length + 1">
-                <button
-                  class="data-group-btn"
-                  type="button"
-                  :aria-expanded="!item.collapsed"
-                  @click.stop="toggleGroup(item.key)"
-                >
-                  <span class="data-group-caret">{{ item.collapsed ? "▸" : "▾" }}</span>
-                  <span class="data-group-label">{{ item.label }}</span>
-                  <span class="data-group-count" data-group-count>{{ item.count }} 条</span>
-                </button>
-              </td>
-            </tr>
-            <tr
-              v-else-if="item.type === 'folded'"
-              class="data-group is-folded"
-              :data-group-folded="item.key"
+            <template
+              v-for="item in displayRows"
+              :key="item.type === 'row' ? item.row.id : `${item.type}-${item.key}`"
             >
+              <tr v-if="item.type === 'head'" class="data-group" :data-group="item.key">
+                <td :colspan="visibleColumns.length + 1">
+                  <button
+                    class="data-group-btn"
+                    type="button"
+                    :aria-expanded="!item.collapsed"
+                    @click.stop="toggleGroup(item.key)"
+                  >
+                    <span class="data-group-caret">{{ item.collapsed ? "▸" : "▾" }}</span>
+                    <span class="data-group-label">{{ item.label }}</span>
+                    <span class="data-group-count" data-group-count>{{ item.count }} 条</span>
+                  </button>
+                </td>
+              </tr>
+              <tr
+                v-else-if="item.type === 'folded'"
+                class="data-group is-folded"
+                :data-group-folded="item.key"
+              >
+                <td :colspan="visibleColumns.length + 1">
+                  <button class="data-group-btn" type="button" @click.stop="toggleGroup(item.key)">
+                    <span class="data-group-caret">▸</span>
+                    <span class="data-group-label">{{ item.label }}</span>
+                    <span class="data-group-count">已折叠，点击展开</span>
+                  </button>
+                </td>
+              </tr>
+              <template v-else>
+                <tr
+                  class="data-row"
+                  :class="{ 'is-open': expanded === item.row.id }"
+                  tabindex="0"
+                  :aria-expanded="expanded === item.row.id"
+                  @click="toggle(item.row.id)"
+                  @keydown.enter="toggle(item.row.id)"
+                >
+                  <td class="data-check" @click.stop>
+                    <input
+                      type="checkbox"
+                      :aria-label="`选择 ${item.row.voucherNo}`"
+                      :checked="isPicked(item.row.id)"
+                      :data-pick="item.row.id"
+                      @change="togglePick(item.row.id)"
+                    />
+                  </td>
+                  <td
+                    v-for="col in visibleColumns"
+                    :key="col"
+                    :class="cellClass(col)"
+                    :data-col="col"
+                    :data-editable="isEditable(col) ? '1' : null"
+                    @dblclick.stop="beginEdit(item.row, col)"
+                  >
+                    <!-- 单元格内编辑：双击进入，回车/失焦即存，Esc 放弃 -->
+                    <input
+                      v-if="editing(item.row.id, col)"
+                      :ref="setEditEl"
+                      v-model="editText"
+                      class="input data-edit"
+                      :type="col === '日期' ? 'date' : 'text'"
+                      :inputmode="col === '金额' ? 'decimal' : undefined"
+                      :aria-label="`编辑${col}`"
+                      :disabled="editBusy"
+                      @click.stop
+                      @keydown.enter.stop.prevent="commitEdit(item.row)"
+                      @keydown.esc.stop.prevent="cancelEdit()"
+                      @blur="commitEdit(item.row)"
+                    />
+                    <!-- 单据状态（P1）：四态徽标。凭证没有单据（P1 之前的历史数据）显示「—」，
+                       不报错也不占位成「未结清」 -->
+                    <template v-else-if="col === DOC_STATUS_COLUMN">
+                      <span
+                        class="doc-status"
+                        :class="`doc-status-${docStatusBadge(item.row.id).tone}`"
+                        :data-doc-status="docStatusBadge(item.row.id).code"
+                        :title="docStatusBadge(item.row.id).hint"
+                      >
+                        {{ docStatusBadge(item.row.id).label }}
+                      </span>
+                    </template>
+                    <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
+                    <template v-else-if="columnType(col) === 'image'">
+                      <img
+                        v-if="thumbUrl(item.row.id)"
+                        :src="thumbUrl(item.row.id)"
+                        class="data-thumb-img"
+                        alt=""
+                        loading="lazy"
+                      />
+                      <span
+                        v-else-if="metaOf(item.row.id).attachmentRequired"
+                        class="data-thumb data-thumb--missing"
+                        >缺</span
+                      >
+                      <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
+                    </template>
+                    <!-- 布尔（入账）：按钮，行内点击不展开 -->
+                    <template v-else-if="columnType(col) === 'bool'">
+                      <button
+                        class="data-booked is-action"
+                        type="button"
+                        :class="{ 'is-on': metaOf(item.row.id).booked }"
+                        :disabled="bookedBusy.has(item.row.id)"
+                        :aria-label="
+                          metaOf(item.row.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'
+                        "
+                        :title="metaOf(item.row.id).booked ? '点击取消已入账' : '点击标记已入账'"
+                        @click.stop="toggleBooked(item.row)"
+                        @keydown.enter.stop
+                        @keydown.space.stop
+                      >
+                        {{ metaOf(item.row.id).booked ? "已入" : "未入" }}
+                      </button>
+                    </template>
+                    <!-- 枚举（状态/方向/票据类型）：徽标 -->
+                    <template v-else-if="columnType(col) === 'enum'">
+                      <span
+                        v-if="col === '状态'"
+                        class="data-status"
+                        :data-status="item.row.status"
+                        >{{ cellEnum(item.row, col) }}</span
+                      >
+                      <span
+                        v-else
+                        class="tag tag-muted"
+                        :data-kind-value="cellEnum(item.row, col)"
+                        >{{ cellEnum(item.row, col) }}</span
+                      >
+                    </template>
+                    <!-- 金额：右对齐千分位 -->
+                    <template v-else-if="columnType(col) === 'money'">
+                      {{ amountText(cellMoney(item.row, col)) }}
+                    </template>
+                    <!-- 日期：本地化（编辑走原生 date 控件，只回写 ISO） -->
+                    <template v-else-if="columnType(col) === 'date'">
+                      {{ formatDate(item.row.voucherDate) }}
+                    </template>
+                    <!-- 文本（未知列名也落这里，不崩） -->
+                    <template v-else>
+                      {{ cellText(item.row, col)
+                      }}<span
+                        v-if="col === '编号' && missingCount(item.row.id)"
+                        class="data-missing"
+                        data-missing-badge
+                        :title="missingTitle(item.row.id)"
+                        >缺{{ missingCount(item.row.id) }}</span
+                      >
+                    </template>
+                  </td>
+                </tr>
+                <tr v-if="expanded === item.row.id" class="data-expand">
+                  <td :colspan="visibleColumns.length + 1">
+                    <div v-if="details[item.row.id]" class="data-expand-inner">
+                      <VoucherEditor
+                        :voucher="details[item.row.id].voucher"
+                        :detail="details[item.row.id]"
+                        @saved="onSaved"
+                        @detail="onDetail"
+                      />
+                    </div>
+                    <p v-else class="wb-empty">
+                      {{ detailBusy ? "正在读取…" : "展开失败，请重试。" }}
+                    </p>
+                  </td>
+                </tr>
+              </template>
+            </template>
+            <tr v-if="!rows.length && !loading">
               <td :colspan="visibleColumns.length + 1">
-                <button class="data-group-btn" type="button" @click.stop="toggleGroup(item.key)">
-                  <span class="data-group-caret">▸</span>
-                  <span class="data-group-label">{{ item.label }}</span>
-                  <span class="data-group-count">已折叠，点击展开</span>
-                </button>
+                <p class="wb-empty">
+                  {{
+                    error || (activeView === "legacy" ? "没有历史未补凭证。" : "当前视图没有条目。")
+                  }}
+                </p>
               </td>
             </tr>
-            <template v-else>
-              <tr
-                class="data-row"
-                :class="{ 'is-open': expanded === item.row.id }"
-                tabindex="0"
-                :aria-expanded="expanded === item.row.id"
-                @click="toggle(item.row.id)"
-                @keydown.enter="toggle(item.row.id)"
-              >
-                <td class="data-check" @click.stop>
-                  <input
-                    type="checkbox"
-                    :aria-label="`选择 ${item.row.voucherNo}`"
-                    :checked="isPicked(item.row.id)"
-                    :data-pick="item.row.id"
-                    @change="togglePick(item.row.id)"
-                  />
-                </td>
-                <td
-                  v-for="col in visibleColumns"
-                  :key="col"
-                  :class="cellClass(col)"
-                  :data-col="col"
-                  :data-editable="isEditable(col) ? '1' : null"
-                  @dblclick.stop="beginEdit(item.row, col)"
-                >
-                  <!-- 单元格内编辑：双击进入，回车/失焦即存，Esc 放弃 -->
-                  <input
-                    v-if="editing(item.row.id, col)"
-                    :ref="setEditEl"
-                    v-model="editText"
-                    class="input data-edit"
-                    :type="col === '日期' ? 'date' : 'text'"
-                    :inputmode="col === '金额' ? 'decimal' : undefined"
-                    :aria-label="`编辑${col}`"
-                    :disabled="editBusy"
-                    @click.stop
-                    @keydown.enter.stop.prevent="commitEdit(item.row)"
-                    @keydown.esc.stop.prevent="cancelEdit()"
-                    @blur="commitEdit(item.row)"
-                  />
-                  <!-- 单据状态（P1）：四态徽标。凭证没有单据（P1 之前的历史数据）显示「—」，
-                       不报错也不占位成「未结清」 -->
-                  <template v-else-if="col === DOC_STATUS_COLUMN">
-                    <span
-                      class="doc-status"
-                      :class="`doc-status-${docStatusBadge(item.row.id).tone}`"
-                      :data-doc-status="docStatusBadge(item.row.id).code"
-                      :title="docStatusBadge(item.row.id).hint"
-                    >
-                      {{ docStatusBadge(item.row.id).label }}
-                    </span>
-                  </template>
-                  <!-- 图片（凭证）：缩略图 / 缺 / 历史豁免 -->
-                  <template v-else-if="columnType(col) === 'image'">
-                    <img
-                      v-if="thumbUrl(item.row.id)"
-                      :src="thumbUrl(item.row.id)"
-                      class="data-thumb-img"
-                      alt=""
-                      loading="lazy"
-                    />
-                    <span
-                      v-else-if="metaOf(item.row.id).attachmentRequired"
-                      class="data-thumb data-thumb--missing"
-                      >缺</span
-                    >
-                    <span v-else class="data-thumb" title="迁移豁免：历史无凭证条目">免</span>
-                  </template>
-                  <!-- 布尔（入账）：按钮，行内点击不展开 -->
-                  <template v-else-if="columnType(col) === 'bool'">
-                    <button
-                      class="data-booked is-action"
-                      type="button"
-                      :class="{ 'is-on': metaOf(item.row.id).booked }"
-                      :disabled="bookedBusy.has(item.row.id)"
-                      :aria-label="
-                        metaOf(item.row.id).booked ? '已入账，点击取消' : '未入账，点击标记已入账'
-                      "
-                      :title="metaOf(item.row.id).booked ? '点击取消已入账' : '点击标记已入账'"
-                      @click.stop="toggleBooked(item.row)"
-                      @keydown.enter.stop
-                      @keydown.space.stop
-                    >
-                      {{ metaOf(item.row.id).booked ? "已入" : "未入" }}
-                    </button>
-                  </template>
-                  <!-- 枚举（状态/方向/票据类型）：徽标 -->
-                  <template v-else-if="columnType(col) === 'enum'">
-                    <span
-                      v-if="col === '状态'"
-                      class="data-status"
-                      :data-status="item.row.status"
-                      >{{ cellEnum(item.row, col) }}</span
-                    >
-                    <span v-else class="tag tag-muted" :data-kind-value="cellEnum(item.row, col)">{{
-                      cellEnum(item.row, col)
-                    }}</span>
-                  </template>
-                  <!-- 金额：右对齐千分位 -->
-                  <template v-else-if="columnType(col) === 'money'">
-                    {{ amountText(cellMoney(item.row, col)) }}
-                  </template>
-                  <!-- 日期：本地化（编辑走原生 date 控件，只回写 ISO） -->
-                  <template v-else-if="columnType(col) === 'date'">
-                    {{ formatDate(item.row.voucherDate) }}
-                  </template>
-                  <!-- 文本（未知列名也落这里，不崩） -->
-                  <template v-else>
-                    {{ cellText(item.row, col)
-                    }}<span
-                      v-if="col === '编号' && missingCount(item.row.id)"
-                      class="data-missing"
-                      data-missing-badge
-                      :title="missingTitle(item.row.id)"
-                      >缺{{ missingCount(item.row.id) }}</span
-                    >
-                  </template>
-                </td>
-              </tr>
-              <tr v-if="expanded === item.row.id" class="data-expand">
-                <td :colspan="visibleColumns.length + 1">
-                  <div v-if="details[item.row.id]" class="data-expand-inner">
-                    <VoucherEditor
-                      :voucher="details[item.row.id].voucher"
-                      :detail="details[item.row.id]"
-                      @saved="onSaved"
-                      @detail="onDetail"
-                    />
-                  </div>
-                  <p v-else class="wb-empty">
-                    {{ detailBusy ? "正在读取…" : "展开失败，请重试。" }}
-                  </p>
-                </td>
-              </tr>
-            </template>
-          </template>
-          <tr v-if="!rows.length && !loading">
-            <td :colspan="visibleColumns.length + 1">
-              <p class="wb-empty">
-                {{
-                  error || (activeView === "legacy" ? "没有历史未补凭证。" : "当前视图没有条目。")
-                }}
-              </p>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+          </tbody>
+        </table>
+      </div>
       <div class="data-cards">
         <template v-for="r in rows" :key="`card-${r.id}`">
           <div
@@ -1657,6 +1687,38 @@ watch(query, load);
   border: 1px solid var(--card-hairline);
 }
 
+.data-chip-group {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.data-chip-label {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+
+.data-table-scroll {
+  overflow-x: auto;
+}
+
+.data-table td[data-col="日期"],
+.data-table td[data-col="编号"],
+.data-table td[data-col="金额"],
+.data-table td[data-col="凭证"],
+.data-table td[data-col="状态"],
+.data-table td[data-col="入账"] {
+  white-space: nowrap;
+}
+
+.data-table td[data-party] {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .data-cards {
   display: none;
 }
@@ -1727,7 +1789,7 @@ watch(query, load);
   padding: var(--s-2) 0;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 1000px) {
   .data-panel .data-table {
     display: none;
   }
@@ -1837,6 +1899,7 @@ watch(query, load);
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  min-height: var(--control-h-md);
   padding: 0;
   background: transparent;
   border: 0;

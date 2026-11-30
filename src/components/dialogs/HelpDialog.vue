@@ -22,12 +22,15 @@ const shortcuts: { keys: string; what: string }[] = [
 <template>
   <Dialog :open="true" title="帮助" @close="close">
     <section class="help-section">
-      <h3 class="help-title">四个页签</h3>
+      <h3 class="help-title">七个页签</h3>
       <ul class="help-list">
         <li><b>工作台</b>：关键数字、趋势/排行/占比、待办下钻。</li>
         <li><b>数据</b>：条目库；点行展开编辑，新建/导入/打印导出都从这里进。</li>
         <li><b>对账</b>：选台账 CSV，比对差异并导出。</li>
+        <li><b>核算</b>：往来应收应付、项目毛利、电站电费三块只读聚合。</li>
+        <li><b>电表</b>：电表台账 + 按月读数（电量/电费/分成）。</li>
         <li><b>会计投影</b>：期间 → 计划 → 分录 → 映射，只读投影可重算。</li>
+        <li><b>主数据</b>：对方、项目等被单据引用的主数据。</li>
       </ul>
     </section>
 
@@ -55,7 +58,9 @@ const shortcuts: { keys: string; what: string }[] = [
     <section class="help-section">
       <h3 class="help-title">平台</h3>
       <p class="help-text">
-        macOS 桌面版用「macOS 钥匙串」保存密钥；手机用浏览器/PWA 打开本机服务，数据不出本机。
+        纯 Web：手机/电脑用浏览器或 PWA 打开本机服务。服务端密钥在
+        `config/secrets.json`（0600）；开发/测试可用系统钥匙串。除你配置的 OCR/WebDAV
+        外，数据留在本机。
       </p>
     </section>
   </Dialog>

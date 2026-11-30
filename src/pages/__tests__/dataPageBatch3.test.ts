@@ -333,20 +333,31 @@ describe("列头排序：三态循环 + 只发参数", () => {
     return th!.find("[data-sort]");
   }
 
-  it("日期：升序 → 降序 → 取消（回到服务端默认 date_desc）", async () => {
+  it("日期：首屏默认降序，点击后升序 → 降序 → 取消（回默认降序）", async () => {
     const wrapper = await mountPage();
+    const dateTh = () =>
+      wrapper.findAll("th[data-col]").find((t) => t.attributes("data-col") === "日期")!;
+    // 服务端默认 date_desc，首屏必须如实显示 ▼ / aria-sort=descending
+    expect(sortButton(wrapper, "日期").find("[data-sort-mark]").text()).toBe("▼");
+    expect(dateTh().attributes("aria-sort")).toBe("descending");
+
     await sortButton(wrapper, "日期").trigger("click");
     await flushPromises();
     expect(lastQuery().sort).toBe("date_asc");
+    expect(sortButton(wrapper, "日期").find("[data-sort-mark]").text()).toBe("▲");
+    expect(dateTh().attributes("aria-sort")).toBe("ascending");
 
     await sortButton(wrapper, "日期").trigger("click");
     await flushPromises();
     expect(lastQuery().sort).toBe("date_desc");
+    expect(sortButton(wrapper, "日期").find("[data-sort-mark]").text()).toBe("▼");
 
     await sortButton(wrapper, "日期").trigger("click");
     await flushPromises();
     expect(lastQuery().sort).toBe("date_desc");
-    expect(sortButton(wrapper, "日期").find("[data-sort-mark]").text()).toBe("");
+    // 取消后回到服务端默认 date_desc，界面仍应显示 ▼
+    expect(sortButton(wrapper, "日期").find("[data-sort-mark]").text()).toBe("▼");
+    expect(dateTh().attributes("aria-sort")).toBe("descending");
   });
 
   it("编号列没有排序入口（后端白名单里没有 voucher_no）", async () => {

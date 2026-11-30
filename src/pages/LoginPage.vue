@@ -6,7 +6,7 @@
  * 首次打开时服务端 `needsSetup=true`，这一页顺便当「初始化向导」，
  * 免得用户第一次打开看到一个 404 或空白页。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useSessionStore } from "../stores/session";
 import { errMsg } from "../api/client";
@@ -20,9 +20,10 @@ const password = ref("");
 const confirm = ref("");
 const busy = ref(false);
 const error = ref("");
+const passwordInput = ref<HTMLInputElement | null>(null);
 
 const isSetup = computed(() => session.needsSetup);
-const title = computed(() => (isSetup.value ? "设置访问密码" : "登录 Center"));
+const title = computed(() => (isSetup.value ? "设置访问密码" : "登录"));
 const hint = computed(() =>
   isSetup.value
     ? "这是你自己的账务中枢，先设一个至少 8 位的密码。密码只保存在这台服务器上，不经过任何第三方。"
@@ -57,6 +58,8 @@ async function submit() {
     await router.replace(landing());
   } catch (e) {
     error.value = errMsg(e);
+    await nextTick();
+    passwordInput.value?.focus();
   } finally {
     busy.value = false;
   }
@@ -68,7 +71,7 @@ async function submit() {
     <form class="login-card" @submit.prevent="submit">
       <div class="brand">
         <FluentIcon name="lock" :size="24" />
-        <span>Center</span>
+        <span>凭证中心</span>
       </div>
       <h1>{{ title }}</h1>
       <p class="hint">{{ hint }}</p>
@@ -76,10 +79,13 @@ async function submit() {
       <label class="field">
         <span>访问密码</span>
         <input
+          ref="passwordInput"
           v-model="password"
           type="password"
           autocomplete="current-password"
           placeholder="至少 8 位"
+          :aria-invalid="error ? 'true' : 'false'"
+          :aria-describedby="error ? 'login-error' : undefined"
           autofocus
         />
       </label>
@@ -94,15 +100,27 @@ async function submit() {
         />
       </label>
 
-      <p v-if="isSetup && confirm && password !== confirm" class="warn">两次输入不一致</p>
-      <p v-if="error" class="error">{{ error }}</p>
+      <p
+        v-if="isSetup && confirm && password !== confirm"
+        class="warn"
+        role="alert"
+        aria-live="assertive"
+      >
+        两次输入不一致
+      </p>
+      <p v-if="error" id="login-error" class="error" role="alert" aria-live="assertive">
+        {{ error }}
+      </p>
 
       <button type="submit" class="submit" :disabled="!canSubmit">
         <FluentIcon :name="busy ? 'refresh' : 'check'" :size="16" />
         {{ busy ? "处理中…" : isSetup ? "设置并进入" : "登录" }}
       </button>
 
-      <p class="foot">数据留在这台机器上 · 经 Tailscale 私网访问</p>
+      <p class="foot">
+        主数据保存在这台机器 · 经 Tailscale 私网访问。启用 OCR 时图片会发往你配置的云端服务；启用
+        WebDAV 时备份会上传到你配置的服务器。
+      </p>
     </form>
   </div>
 </template>
@@ -204,7 +222,7 @@ h1 {
   gap: 6px;
   border: none;
   border-radius: var(--radius-control);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--label-on-accent);
   font-size: var(--fs-body);
   font-weight: 600;
