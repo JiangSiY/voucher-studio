@@ -856,3 +856,60 @@ fn payment_original_no_round_trips_through_commands() {
     );
     assert!(row(s(&plain["payment"]["id"]))["payment"]["originalNo"].is_null());
 }
+
+/// H1：会计域命令收到非法期间时必须在 core 层被拒，不能拼出数据目录外路径。
+#[test]
+fn accounting_commands_reject_invalid_period() {
+    let (_dir, ctx) = ctx();
+    for cmd in [
+        "gl_post_period",
+        "gl_list_entries",
+        "gl_export_kis",
+        "gl_export_copy_sheet",
+        "gl_export_v5_entries",
+    ] {
+        let err = call(&ctx, cmd, json!({ "period": "../evil" })).unwrap_err();
+        assert_eq!(err.code, "invalid", "{cmd} 应返回 invalid，实际 {err:?}");
+        assert!(
+            err.message.contains("YYYY-MM"),
+            "{cmd} 的错误应说明期间格式，实际：{}",
+            err.message
+        );
+    }
+}
+
+/// H3：`webdav.passwordSet` 必须反映当前凭据后端的真实状态，而不是 UI 打标。
+#[test]
+fn webdav_password_set_reflects_active_secret_store() {
+    use serde_json::Value;
+
+    let (_dir, ctx) = ctx();
+    let _ = call(&ctx, "delete_secret", json!({ "alias": "webdav_password" }));
+
+    let mut cfg: Value = call(&ctx, "get_config", json!({})).unwrap();
+    cfg["backup"]["webdav"]["enabled"] = json!(true);
+    cfg["backup"]["webdav"]["passwordSet"] = json!(true);
+    call(&ctx, "save_config", json!({ "config": cfg })).unwrap();
+
+    let got: Value = call(&ctx, "get_config", json!({})).unwrap();
+    assert_eq!(
+        got["backup"]["webdav"]["passwordSet"],
+        json!(false),
+        "没有真实密钥时不得显示已设置"
+    );
+
+    call(
+        &ctx,
+        "set_secret",
+        json!({ "alias": "webdav_password", "value": "test-password" }),
+    )
+    .unwrap();
+    let got: Value = call(&ctx, "get_config", json!({})).unwrap();
+    assert_eq!(
+        got["backup"]["webdav"]["passwordSet"],
+        json!(true),
+        "写入密钥后应显示已设置"
+    );
+
+    let _ = call(&ctx, "delete_secret", json!({ "alias": "webdav_password" }));
+}

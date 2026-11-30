@@ -148,20 +148,11 @@ fn format_yuan_plain(cents: i64) -> String {
 fn push_csv_row(out: &mut String, cells: &[impl AsRef<str>]) {
     let line = cells
         .iter()
-        .map(|c| csv_escape(c.as_ref()))
+        .map(|c| crate::utils::csv::escape_text(c.as_ref()))
         .collect::<Vec<_>>()
         .join(",");
     out.push_str(&line);
     out.push('\n');
-}
-
-/// RFC 4180 转义：含逗号 / 引号 / 换行 / 回车的字段整体加引号，内部引号翻倍
-fn csv_escape(s: &str) -> String {
-    if s.contains(&[',', '"', '\n', '\r'][..]) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -235,6 +226,25 @@ mod tests {
         assert!(text.contains("123.45"));
         // 合计行
         assert!(text.contains("合计"));
+    }
+
+    #[test]
+    fn csv_neutralizes_formula_prefix_but_keeps_negative_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.csv");
+        let mut v = sample()[0].clone();
+        v.description = "=1+1".into();
+        v.note = "-1+1".into();
+        let neg = sample()[2].clone(); // amount_cents = -100
+        write_csv(&p, &[v, neg]).unwrap();
+        let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()[3..]).to_string();
+        assert!(text.contains("'=1+1"), "公式前缀必须被中和：{text}");
+        assert!(text.contains("'-1+1"), "非数值负号文本必须被中和：{text}");
+        assert!(text.contains("-1.00"), "负数金额必须保持数值：{text}");
+        assert!(
+            !text.contains("'-1.00"),
+            "负数金额不得被加前导单引号：{text}"
+        );
     }
 
     #[test]

@@ -42,6 +42,11 @@ use crate::upload;
 
 type Resp = Response<BoxBody<Bytes, Infallible>>;
 
+/// 应用页 CSP（M6）：静态 SPA，脚本/样式/连接都同源；Vue 的 `:style` 需要 unsafe-inline。
+const CSP_APP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+/// 附件/导出里的 HTML/SVG 是用户上传内容：禁止脚本与外部资源。
+const CSP_ASSET: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
 pub async fn serve(state: Arc<AppState>, addr: SocketAddr) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     serve_listener(state, listener).await
@@ -266,23 +271,22 @@ async fn api(
             require_user(&st, &headers)?;
             let raw = query_param(query, "path")
                 .ok_or_else(|| ApiErr::bad_request("invalid", "缺少 path 参数"))?;
-            let p = files::resolve_in_data_dir(&st, &raw)?;
+            let p = files::resolve_in_data_dir(&st, &raw, files::DataScope::Asset)?;
             let bytes = tokio::fs::read(&p)
                 .await
                 .map_err(|e| ApiErr::not_found(format!("读取失败：{e}")))?;
             let mime = files::mime_of(&p);
-            Ok(bytes_resp(
-                200,
-                mime,
-                bytes,
-                vec![("cache-control".into(), "private, max-age=3600".into())],
-            ))
+            let mut extra = vec![("cache-control".into(), "private, max-age=3600".into())];
+            if mime.starts_with("text/html") || mime == "image/svg+xml" {
+                extra.push(("content-security-policy".into(), CSP_ASSET.into()));
+            }
+            Ok(bytes_resp(200, mime, bytes, extra))
         }
         ("GET", "/api/download") => {
             require_user(&st, &headers)?;
             let raw = query_param(query, "path")
                 .ok_or_else(|| ApiErr::bad_request("invalid", "缺少 path 参数"))?;
-            let p = files::resolve_in_data_dir(&st, &raw)?;
+            let p = files::resolve_in_data_dir(&st, &raw, files::DataScope::Download)?;
             let bytes = tokio::fs::read(&p)
                 .await
                 .map_err(|e| ApiErr::not_found(format!("读取失败：{e}")))?;
@@ -329,6 +333,9 @@ fn sse_resp(rx: broadcast::Receiver<ServerEvent>) -> Resp {
         .header("cache-control", "no-cache, no-transform")
         .header("connection", "keep-alive")
         .header("x-accel-buffering", "no")
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("x-frame-options", "DENY")
         .body(body)
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"")).boxed()))
 }
@@ -341,10 +348,22 @@ fn json_resp(status: u16, body: Value, extra: Vec<(String, String)>) -> Resp {
 fn bytes_resp(status: u16, mime: &str, bytes: Vec<u8>, extra: Vec<(String, String)>) -> Resp {
     let mut builder = Response::builder()
         .status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
-    builder = builder.header(
-        CONTENT_TYPE,
-        HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
+    builder = builder
+        .header(
+            CONTENT_TYPE,
+            HeaderValue::from_str(mime)
+                .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+        )
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("x-frame-options", "DENY")
+        .header(
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=()",
+        );
+    if mime.starts_with("text/html") {
+        builder = builder.header("content-security-policy", CSP_APP);
+    }
     for (k, v) in extra {
         if let (Ok(name), Ok(val)) = (
             hyper::header::HeaderName::try_from(k.as_str()),
@@ -362,6 +381,30 @@ fn bytes_resp(status: u16, mime: &str, bytes: Vec<u8>, extra: Vec<(String, Strin
 mod tests {
     use super::*;
     use voucher_core::CoreContext;
+
+    #[tokio::test]
+    async fn responses_carry_security_headers() {
+        let html = bytes_resp(200, "text/html; charset=utf-8", b"x".to_vec(), vec![]);
+        assert_eq!(
+            html.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(html.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            html.headers().get("referrer-policy").unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            html.headers().get("content-security-policy").unwrap(),
+            CSP_APP
+        );
+        let json = json_resp(200, serde_json::json!({"ok": true}), vec![]);
+        assert_eq!(
+            json.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert!(json.headers().get("content-security-policy").is_none());
+    }
 
     #[tokio::test]
     async fn sse_response_sets_event_stream_headers() {
@@ -422,8 +465,9 @@ mod tests {
             .await
             .expect("write login");
         let mut login_buf = Vec::new();
+        // PBKDF2 在 debug 构建下明显慢于 release；600k 轮时 3s 会假失败。
         let _ =
-            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut login_buf)).await;
+            tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut login_buf)).await;
         let login_text = String::from_utf8_lossy(&login_buf).to_string();
         assert!(login_text.contains(" 200 "), "登录响应：{login_text}");
         let lower = login_text.to_ascii_lowercase();

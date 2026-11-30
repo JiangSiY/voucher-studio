@@ -6,10 +6,11 @@
 //! 不引入第三方登录，财务数据不经过任何第三方身份服务。
 //!
 //! 会话只存 **token 的 sha256**，不存明文：数据库被拷走也换不出可用的 Cookie。
-//! 口令哈希用 PBKDF2-HMAC-SHA256（12 万轮）——本机离线可编译的依赖里没有 argon2，
-//! 存储格式自描述：`pbkdf2-sha256$120000$<salt>$<hash>`，以后换算法可平滑升级。
+//! 口令哈希用 PBKDF2-HMAC-SHA256（60 万轮）——本机离线可编译的依赖里没有 argon2，
+//! 存储格式自描述：`pbkdf2-sha256$600000$<salt>$<hash>`，旧 12 万轮哈希登录后透明升级。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ use crate::state::{now_iso, ApiErr, AppState};
 
 pub const COOKIE_NAME: &str = "center_session";
 const SESSION_DAYS: i64 = 30;
-const PBKDF2_ROUNDS: u32 = 120_000;
+const PBKDF2_ROUNDS: u32 = 600_000;
 
 /// 同一「IP + 用户名」连续失败多少次后锁定（方案 §7.1#1 / C1-10）。
 pub const LOGIN_MAX_FAILURES: u32 = 5;
@@ -130,15 +131,29 @@ fn new_token() -> String {
 }
 
 fn hash_password(pw: &str) -> String {
+    hash_password_with_rounds(pw, PBKDF2_ROUNDS)
+}
+
+/// 指定轮数哈希（测试旧格式 / 未来调参用；生产入口只走 `hash_password`）。
+fn hash_password_with_rounds(pw: &str, rounds: u32) -> String {
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let mut out = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, PBKDF2_ROUNDS, &mut out);
+    pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, rounds, &mut out);
     format!(
-        "pbkdf2-sha256${PBKDF2_ROUNDS}${}${}",
+        "pbkdf2-sha256${rounds}${}${}",
         salt.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         out.iter().map(|b| format!("{b:02x}")).collect::<String>()
     )
+}
+
+/// 旧哈希（120k 轮）在登录成功后需要透明升级到当前轮数。
+fn needs_rehash(stored: &str) -> bool {
+    stored
+        .split('$')
+        .nth(1)
+        .and_then(|r| r.parse::<u32>().ok())
+        .is_some_and(|r| r < PBKDF2_ROUNDS)
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -224,16 +239,26 @@ fn create_session(ctx: &CoreContext, user_id: i64, ua: &str) -> CoreResult<Strin
     Ok(token)
 }
 
+/// 过期会话清理最多每小时一次（M7：以前每个已认证请求都 DELETE + UPDATE）。
+static LAST_CLEANUP: AtomicU64 = AtomicU64::new(0);
+
 fn session_user(ctx: &CoreContext, token: &str) -> Option<i64> {
     let hash = sha256_hex(token.as_bytes());
     let now = now_iso();
+    let now_epoch = chrono::Utc::now().timestamp().max(0) as u64;
+    let touch_threshold = (chrono::Local::now() - chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%S%:z")
+        .to_string();
     ctx.db
         .with_conn(|c| {
-            // 顺手清掉过期会话，免得起一个定时任务
-            c.execute(
-                "DELETE FROM auth_sessions WHERE expires_at < ?1",
-                rusqlite::params![now],
-            )?;
+            // 过期清理按小时节流；last_seen_at 只在 5 分钟窗口外更新一次。
+            if now_epoch.saturating_sub(LAST_CLEANUP.load(Ordering::Relaxed)) >= 3600 {
+                LAST_CLEANUP.store(now_epoch, Ordering::Relaxed);
+                c.execute(
+                    "DELETE FROM auth_sessions WHERE expires_at < ?1",
+                    rusqlite::params![now],
+                )?;
+            }
             let uid: Option<i64> = c
                 .query_row(
                     "SELECT user_id FROM auth_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
@@ -243,8 +268,9 @@ fn session_user(ctx: &CoreContext, token: &str) -> Option<i64> {
                 .ok();
             if uid.is_some() {
                 c.execute(
-                    "UPDATE auth_sessions SET last_seen_at = ?1 WHERE token_hash = ?2",
-                    rusqlite::params![now, hash],
+                    "UPDATE auth_sessions SET last_seen_at = ?1
+                      WHERE token_hash = ?2 AND last_seen_at < ?3",
+                    rusqlite::params![now, hash, touch_threshold],
                 )?;
             }
             Ok(uid)
@@ -348,6 +374,10 @@ pub fn login(
             let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
             g.failure(&key, Instant::now())
         };
+        log::warn!(
+            "登录失败：ip={ip} 连续失败={failures} 锁定={}",
+            failures >= LOGIN_MAX_FAILURES
+        );
         if failures >= LOGIN_MAX_FAILURES {
             return Err(ApiErr::unauthorized(format!(
                 "密码不正确，登录尝试次数已达上限，已锁定 {} 分钟",
@@ -362,6 +392,20 @@ pub fn login(
     {
         let mut g = guard().lock().unwrap_or_else(|e| e.into_inner());
         g.success(&key);
+    }
+    // M18：旧 120k 哈希验证通过后透明升级；失败只告警，不阻断本次登录。
+    if needs_rehash(&hash) {
+        let upgraded = hash_password(&body.password);
+        if let Err(e) = st.ctx.db.with_conn(|c| {
+            c.execute(
+                "UPDATE auth_users SET password_hash = ?1, updated_at = datetime('now')
+                  WHERE id = ?2",
+                rusqlite::params![upgraded, uid],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("旧密码哈希透明升级失败（本次登录不受影响）：{e}");
+        }
     }
     let token = create_session(&st.ctx, uid, &user_agent(headers))
         .map_err(|e| ApiErr::internal(e.to_string()))?;
@@ -558,6 +602,130 @@ mod tests {
             )
             .is_ok(),
             "成功登录必须清零失败计数"
+        );
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M7：同一会话短时间内重复请求不得每次写 `last_seen_at`；
+    /// 超过 5 分钟阈值才更新一次。
+    #[test]
+    fn session_user_throttles_last_seen_updates() {
+        let (dir, st) = test_state("session-touch", "correct-password");
+        let uid: i64 = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT id FROM auth_users WHERE username = 'owner'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        let token = create_session(&st.ctx, uid, "test-ua").expect("create session");
+        assert_eq!(session_user(&st.ctx, &token), Some(uid));
+        let first: String = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT last_seen_at FROM auth_sessions WHERE token_hash = ?1",
+                    rusqlite::params![sha256_hex(token.as_bytes())],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(session_user(&st.ctx, &token), Some(uid));
+        let second: String = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT last_seen_at FROM auth_sessions WHERE token_hash = ?1",
+                    rusqlite::params![sha256_hex(token.as_bytes())],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(first, second, "5 分钟内重复请求不应再写 last_seen_at");
+
+        st.ctx
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE auth_sessions SET last_seen_at = '2000-01-01T00:00:00+08:00'
+                      WHERE token_hash = ?1",
+                    rusqlite::params![sha256_hex(token.as_bytes())],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session_user(&st.ctx, &token), Some(uid));
+        let third: String = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT last_seen_at FROM auth_sessions WHERE token_hash = ?1",
+                    rusqlite::params![sha256_hex(token.as_bytes())],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_ne!(third, "2000-01-01T00:00:00+08:00", "超过阈值应更新一次");
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M18：旧 120k 哈希仍可验证；登录成功后必须透明升级到 600k。
+    #[test]
+    fn login_rehashes_old_120k_password_hash() {
+        const OLD_ROUNDS: u32 = 120_000;
+        const NEW_ROUNDS: u32 = 600_000;
+        assert!(hash_password("x").starts_with(&format!("pbkdf2-sha256${NEW_ROUNDS}$")));
+        let old = hash_password_with_rounds("correct-password", OLD_ROUNDS);
+        assert!(verify_password("correct-password", &old));
+        assert!(needs_rehash(&old));
+        assert!(!needs_rehash(&hash_password("x")));
+
+        let (dir, st) = test_state("rehash", "correct-password");
+        st.ctx
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE auth_users SET password_hash = ?1 WHERE username = 'owner'",
+                    rusqlite::params![old],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let headers = HeaderMap::new();
+        login(
+            &st,
+            &headers,
+            &PasswordBody {
+                password: "correct-password".into(),
+            },
+            "10.0.0.99",
+        )
+        .expect("旧哈希应能登录");
+        let stored: String = st
+            .ctx
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT password_hash FROM auth_users WHERE username = 'owner'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            stored.starts_with(&format!("pbkdf2-sha256${NEW_ROUNDS}$")),
+            "登录后应升级到 {NEW_ROUNDS} 轮，实际：{stored}"
         );
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

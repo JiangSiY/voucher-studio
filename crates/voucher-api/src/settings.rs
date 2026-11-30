@@ -13,15 +13,29 @@ use voucher_core::utils::crypto::SecretStatus;
 use crate::{core, ApiError, ApiResult, CoreContext};
 
 pub fn get_config(ctx: &CoreContext) -> AppConfig {
-    ctx.config()
+    reconcile_secret_flags(ctx, ctx.config())
 }
 
-pub fn save_config(ctx: &CoreContext, mut config: AppConfig) -> ApiResult<AppConfig> {
+pub fn save_config(ctx: &CoreContext, config: AppConfig) -> ApiResult<AppConfig> {
+    // 先按当前凭据后端纠正 passwordSet，再落盘；避免把 UI 的旧打标写回去。
+    let mut config = reconcile_secret_flags(ctx, config);
     let validated =
         naming::NamingEngine::validate(&config.naming.template).map_err(ApiError::from_core)?;
     config.naming.template = validated;
     core(ctx.set_config(config))?;
-    Ok(ctx.config())
+    Ok(get_config(ctx))
+}
+
+/// `webdav.passwordSet` 的唯一真源是当前 `SecretStore`（服务端=文件后端，
+/// 桌面/测试=钥匙串/内存）。配置里的字段只作缓存，读取/保存时都重新对一遍。
+fn reconcile_secret_flags(ctx: &CoreContext, mut config: AppConfig) -> AppConfig {
+    config.backup.webdav.password_set = ctx
+        .secrets
+        .get(SECRET_WEBDAV_PASSWORD)
+        .ok()
+        .flatten()
+        .is_some_and(|p| !p.trim().is_empty());
+    config
 }
 
 pub fn validate_naming_template(template: String) -> ApiResult<String> {

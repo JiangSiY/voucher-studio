@@ -127,6 +127,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ctx = CoreContext::init(data_dir)?;
     log::info!("数据目录：{}", ctx.paths.base.display());
+    // H3：把“凭据到底在哪个后端”写进启动日志，避免 UI 打标与真实存储不一致时无声失败。
+    log::info!("凭据后端：{}", ctx.secrets.backend_label());
+    for (alias, label) in [
+        (
+            voucher_core::utils::config::SECRET_WEBDAV_PASSWORD,
+            "WebDAV 密码",
+        ),
+        (
+            voucher_core::utils::config::SECRET_BACKUP_PASSWORD,
+            "备份加密密码",
+        ),
+    ] {
+        let present = ctx
+            .secrets
+            .get(alias)
+            .ok()
+            .flatten()
+            .is_some_and(|p| !p.trim().is_empty());
+        log::info!("{label}：{}", if present { "已设置" } else { "未设置" });
+    }
+    if !ctx.config().backup.encrypted {
+        log::warn!("备份未加密（backup.encrypted=false）：备份包为明文，建议在设置中启用加密");
+    }
 
     if let Ok(pw) = std::env::var("CENTER_PASSWORD") {
         auth::bootstrap_password(&ctx, &pw)?;

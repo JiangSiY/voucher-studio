@@ -1,4 +1,8 @@
 //! OCR 链路集成测试：本地引擎端到端 / 提取字段 / 缓存 / 全文搜索命中。
+//!
+//! 整套用例都依赖 macOS 的 Vision/本地 OCR 能力；CI 的 Linux rust job 只编译不跑，
+//! 因此整文件按 macOS 门控，避免非 macOS 下 `Result`/`CoreError` 解析成 std 类型而报错。
+#![cfg(target_os = "macos")]
 
 mod common;
 
@@ -6,10 +10,6 @@ use common::*;
 use std::path::PathBuf;
 use voucher_core::models::OcrStatus;
 use voucher_core::services::{ingestion, ocr, search, voucher_mgr};
-// 下面两项只被 `#[cfg(target_os = "macos")]` 的闭环用例用到：
-// 不加 cfg 就会在 CI 的 Linux rust job（clippy -D warnings）报 unused_import。
-#[cfg(target_os = "macos")]
-#[cfg(target_os = "macos")]
 use voucher_core::{CoreError, Result};
 #[test]
 fn import_images_dedups_and_ocr_text_searchable() -> Result<()> {

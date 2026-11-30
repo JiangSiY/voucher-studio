@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod crypto;
+pub mod csv;
 pub mod file_lock;
 pub mod jsonio;
 pub mod log_retention;

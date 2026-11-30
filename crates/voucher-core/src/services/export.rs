@@ -128,17 +128,11 @@ fn write_link_list_csv(
     Ok(path)
 }
 
-/// CSV 单元格转义（含逗号/引号/换行才加引号；内部引号翻倍）
+/// CSV 行（公式注入防护 + RFC 4180；实现唯一真源在 `utils::csv`）
 fn push_csv_row(out: &mut String, cells: &[String]) {
     let line = cells
         .iter()
-        .map(|c| {
-            if c.contains([',', '"', '\n', '\r']) {
-                format!("\"{}\"", c.replace('"', "\"\""))
-            } else {
-                c.clone()
-            }
-        })
+        .map(|c| crate::utils::csv::escape_text(c))
         .collect::<Vec<_>>()
         .join(",");
     out.push_str(&line);
@@ -469,4 +463,29 @@ fn record_batch(
     })?;
 
     Ok(batch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_csv_row;
+
+    #[test]
+    fn csv_neutralizes_formula_prefix_but_keeps_negative_numbers() {
+        let mut out = String::new();
+        push_csv_row(
+            &mut out,
+            &[
+                "=1+1".to_string(),
+                "@SUM".to_string(),
+                "-1234.56".to_string(),
+            ],
+        );
+        assert!(out.contains("'=1+1"), "公式前缀必须被中和：{out}");
+        assert!(out.contains("'@SUM"), "公式前缀必须被中和：{out}");
+        assert!(out.contains("-1234.56"), "负数金额必须保持数值：{out}");
+        assert!(
+            !out.contains("'-1234.56"),
+            "负数金额不得被加前导单引号：{out}"
+        );
+    }
 }
