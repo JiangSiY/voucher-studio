@@ -67,7 +67,7 @@ rollback() {
       codesign --force --sign - "$BIN_DIR/center-server" >/dev/null 2>&1 || true
     fi
   else
-    warn "没有旧二进制 $PREV_BIN，保留新二进制并停止服务"
+    warn "没有旧二进制 ${PREV_BIN}，保留新二进制并停止服务"
     launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
     return 1
   fi
@@ -108,7 +108,7 @@ if [[ "$NO_BUILD" == "0" ]]; then
 fi
 
 SRC="$REPO/target/release/center-server"
-[[ -x "$SRC" ]] || { warn "没找到 $SRC，先构建或去掉 --no-build"; exit 1; }
+[[ -x "$SRC" ]] || { warn "没找到 ${SRC}，先构建或去掉 --no-build"; exit 1; }
 
 # 2) 前端新鲜度：dist 比源文件旧就重建（避免“改了前端但装的是旧 chunk”）
 needs_web_build() {
@@ -130,7 +130,7 @@ fi
 [[ -f "$SRC_WEB_DIR/index.html" ]] || { warn "没找到 $SRC_WEB_DIR/index.html"; exit 1; }
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  say "dry-run：构建/前端检查通过；将安装到 $BIN_DIR，服务目录 $DATA_DIR，plist $PLIST"
+  say "dry-run：构建/前端检查通过；将安装到 ${BIN_DIR}，服务目录 ${DATA_DIR}，plist $PLIST"
   say "dry-run：不落位、不 bootout/bootstrap、不改 launchd；退出"
   exit 0
 fi
@@ -165,7 +165,7 @@ elif [[ -f "$PLIST" ]]; then
 else
   P2_ENABLE=0
 fi
-say "P2 扫描开关：CENTER_P2_ENABLE=$P2_ENABLE（显式 env > 旧 plist > 0）"
+say "P2 扫描开关：CENTER_P2_ENABLE=${P2_ENABLE}（显式 env > 旧 plist > 0）"
 if [[ "$P2_ENABLE" == "1" ]]; then
   say "前端/后端将启用 P2 扫描；启动日志会再打印 enabled/wired 实际状态"
 else
