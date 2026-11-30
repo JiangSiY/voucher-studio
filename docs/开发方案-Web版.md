@@ -656,6 +656,8 @@
 
 ### 7.1 Web 暴露面（新增/收紧的五项）
 
+> **2026-11-30 校正**：下表 #1/#3 的“现状”是 2026-11-25 的取证快照，已被后续审计修复更新：密码哈希现为 **PBKDF2-SHA256 600k**（`auth.rs:29`），登录失败已限速 **5 次锁 5 分钟**（`auth.rs`），plist 模板已含 `CENTER_COOKIE_SECURE` 与 `CENTER_SECRETS_FILE`；`/api/asset` 与 `/api/download` 现发 `Cache-Control: private, no-store`（`http.rs`）。正文保留原快照以存演进痕迹，执行以代码与 `AGENTS.md` 为准。
+
 | # | 面 | 现状 | 要求 |
 | --- | --- | --- | --- |
 | 1 | **登录 / 会话** | 单用户 `owner`，PBKDF2-HMAC-SHA256 12 万轮（`auth.rs:26`），Cookie `center_session`、`HttpOnly; SameSite=Lax; Max-Age=30d`（`auth.rs:25` `SESSION_DAYS=30`），`CENTER_COOKIE_SECURE=1` 才加 `Secure`（`auth.rs:174-180`）。登录失败限速：**现状查实为完全没有**——`auth.rs:235-266` 的 `login` 无失败计数、无封禁、无退避延时，`setup`（`:206-231`）同样（t1 §1.8） | **已拍板（C1-10）**：①**会话 30 天**（沿用 `auth.rs:25`，不再缩短）；②**`CENTER_COOKIE_SECURE=1` 必设**，并写进部署模板而不是「可选」（`plist.in:13-23` 现在没有这个变量 → 现场 cookie 无 `Secure`，§8.4 前提 1）；③**登录失败限速放应用层**，实现位置 `crates/center-server/src/auth.rs` 的 `login`：同一来源连续失败 **5 次锁 5 分钟**（阈值/窗口做成常量便于调），失败计数按「来源 IP + 用户名」计；④**部署提醒**：开了 `Secure` 后 `http://IP:8787` 直连会登不上（cookie 不被发送），必须走 `https://<tailscale-name>`（`install-macos.sh:89` 的 `tailscale serve`）。**部署现状（2026-11-25 本机实测，`本机实测记录.md`）**：现场 plist 只有 4 个变量（`CENTER_ADDR=127.0.0.1:8787`、`CENTER_DATA_DIR`、`CENTER_WEB_DIR`、`CENTER_LOG=info`），**没有** `CENTER_COOKIE_SECURE`、**没有** `CENTER_SECRETS_FILE`；服务只监听 `127.0.0.1:8787`（`lsof` 实测），而 `tailscale serve status` 已把 `https://macbook.taild20369.ts.net` 反代到该端口 →**TLS 入口已经存在、开 `Secure` 技术上没有障碍**，当前的真实缺口是「**在 HTTPS 上发的是非 Secure cookie**」，不是「缺少 HTTPS 前置条件」 |

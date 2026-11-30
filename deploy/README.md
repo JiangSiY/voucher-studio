@@ -71,5 +71,5 @@ bash deploy/drill-coldstandby.sh <数据目录>  # 指定样本目录（会先�
 
 - **Secure Cookie 与密钥后端**：plist 模板同时设置 `CENTER_COOKIE_SECURE=1` 与 `CENTER_SECRETS_FILE=<数据目录>/config/secrets.json`。开启 Secure 后，**`http://IP:8787` 登录不上是预期行为**，必须走 `https://<tailscale-name>`。两个变量的缺失行为不同：`CENTER_SECRETS_FILE` 未设置时服务端回退到 `<数据目录>/config/secrets.json`，**仍能启动、仍走文件后端**；`CENTER_COOKIE_SECURE` 未设置则 Cookie 不带 Secure，http 可登录但不符合安全基线。
 - 只监听回环地址，公网不可达；外部访问必须经过 Tailscale（或你自己的反代 + TLS）。
-- 访问密码 PBKDF2-SHA256（12 万轮）存在 `auth_users`；会话 Cookie `HttpOnly; SameSite=Lax`。
+- 访问密码 PBKDF2-SHA256（60 万轮）存在 `auth_users`；会话 Cookie `HttpOnly; SameSite=Lax`。
 - 服务端密钥（云端 OCR Key、WebDAV 密码、备份密码）存 `config/secrets.json`（0600），不再走 macOS Keychain——无 GUI 的后台进程读 Keychain 会阻塞。
