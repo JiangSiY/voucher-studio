@@ -766,7 +766,7 @@ CREATE TABLE IF NOT EXISTS documents (
     due_date          TEXT,
     party_code        TEXT NOT NULL DEFAULT '',
     project_code      TEXT NOT NULL DEFAULT '',
-    amount_cents      INTEGER NOT NULL CHECK (amount_cents >= 0),
+    amount_cents      INTEGER NOT NULL,
     adj_cents         INTEGER NOT NULL DEFAULT 0,
     adj_reason        TEXT NOT NULL DEFAULT '',
     invoice_no        TEXT NOT NULL DEFAULT '',
@@ -1411,7 +1411,7 @@ pub fn init(conn: &Connection) -> Result<()> {
     // 重建必须在建表/建视图之前：老库的 documents 带着旧的 8 值 CHECK，
     // 而 `CREATE TABLE IF NOT EXISTS` 不会改它；重建过程中会摘掉引用 documents 的视图，
     // 由下面的 SCHEMA_SETTLE / SCHEMA_AGGREGATE 按新定义建回来。
-    rebuild_documents_biz_type_check(conn)?;
+    rebuild_documents_table(conn)?;
     conn.execute_batch(SCHEMA_SETTLE)?;
     // P6 地基（2026-11-28 用户拍板「甲案」）：`documents.ledger_no` = 台账「3 单据」单据号、
     // `payments.ledger_seq` = 「4 资金流水」流水序号 + 两条部分唯一索引。
@@ -1615,7 +1615,7 @@ fn biz_type_check_sql() -> String {
 }
 
 /// 旧库的 `documents` 是否还停在 8 值 CHECK。
-fn documents_need_biz_type_rebuild(conn: &Connection) -> Result<bool> {
+fn documents_need_rebuild(conn: &Connection) -> Result<bool> {
     let sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='documents'",
@@ -1626,15 +1626,21 @@ fn documents_need_biz_type_rebuild(conn: &Connection) -> Result<bool> {
     Ok(match sql {
         // 表还没建：SCHEMA_SETTLE 会用新 CHECK 建，不需要搬。
         None => false,
-        Some(sql) => BIZ_TYPES.iter().any(|v| !sql.contains(&format!("'{v}'"))),
+        Some(sql) => {
+            // ① 业务类型白名单不是 21 值（P5-c）；② 还带着旧的「金额必须 ≥ 0」约束
+            // （#93，2026-11-30 用户拍板金额符号全部放开）。任一命中即重建一次。
+            let missing_biz = BIZ_TYPES.iter().any(|v| !sql.contains(&format!("'{v}'")));
+            let old_amount_check = sql.contains("amount_cents >= 0");
+            missing_biz || old_amount_check
+        }
     })
 }
 
-/// 21 值业务类型的表重建（幂等；P5-c，2026-11-27 用户拍板）。
+/// `documents` 表重建（幂等；P5-c 业务类型 21 值 + #93 金额符号放开）。
 ///
-/// SQLite 不能 `ALTER TABLE … DROP CONSTRAINT`，改白名单只能走官方十二步里的
+/// SQLite 不能 `ALTER TABLE … DROP CONSTRAINT`，改白名单/改 CHECK 只能走官方十二步里的
 /// 「建新表 → 复制（改名）→ 删旧表 → 改名 → 重建索引」：
-/// - **幂等**：先读 `sqlite_master`，21 个新值全在 DDL 里就原样返回 `false`，
+/// - **幂等**：先读 `sqlite_master`，21 个新值全在 DDL 里且无旧金额约束就原样返回 `false`，
 ///   二次 `init` 不重建、不丢行、不重复插；
 /// - **改名**：`CASE` 按 [`BIZ_TYPE_RENAMES`] 逐个映射；漏一个历史行会留在旧值上，
 ///   之后 `v_biz_type_role` 的 JOIN 静默丢行（用例 `legacy_documents_are_renamed` 逐个断言）；
@@ -1643,8 +1649,8 @@ fn documents_need_biz_type_rebuild(conn: &Connection) -> Result<bool> {
 /// - **索引**：`DROP TABLE` 会连带删掉 5 个索引（含 `idx_documents_voucher` 部分唯一索引），
 ///   改名后按原名重建（`IF NOT EXISTS`，重复执行无害）；
 /// - **不动 `SCHEMA_VERSION`**：清库式升级会丢用户数据，这里只在 DDL 层搬一次。
-fn rebuild_documents_biz_type_check(conn: &Connection) -> Result<bool> {
-    if !documents_need_biz_type_rebuild(conn)? {
+fn rebuild_documents_table(conn: &Connection) -> Result<bool> {
+    if !documents_need_rebuild(conn)? {
         return Ok(false);
     }
     let case = BIZ_TYPE_RENAMES
@@ -1673,7 +1679,7 @@ CREATE TABLE documents__biz_type_new (
     due_date          TEXT,
     party_code        TEXT NOT NULL DEFAULT '',
     project_code      TEXT NOT NULL DEFAULT '',
-    amount_cents      INTEGER NOT NULL CHECK (amount_cents >= 0),
+    amount_cents      INTEGER NOT NULL,
     adj_cents         INTEGER NOT NULL DEFAULT 0,
     adj_reason        TEXT NOT NULL DEFAULT '',
     invoice_no        TEXT NOT NULL DEFAULT '',

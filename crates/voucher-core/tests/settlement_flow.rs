@@ -344,16 +344,17 @@ fn whitelists_are_enforced_in_service_layer() {
         error_text(&err)
     );
 
-    // 金额恒正
-    let err = ctx
+    // #93（2026-11-30 用户拍板「全部放开」）：金额符号不再拦，0 与负数都能建单
+    let zero = ctx
         .db
         .with_conn(|c| documents::create(c, &receivable(0)))
-        .expect_err("金额必须为正");
-    assert!(
-        error_text(&err).contains("单据金额必须为正"),
-        "{}",
-        error_text(&err)
-    );
+        .expect("0 元单据允许（只做类型校验）");
+    assert_eq!(zero.amount_cents, 0);
+    let negative = ctx
+        .db
+        .with_conn(|c| documents::create(c, &receivable(-500)))
+        .expect("负数（红字）单据允许");
+    assert_eq!(negative.amount_cents, -500);
 
     // 合法的库存单能建
     let mut ok = doc_input("stock", 12_000);

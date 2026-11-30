@@ -46,6 +46,7 @@ import { useModalRoute } from "../composables/useModalRoute";
 
 import NewRecordDialog from "../components/dialogs/NewRecordDialog.vue";
 import LedgerImportDialog from "../components/ledger/LedgerImportDialog.vue";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
 
 type View = "all" | "missing" | "legacy" | "booked" | "draft" | "month" | "batches";
 
@@ -414,6 +415,35 @@ async function loadBatches() {
     batches.value = await api.listImportBatches(30);
   } catch (e) {
     toastError(e);
+  }
+}
+
+/** 批次行内撤销（#71）：只删「未配图、未导出、非本批以外」的草稿，保留项逐条说明原因 */
+const undoBatchOpen = ref(false);
+const undoingBatch = ref(false);
+
+async function confirmUndoBatch() {
+  if (batchId.value === null || undoingBatch.value) return;
+  undoingBatch.value = true;
+  try {
+    const r = await api.undoImportBatch(batchId.value);
+    const kept = r.kept ?? [];
+    const keptText = kept.length
+      ? `；保留 ${kept.length} 条：${kept
+          .slice(0, 3)
+          .map((k) => `${k.voucherNo}（${k.reason}）`)
+          .join("、")}${kept.length > 3 ? " 等" : ""}`
+      : "";
+    toast.success(`已撤销批次：删除 ${r.removed} 条${keptText}`);
+    undoBatchOpen.value = false;
+    batchId.value = null;
+    batches.value = [];
+    await loadBatches();
+    await load();
+  } catch (e) {
+    toastError(e);
+  } finally {
+    undoingBatch.value = false;
   }
 }
 
@@ -1117,6 +1147,8 @@ watch(
 onMounted(() => {
   seedFiltersFromQuery();
   void load();
+  // 深链 ?view=batches 时直接进批次视图：批次下拉也要拉一次（原先只在 setView 里拉）
+  if (activeView.value === "batches") void loadBatches();
   // 七类单据声明（列清单/展示名的唯一真源）：失败静默，列表照常用既有列
   void loadDocKindList();
 });
@@ -1324,6 +1356,15 @@ watch(query, load);
           </option>
         </select>
       </label>
+      <button
+        class="btn btn-danger"
+        type="button"
+        :disabled="batchId === null || undoingBatch"
+        title="只删除本批导入且未配图、未导出的草稿；其余逐条说明保留原因"
+        @click="undoBatchOpen = true"
+      >
+        撤销本批次
+      </button>
     </div>
 
     <div class="data-panel">
@@ -1624,6 +1665,15 @@ watch(query, load);
       :visible="ledgerImportOpen"
       @close="ledgerImportOpen = false"
       @done="onLedgerImported"
+    />
+    <ConfirmDialog
+      :visible="undoBatchOpen"
+      title="撤销本批次？"
+      :body="'将删除该批次导入、且尚未配图、未导出、未被其他批次接管的草稿；已配图或已入账的条目会保留并逐条说明原因。此操作不可恢复。'"
+      confirm-text="撤销批次"
+      :danger="true"
+      @confirm="confirmUndoBatch"
+      @cancel="undoBatchOpen = false"
     />
   </div>
 </template>

@@ -353,3 +353,54 @@ fn payback_is_cash_over_investment_and_null_when_no_investment() {
         })
         .unwrap();
 }
+
+/// #93（2026-11-30 用户拍板「金额符号全部放开」）：老库表上的
+/// `CHECK (amount_cents >= 0)` 必须被重建迁移摘掉，否则服务层放开后写负数会被 DB 拒。
+#[test]
+fn old_amount_check_is_dropped_and_negative_amounts_are_accepted() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let conn = Connection::open(dir.path().join("legacy-amount.db")).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(LEGACY_DOCUMENTS_DDL).unwrap();
+    conn.execute(
+        "INSERT INTO documents (id, direction, biz_type, doc_date, amount_cents,
+                                created_at, updated_at)
+         VALUES ('old-1','receivable','工程款','2026-10-01',100000,
+                 '2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    // 旧表确实拦负数（证明重建前约束在、重建后消失）
+    assert!(
+        conn.execute(
+            "UPDATE documents SET amount_cents = -100 WHERE id='old-1'",
+            []
+        )
+        .is_err(),
+        "旧库应拦负数"
+    );
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+
+    schema::init(&conn).unwrap();
+
+    conn.execute(
+        "UPDATE documents SET amount_cents = -100 WHERE id='old-1'",
+        [],
+    )
+    .expect("重建后负数（红字）应可写入");
+    let amount: i64 = conn
+        .query_row(
+            "SELECT amount_cents FROM documents WHERE id='old-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(amount, -100);
+
+    // 幂等：再 init 一次不重建、不丢行
+    schema::init(&conn).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
