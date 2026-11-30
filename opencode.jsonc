@@ -11,13 +11,13 @@
 
   // 会话摘要/压缩同用 GLM-5.3，保持一致。
   "agents": {
-    "compaction": { "model": "opencode-go/glm-5.3" }
+    "compaction": { "model": "opencode-go/glm-5.3" },
   },
 
   // 自动压缩默认开启；保留最近 ~12k token（默认 15k，调小更省，代价是丢更早细节）。
   "compaction": {
     "auto": true,
-    "keep": { "tokens": 12000 }
+    "keep": { "tokens": 12000 },
   },
 
   // warming 靠周期性发真实请求保活缓存，日常划不来，保持关闭。
@@ -54,6 +54,10 @@
     { "action": "shell", "resource": "git reset *", "effect": "deny" },
 
     // 红线：生产库所在目录（voucher.db 等），访问前必须人工确认——绝不写生产库
-    { "action": "external_directory", "resource": "$HOME/Library/Application Support/*", "effect": "ask" }
-  ]
+    {
+      "action": "external_directory",
+      "resource": "$HOME/Library/Application Support/*",
+      "effect": "ask",
+    },
+  ],
 }
