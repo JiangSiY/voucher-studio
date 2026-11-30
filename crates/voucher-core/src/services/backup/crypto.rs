@@ -37,7 +37,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// v0.13 旧写侧选项（仅测试构造「存量 AES 加密包」样例用）。
 /// v0.14-A 生产写入不再调用：见 `seal_file`。
 #[cfg(test)]
-pub(super) fn write_options<'k>(password: Option<&'k str>) -> zip::write::FileOptions<'k, ()> {
+pub(super) fn write_options<'k>(password: Option<&'k str>) -> zip::write::FileOptions<'k, 'k, ()> {
     let mut o = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
     if let Some(p) = password {
@@ -202,7 +202,7 @@ pub(super) fn open_entry_with_password<'a, R: Read + std::io::Seek>(
     zip: &'a mut zip::ZipArchive<R>,
     name: &str,
     password: &str,
-) -> Result<zip::read::ZipFile<'a>> {
+) -> Result<zip::read::ZipFile<'a, R>> {
     if !entry_needs_password(zip, name)? {
         return zip.by_name(name).map_err(CoreError::from);
     }
@@ -215,7 +215,7 @@ pub(super) fn open_entry_with_password<'a, R: Read + std::io::Seek>(
 pub(super) fn open_entry<'a, R: Read + std::io::Seek>(
     zip: &'a mut zip::ZipArchive<R>,
     name: &str,
-) -> Result<zip::read::ZipFile<'a>> {
+) -> Result<zip::read::ZipFile<'a, R>> {
     match stored_password() {
         Some(p) => open_entry_with_password(zip, name, &p),
         None => {

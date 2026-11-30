@@ -266,7 +266,7 @@ pub(super) fn restore_backup_impl(zip_path: &Path, target_dir: &Path) -> Result<
     for i in 0..zip.len() {
         let name = {
             let entry = zip.by_index(i)?;
-            entry.name().to_string()
+            entry.name()?.to_string()
         };
         if name.starts_with(ATTACHMENTS_PREFIX) && !name.ends_with('/') {
             // 防路径穿越 + 防绝对路径外写：条目名可能用 `\` 分隔，规范化后必须仍是

@@ -128,7 +128,7 @@ pub fn counts(ctx: &CoreContext) -> Result<LedgerCounts> {
               WHERE TRIM(COALESCE(v.ledger_ref,'')) <> ''
                 AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.voucher_id = v.id)",
             [],
-            |r| r.get(0),
+            |r| r.get::<_, i64>(0).map(|v| v as u64),
         )?;
         let unbooked: u64 = conn.query_row(
             "SELECT COUNT(*) FROM vouchers v
@@ -136,12 +136,12 @@ pub fn counts(ctx: &CoreContext) -> Result<LedgerCounts> {
                 AND EXISTS (SELECT 1 FROM attachments a WHERE a.voucher_id = v.id)
                 AND TRIM(COALESCE(v.ledger_booked_at,'')) = ''",
             [],
-            |r| r.get(0),
+            |r| r.get::<_, i64>(0).map(|v| v as u64),
         )?;
         let active_batches: u64 = conn.query_row(
             "SELECT COUNT(*) FROM import_batches WHERE undone_at IS NULL",
             [],
-            |r| r.get(0),
+            |r| r.get::<_, i64>(0).map(|v| v as u64),
         )?;
         Ok(LedgerCounts {
             unattached,
