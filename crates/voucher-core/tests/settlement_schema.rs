@@ -429,7 +429,7 @@ fn document_status_matches_manual_calculation() {
 }
 
 #[test]
-fn whitelists_and_positive_amounts_are_enforced_by_the_db() {
+fn whitelists_are_enforced_by_the_db_and_amount_sign_is_free() {
     let (_tmp, ctx) = test_ctx();
     ctx.db
         .with_conn(|conn| {
@@ -457,13 +457,14 @@ fn whitelists_and_positive_amounts_are_enforced_by_the_db() {
             );
             assert!(bad_sub.is_err(), "sub_type 白名单必须由 DB 拦下");
 
-            let negative = conn.execute(
+            // #93（2026-11-30 用户拍板「全部放开」）：金额符号不再由表约束拦截——
+            // 方向由 direction 表达，负数 = 红字/冲回
+            conn.execute(
                 "INSERT INTO documents
                      (id, direction, biz_type, doc_date, amount_cents, created_at, updated_at)
-                 VALUES ('bad-4', 'receivable', '工商业安装款', '2026-11-01', -1, 't', 't')",
+                 VALUES ('neg-4', 'receivable', '工商业安装款', '2026-11-01', -1, 't', 't')",
                 [],
-            );
-            assert!(negative.is_err(), "单据金额恒为正（方向由 direction 表达）");
+            )?;
 
             // 合法库存单：5 个子类型之一
             conn.execute(

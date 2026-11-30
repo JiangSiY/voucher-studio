@@ -424,9 +424,11 @@ fn bad_input_maps_to_invalid_not_db_error() {
     assert_eq!(err.code, "invalid");
     assert!(err.message.contains("receivable"), "{}", err.message);
 
-    // 金额 0 分：正金额口径由服务层拒绝
-    let err = call(&ctx, "document_create", receivable_doc(0)).unwrap_err();
-    assert_eq!(err.code, "invalid");
+    // #93（2026-11-30 用户拍板「全部放开」）：金额符号不再拦，0 与负数都能建单
+    let zero = call(&ctx, "document_create", receivable_doc(0)).expect("0 分单据允许");
+    assert_eq!(zero["document"]["amountCents"], 0);
+    let negative = call(&ctx, "document_create", receivable_doc(-500)).expect("负数（红字）允许");
+    assert_eq!(negative["document"]["amountCents"], -500);
 
     // 缺必填参数：命令层报 invalid_args（参数名会写成 camelCase）
     let err = call(&ctx, "settlement_create", json!({"documentId":"doc-x"})).unwrap_err();

@@ -1,7 +1,8 @@
 //! 单据（`documents`）：应收 / 应付 / 库存三个方向的建、改、查与状态派生。
 //!
 //! P1 口径（2026-11-26 已拍板，本层是**唯一计算入口**）：
-//! - 金额一律整数分；`amount_cents` 恒正，`adj_cents` 可正可负；
+//! - 金额一律整数分；`amount_cents` 可正可负（红字/冲回），正负由业务口径自定，
+//!   服务层只做类型校验（#93，2026-11-30 用户拍板「全部放开」）；`adj_cents` 可正可负；
 //! - 未结余额**派生不落列**：`unsettled = amount_cents - adj_cents - SUM(settlements.amount_cents)`；
 //! - 状态按固定顺序判定：`|未结| ≤ 1 分` → 已结清；`未结 < 0` → 多收待处理；
 //!   `0 < 未结 ≤ 200 分` → 待抹零；否则 → 未结清（2 元抹零容差 = 200 分）；
@@ -344,12 +345,6 @@ fn validate(input: &DocumentInput) -> Result<Document> {
     let invoice_date = validate_optional_date("开票日期", input.invoice_date.as_deref())?;
     let archive_date = validate_optional_date("归档日期", input.archive_date.as_deref())?;
 
-    if input.amount_cents <= 0 {
-        return Err(CoreError::Invalid(format!(
-            "单据金额必须为正整数分（收到 {} 分）",
-            input.amount_cents
-        )));
-    }
     if input.quantity.is_some_and(|q| q < 0.0) {
         return Err(CoreError::Invalid("数量不能为负".into()));
     }
