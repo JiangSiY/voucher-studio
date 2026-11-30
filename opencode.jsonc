@@ -1,0 +1,59 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // ═══════════════════════════════════════════════════════════════
+  // 模型配置（2026-11-30 用户拍板：全程 GLM-5.3，不切档省额度）
+  // ═══════════════════════════════════════════════════════════════
+
+  // 默认主力模型：GLM-5.3。用户 2026-11-30 拍板放弃 DeepSeek V4.1 Flash 省档方案。
+  // 若 /models 列出的前缀与此处不同，以 /models 实际显示为准修改本行。
+  "model": "opencode-go/glm-5.3",
+
+  // 会话摘要/压缩同用 GLM-5.3，保持一致。
+  "agents": {
+    "compaction": { "model": "opencode-go/glm-5.3" }
+  },
+
+  // 自动压缩默认开启；保留最近 ~12k token（默认 15k，调小更省，代价是丢更早细节）。
+  "compaction": {
+    "auto": true,
+    "keep": { "tokens": 12000 }
+  },
+
+  // warming 靠周期性发真实请求保活缓存，日常划不来，保持关闭。
+  "warming": false,
+
+  // ═══════════════════════════════════════════════════════════════
+  // 权限护栏：把 AGENTS.md 的纪律变成硬约束
+  // 规则顺序匹配、最后一条生效：宽规则在前、例外在后。
+  // ═══════════════════════════════════════════════════════════════
+  "permissions": [
+    // 默认：shell 一律先问（提交 git commit -F 也会走人工确认，符合共享工作树纪律）
+    { "action": "shell", "resource": "*", "effect": "ask" },
+
+    // 只读 git 直接放行
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+
+    // 门禁与测试放行（前端五门 / Rust 三门 / 守卫与审计脚本）
+    { "action": "shell", "resource": "cargo test *", "effect": "allow" },
+    { "action": "shell", "resource": "cargo fmt *", "effect": "allow" },
+    { "action": "shell", "resource": "cargo clippy *", "effect": "allow" },
+    { "action": "shell", "resource": "npm run *", "effect": "allow" },
+    { "action": "shell", "resource": "bash scripts/*", "effect": "allow" },
+
+    // 发版是重操作：release.sh --apply 不随脚本白名单放行，必须人工确认
+    { "action": "shell", "resource": "bash scripts/release.sh --apply*", "effect": "ask" },
+
+    // 红线：仓库明令禁止的提交操作直接拒绝（防止卷走共享工作树里他人未提交的改动）
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git commit -a*", "effect": "deny" },
+    { "action": "shell", "resource": "git commit --amend*", "effect": "deny" },
+    { "action": "shell", "resource": "git reset *", "effect": "deny" },
+
+    // 红线：生产库所在目录（voucher.db 等），访问前必须人工确认——绝不写生产库
+    { "action": "external_directory", "resource": "$HOME/Library/Application Support/*", "effect": "ask" }
+  ]
+}
