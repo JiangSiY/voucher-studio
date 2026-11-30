@@ -1,0 +1,13 @@
+# cargo-audit 配置（工作区根即自动生效；scripts/audit.sh --deps 与 CI 的
+# rustsec/audit-check 共用本文件——ignore 白名单的唯一真源，勿在别处重复定义）。
+
+[advisories]
+# RUSTSEC-2026-0620（curve25519-dalek 4.1.3，AVX-512 后端标量乘错误）：
+# - 为什么要 ignore：age 0.12.1（当前最新）仍锁 curve25519-dalek ^4，上游未跟进 dalek 5；
+#   强行 [patch] 到 5.x 会破坏 age 的 X25519 代码。
+# - 为什么本仓不可达：备份加密只用 age 的 passphrase 模式
+#   （`Encryptor::with_user_passphrase` + `scrypt::Identity`），不经 X25519 收件人与
+#   标量乘路径（见 crates/voucher-core/src/services/backup/crypto.rs）。
+# - 复查触发（任一发生即移除本 ignore 并重新评估）：① age 发布支持 dalek 5 的版本；
+#   ② 本仓改用 X25519 收件人/非 passphrase 的 age 用法。挂账 #119。
+ignore = ["RUSTSEC-2026-0620"]

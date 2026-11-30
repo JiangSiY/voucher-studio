@@ -188,7 +188,7 @@ pub(super) fn write_cloud_parts(
         for i in 0..zip.len() {
             let name = {
                 let e = zip.by_index(i)?;
-                e.name().to_string()
+                e.name()?.to_string()
             };
             if !name.starts_with(ATTACHMENTS_PREFIX) || name.ends_with('/') {
                 continue;
@@ -321,7 +321,10 @@ fn compose_from_plain(snapshot: &Path, bundle: &Path, dest: &Path) -> Result<()>
     {
         let file = std::fs::File::open(bundle)?;
         let mut zip = zip::ZipArchive::new(file)?;
-        let names: Vec<String> = zip.file_names().map(|n| n.to_string()).collect();
+        let names: Vec<String> = zip
+            .file_names()
+            .map(|n| n.map(|s| s.into_owned()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         for name in names {
             if !name.starts_with(ATTACHMENTS_PREFIX) || name.ends_with('/') {
                 continue;

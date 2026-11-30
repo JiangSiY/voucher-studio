@@ -364,7 +364,7 @@ fn tampered_backup_rejected_by_checksum() -> Result<()> {
             let name = {
                 let mut e = zip.by_index(i)?;
                 e.read_to_end(&mut bytes)?;
-                e.name().to_string()
+                e.name()?.to_string()
             };
             if name == backup::DB_ENTRY {
                 let mid = bytes.len() / 2;
@@ -537,7 +537,7 @@ fn backup_zip_entries_exclude_credential_files() -> Result<()> {
     let mut archive = zip::ZipArchive::new(file)?;
     let mut names = Vec::new();
     for index in 0..archive.len() {
-        names.push(archive.by_index(index)?.name().to_string());
+        names.push(archive.by_index(index)?.name()?.to_string());
     }
     assert!(
         names.iter().any(|n| n == backup::DB_ENTRY),

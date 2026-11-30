@@ -84,9 +84,8 @@ jobs:
   # 每个 step 也各自 continue-on-error：任何一步失败都不影响本 job 状态判定为"允许失败"，
   # 但日志与 check 仍会标出来（RustSec 会创建 check run；调度触发时才开 issue）。
   deps-audit:
-    name: Dependency audit (non-blocking)
+    name: Dependency audit
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       contents: read
       checks: write
@@ -95,15 +94,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # 只查 Cargo.lock 里已解析的版本（无需编译；RustSec advisory DB 由 action 自带拉取）
+      # ignore 白名单的唯一真源是 .cargo/audit.toml（cargo-audit 自动读取），勿在此重复定义。
       - name: Rust advisory scan
-        continue-on-error: true
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       # 只看生产依赖（--omit=dev）：开发链路（vitest/eslint/vite）的告警不进来
       - name: npm advisory scan (prod only)
-        continue-on-error: true
         run: npm audit --omit=dev
 
   rust:

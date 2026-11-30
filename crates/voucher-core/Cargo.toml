@@ -29,7 +29,7 @@ printpdf = { version = "0.12.8", default-features = false, features = ["png", "j
 # lopdf ^0.44，这里显式声明同一版本，避免出现两份 lopdf 的 Object 类型互不兼容。
 lopdf = "0.44"
 image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
-zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
+zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 # v0.14-A：备份加密改 age passphrase 信封（格式 v4）——zip 内仍是明文结构，
 # 写盘前用 age 的流式 AEAD（ChaCha20-Poly1305）密封整个文件；不再做条目级 zip 加密。
 # 旧 v0.13 条目级 AES（zip aes-crypto feature）仅保留读兼容。
@@ -38,7 +38,7 @@ base64 = "0.22"
 # v0.13：账单 CSV 对账（支付宝导出常为 GBK 编码）
 encoding_rs = "0.8"
 # v0.10：Excel 导出（纯 Rust、无 C 依赖）
-rust_xlsxwriter = "0.79"
+rust_xlsxwriter = "0.105"
 # 本地 OCR：批二（2026-11-25）起 Apple Vision / 本地引擎整链退役，仅保留云端 OCR；
 # 历史实现见 git 历史里的 services/ocr_vision.rs 与 services/ocr_local.rs。
 
