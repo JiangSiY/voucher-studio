@@ -6,7 +6,7 @@
  * Tab 直接读写共享 store 状态），保存时整体提交。
  * Tab 用 v-show 保持挂载：与拆分前一致——进页即加载各分区数据，切换不丢状态。
  */
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { api } from "../api/client";
 import { toast, toastError } from "../stores/toast";
 import { useConfigStore } from "../stores/config";
@@ -30,6 +30,13 @@ const tabs = [
 ] as const;
 type TabKey = (typeof tabs)[number]["key"];
 const tab = ref<TabKey>("general");
+
+function moveTab(step: number) {
+  const i = tabs.findIndex((t) => t.key === tab.value);
+  const next = tabs[(i + step + tabs.length) % tabs.length];
+  tab.value = next.key;
+  void nextTick(() => document.getElementById(`settings-tab-${next.key}`)?.focus());
+}
 
 const saving = ref(false);
 
@@ -64,26 +71,66 @@ onMounted(load);
 
 <template>
   <!-- v0.18：设置的分区切换改用分段控件（规范 §1.5；macOS 的设置/视图切换惯例） -->
-  <div class="segmented" role="tablist">
+  <div class="segmented" role="tablist" aria-label="设置分区">
     <button
       v-for="t in tabs"
       :key="t.key"
+      :id="`settings-tab-${t.key}`"
       class="seg-item"
       role="tab"
       :aria-selected="tab === t.key"
+      :aria-controls="`settings-panel-${t.key}`"
+      :tabindex="tab === t.key ? 0 : -1"
       :class="{ active: tab === t.key }"
       @click="tab = t.key"
+      @keydown.left.prevent="moveTab(-1)"
+      @keydown.right.prevent="moveTab(1)"
     >
       {{ t.label }}
     </button>
   </div>
 
   <div class="settings-body">
-    <GeneralTab v-show="tab === 'general'" />
-    <NamingTab v-show="tab === 'naming'" />
-    <OcrTab v-show="tab === 'ocr'" />
-    <SecretsTab v-show="tab === 'secrets'" />
-    <BackupTab v-show="tab === 'backup'" />
+    <div
+      v-show="tab === 'general'"
+      id="settings-panel-general"
+      role="tabpanel"
+      aria-labelledby="settings-tab-general"
+    >
+      <GeneralTab />
+    </div>
+    <div
+      v-show="tab === 'naming'"
+      id="settings-panel-naming"
+      role="tabpanel"
+      aria-labelledby="settings-tab-naming"
+    >
+      <NamingTab />
+    </div>
+    <div
+      v-show="tab === 'ocr'"
+      id="settings-panel-ocr"
+      role="tabpanel"
+      aria-labelledby="settings-tab-ocr"
+    >
+      <OcrTab />
+    </div>
+    <div
+      v-show="tab === 'secrets'"
+      id="settings-panel-secrets"
+      role="tabpanel"
+      aria-labelledby="settings-tab-secrets"
+    >
+      <SecretsTab />
+    </div>
+    <div
+      v-show="tab === 'backup'"
+      id="settings-panel-backup"
+      role="tabpanel"
+      aria-labelledby="settings-tab-backup"
+    >
+      <BackupTab />
+    </div>
 
     <div class="settings-actions">
       <button class="btn btn-primary" :disabled="saving" @click="save">

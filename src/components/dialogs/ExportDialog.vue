@@ -25,28 +25,41 @@ function setTab(next: "export" | "history") {
   <Dialog :open="true" title="打印与导出" wide @close="close">
     <div class="export-tabs segmented" role="tablist" aria-label="导出视图">
       <button
+        id="export-tab-export"
         class="seg-item"
         :class="{ active: tab === 'export' }"
         type="button"
         role="tab"
         :aria-selected="tab === 'export'"
+        aria-controls="export-panel-export"
         @click="setTab('export')"
       >
         导出
       </button>
       <button
+        id="export-tab-history"
         class="seg-item"
         :class="{ active: tab === 'history' }"
         type="button"
         role="tab"
         :aria-selected="tab === 'history'"
+        aria-controls="export-panel-history"
         @click="setTab('history')"
       >
         导出历史
       </button>
     </div>
-    <PrintCenterPage v-if="tab === 'export'" />
-    <ExportHistoryPage v-else />
+    <div
+      v-if="tab === 'export'"
+      id="export-panel-export"
+      role="tabpanel"
+      aria-labelledby="export-tab-export"
+    >
+      <PrintCenterPage />
+    </div>
+    <div v-else id="export-panel-history" role="tabpanel" aria-labelledby="export-tab-history">
+      <ExportHistoryPage />
+    </div>
   </Dialog>
 </template>
 

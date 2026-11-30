@@ -53,6 +53,14 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+function restoreFocus() {
+  if (typeof document === "undefined") return;
+  const el = lastFocused;
+  lastFocused = null;
+  // 触发按钮可能已随页面卸载（例如路由跳转）；只对仍在文档里的元素归还焦点。
+  if (el && document.contains(el)) el.focus();
+}
+
 watch(
   () => props.open,
   async (open) => {
@@ -66,8 +74,7 @@ watch(
     } else {
       document.removeEventListener("keydown", onKeydown);
       document.documentElement.style.overflow = "";
-      lastFocused?.focus?.();
-      lastFocused = null;
+      restoreFocus();
     }
   },
   { immediate: true },
@@ -77,6 +84,8 @@ onBeforeUnmount(() => {
   if (typeof document === "undefined") return;
   document.removeEventListener("keydown", onKeydown);
   document.documentElement.style.overflow = "";
+  // ModalHost 用 v-if 卸载 Dialog 时 `open` 不会变 false，必须在这里归还焦点。
+  restoreFocus();
 });
 
 function onMaskDown(e: MouseEvent) {

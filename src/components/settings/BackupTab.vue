@@ -137,7 +137,8 @@ async function testWebdavConnection() {
       </div>
       <div v-if="!draftCfg.backup.encrypted" class="callout warning" role="status">
         <div class="ct">
-          备份当前为明文：数据库、配置与附件会以可读 zip 落盘/上传。建议在「密钥管理」设置备份密码后开启加密。
+          备份当前为明文：数据库、配置与附件会以可读 zip
+          落盘/上传。建议在「密钥管理」设置备份密码后开启加密。
         </div>
       </div>
       <div class="field">
@@ -212,8 +213,8 @@ async function testWebdavConnection() {
             </button>
           </div>
           <div class="desc">
-            密码只存当前凭据后端（服务端为 `config/secrets.json` 0600）：在「密钥管理」页输入
-            WebDAV 密码后点这里落库。
+            密码只存当前凭据后端（服务端为 `config/secrets.json` 0600）：在「密钥管理」页输入 WebDAV
+            密码后点这里落库。
           </div>
           <div
             v-if="draftCfg.backup.webdav.enabled && !draftCfg.backup.webdav.passwordSet"

@@ -57,9 +57,11 @@ describe("弹层与页签的可及性", () => {
     expect(dialog).toContain("lastFocused");
   });
 
-  it("页签有导航语义；窄屏命中区不小于 44px", () => {
-    expect(topBar).toContain('aria-label="主导航"');
+  it("页签有导航语义；窄屏命中区不小于 44px，并有横向滚动提示", () => {
+    expect(topBar).toContain('aria-label="主导航');
+    expect(topBar).toContain("可横向滚动");
     expect(base).toMatch(/\.tab \{[\s\S]{0,240}(min-)?height: var\(--tap-min\)/);
+    expect(base).toMatch(/@media \(max-width: 767px\)[\s\S]*\.tabstrip[\s\S]*mask-image/);
   });
 
   it("输入字号走 16px 令牌（iOS 聚焦不自动放大）", () => {

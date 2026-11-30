@@ -142,14 +142,22 @@ function finish() {
         </div>
 
         <!-- ===== 选择 / 预演态 ===== -->
-        <div v-else class="dialog-body">
+        <div
+          v-else
+          class="dialog-body"
+          id="ledger-panel"
+          role="tabpanel"
+          :aria-labelledby="`ledger-tab-${kind}`"
+        >
           <div class="segmented" role="tablist" aria-label="清单类型">
             <button
               v-for="k in KINDS"
               :key="k.value"
+              :id="`ledger-tab-${k.value}`"
               class="seg-item"
               role="tab"
               :aria-selected="kind === k.value"
+              aria-controls="ledger-panel"
               :class="{ active: kind === k.value }"
               :disabled="!!busy"
               @click="setKind(k.value)"

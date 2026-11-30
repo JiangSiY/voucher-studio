@@ -402,3 +402,11 @@ const recentRows = computed(() =>
     </section>
   </div>
 </template>
+
+<style scoped>
+/* M11：待办动作的命中区不能靠 UA 默认（约 23px）。 */
+.wb-todo-action {
+  min-height: var(--control-h-md);
+  padding: 0 var(--s-3);
+}
+</style>

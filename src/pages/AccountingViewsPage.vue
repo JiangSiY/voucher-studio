@@ -323,6 +323,7 @@ onMounted(() => {
 
 <template>
   <div class="page page--wide av">
+    <h1 class="sr-only">核算</h1>
     <header class="av-toolbar">
       <div class="av-heading">
         <h2 class="av-title">核算</h2>
@@ -354,11 +355,13 @@ onMounted(() => {
       <button
         v-for="t in TABS"
         :key="t.key"
+        :id="`av-tab-${t.key}`"
         class="av-tab"
         :class="{ 'is-active': tab === t.key }"
         type="button"
         role="tab"
         :aria-selected="tab === t.key"
+        :aria-controls="`av-panel-${t.key}`"
         @click="tab = t.key"
       >
         {{ t.label }}
@@ -367,7 +370,13 @@ onMounted(() => {
 
     <p class="av-tabhint">{{ activeTab.hint }}</p>
 
-    <section class="data-panel av-panel" :aria-label="activeTab.label">
+    <section
+      class="data-panel av-panel"
+      role="tabpanel"
+      :id="`av-panel-${tab}`"
+      :aria-labelledby="`av-tab-${tab}`"
+      :aria-label="activeTab.label"
+    >
       <div class="av-filters">
         <input
           v-model="keyword"

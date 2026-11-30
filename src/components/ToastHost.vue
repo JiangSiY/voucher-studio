@@ -38,7 +38,7 @@ function runAction(t: ToastItem) {
       </button>
       <button
         class="btn-icon"
-        style="width: var(--control-h-xs); height: var(--control-h-xs)"
+        style="width: var(--control-h-sm); height: var(--control-h-sm)"
         aria-label="关闭"
         @click="store.dismiss(t.id)"
       >

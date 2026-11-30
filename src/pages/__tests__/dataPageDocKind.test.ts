@@ -143,7 +143,7 @@ function lastQuery() {
 
 /** 表头文本（去掉必填星标，只留列名） */
 function headers(wrapper: Awaited<ReturnType<typeof mountPage>>): string[] {
-  return wrapper.findAll("th[data-col]").map((th) => th.text().replace("*", ""));
+  return wrapper.findAll("th[data-col]").map((th) => th.text().replace(/[*▲▼]/g, ""));
 }
 
 /**
@@ -268,7 +268,7 @@ describe("doc_kind 筛选走服务端", () => {
     expect(viewChips.length).toBe(7);
     const kindChips = wrapper.findAll("[data-kind-chips] .chip").map((c) => c.text());
     expect(kindChips).toEqual([
-      "全部类",
+      "全部类型",
       "应收",
       "应付",
       "电费",

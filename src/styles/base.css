@@ -1260,10 +1260,10 @@ select.input {
 
 /* ===== Toast 通知 ===== */
 .toast-host {
-  /* 规范 §1.5：通知条在**右上角**（原实现是右下角，与规范不符——2026-10-16 按规范改正）。
-     右下角现在归任务中心浮层（`.task-center`，z-index 900 < 1000），两者不抢角。 */
+  /* 工作台规范 §5：通知条在**右上角、顶栏下方**——避免盖住页头标题与主按钮。
+     右下角仍归任务中心浮层（`.task-center`，z-index 900 < 1000），两者不抢角。 */
   position: fixed;
-  top: var(--s-5);
+  top: calc(var(--topbar-h) + var(--s-3));
   right: var(--s-5);
   z-index: 1000;
   display: flex;
@@ -2317,6 +2317,11 @@ select.input {
   max-width: none;
 }
 
+/* `.content > .page`（0,2,0）会压过 `.page--wide`（0,1,0）；数据页必须显式用满宽度。 */
+.content > .page--wide {
+  max-width: none;
+}
+
 .page-head {
   display: flex;
   align-items: flex-end;
@@ -2847,6 +2852,13 @@ select.input {
 
   .tabstrip {
     gap: 0;
+    scroll-snap-type: x proximity;
+    -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) calc(100% - 24px), transparent);
+  }
+
+  .tab {
+    scroll-snap-align: start;
   }
 
   .tab {

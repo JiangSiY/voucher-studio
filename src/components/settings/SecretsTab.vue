@@ -36,8 +36,9 @@ onMounted(async () => {
       <div class="callout info">
         <span class="ci"><FluentIcon name="lock" :size="18" /></span>
         <div class="ct">
-          <strong>密钥保存在系统凭据库</strong>（Windows 凭据管理器 / macOS
-          钥匙串），不写进任何文件—— 换电脑需要重新录入。
+          <strong>密钥保存在服务端当前凭据后端</strong>：`center-server` 用
+          `config/secrets.json`（0600），本机开发/测试可用系统钥匙串；不写进 `app.json`。
+          换机器或换后端需要重新录入。
         </div>
       </div>
       <div v-for="s in secrets" :key="s.alias" class="field settings-box">

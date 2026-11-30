@@ -267,11 +267,13 @@ const claimBody = computed(() => {
       <button
         v-for="d in DOMAINS"
         :key="d.key"
+        :id="`rec-tab-${d.key}`"
         class="rec-domain"
         :class="{ 'is-active': domain === d.key }"
         type="button"
         role="tab"
         :aria-selected="domain === d.key"
+        aria-controls="rec-panel"
         :data-domain="d.key"
         @click="domain = d.key"
       >
@@ -279,267 +281,276 @@ const claimBody = computed(() => {
       </button>
     </div>
 
-    <div class="rec-bar">
-      <span class="rec-path" :title="csvPath">
-        {{ fileName || "还没选文件（台账导出脚本产出的收款 / 付款 / 计提清单）" }}
-      </span>
-      <label class="rec-tolerance">
-        容差
-        <input v-model="tolerance" class="input" inputmode="decimal" aria-label="金额容差（元）" />
-        元
-      </label>
-    </div>
-
-    <!-- 补号区（只对单据 / 流水两域有意义；凭证域的编号由凭证自己带） -->
-    <section v-if="isRecon" class="wb-card rec-claim" data-claim>
-      <div class="rec-claim-head">
-        <h2 class="rec-claim-title">补台账编号</h2>
-        <p class="rec-claim-sub">
-          从 WPS
-          台账回读的业务键里取编号，写到本域的「台账号」上。先预演（不写库）看会改多少条，再确认。
-        </p>
-      </div>
-      <div class="rec-claim-ops">
-        <button
-          class="btn"
-          type="button"
-          :disabled="claiming"
-          data-claim-preview
-          @click="previewClaim"
-        >
-          <span>{{ claiming ? "处理中…" : "先预演" }}</span>
-        </button>
-        <button
-          class="btn btn-primary"
-          type="button"
-          :disabled="claiming || !claimPreview"
-          data-claim-confirm
-          :title="claimPreview ? '' : '先预演，看清会改多少条再确认'"
-          @click="askClaim"
-        >
-          <span>确认认领</span>
-        </button>
-        <span
-          v-if="claimPreview && claimPreview.conflicts.length"
-          class="rec-claim-warn"
-          data-claim-warn
-        >
-          有 {{ claimPreview.conflicts.length }} 条冲突不会被覆盖，先看列表
+    <div id="rec-panel" role="tabpanel" :aria-labelledby="`rec-tab-${domain}`">
+      <div class="rec-bar">
+        <span class="rec-path" :title="csvPath">
+          {{ fileName || "还没选文件（台账导出脚本产出的收款 / 付款 / 计提清单）" }}
         </span>
-        <span v-else-if="!claimPreview" class="rec-claim-hint">没预演之前，「确认认领」不可点</span>
+        <label class="rec-tolerance">
+          容差
+          <input
+            v-model="tolerance"
+            class="input"
+            inputmode="decimal"
+            aria-label="金额容差（元）"
+          />
+          元
+        </label>
       </div>
 
-      <template v-if="claimPreview || claimResult">
-        <p class="rec-claim-tag" data-claim-tag>
-          {{ claimResult ? "已确认认领（本次已写库）" : "预演结果（未写库）" }}
-        </p>
-        <div class="rec-claim-stats">
-          <div class="rec-stat">
-            <span class="rec-stat-label">可写 / 已写</span>
-            <strong class="rec-stat-value" data-claim-claimed>
-              {{ (claimResult ?? claimPreview)?.claimed ?? 0 }}
-            </strong>
-          </div>
-          <div class="rec-stat">
-            <span class="rec-stat-label">已有同号跳过</span>
-            <strong class="rec-stat-value" data-claim-skipped>
-              {{ (claimResult ?? claimPreview)?.skippedExisting ?? 0 }}
-            </strong>
-          </div>
-          <div class="rec-stat">
-            <span class="rec-stat-label">无可用索引</span>
-            <strong class="rec-stat-value" data-claim-noindex>
-              {{ (claimResult ?? claimPreview)?.noIndex ?? 0 }}
-            </strong>
-          </div>
+      <!-- 补号区（只对单据 / 流水两域有意义；凭证域的编号由凭证自己带） -->
+      <section v-if="isRecon" class="wb-card rec-claim" data-claim>
+        <div class="rec-claim-head">
+          <h2 class="rec-claim-title">补台账编号</h2>
+          <p class="rec-claim-sub">
+            从 WPS
+            台账回读的业务键里取编号，写到本域的「台账号」上。先预演（不写库）看会改多少条，再确认。
+          </p>
         </div>
-        <ul
-          v-if="(claimResult ?? claimPreview)?.conflicts.length"
-          class="rec-conflicts"
-          data-claim-conflicts
-        >
-          <li
-            v-for="c in (claimResult ?? claimPreview)?.conflicts"
-            :key="c.id"
-            class="rec-conflict"
+        <div class="rec-claim-ops">
+          <button
+            class="btn"
+            type="button"
+            :disabled="claiming"
+            data-claim-preview
+            @click="previewClaim"
           >
-            <span class="rec-mono">{{ c.id }}</span>
-            <span>{{ c.reason }}</span>
-            <span class="rec-conflict-noise">
-              现有 {{ c.current || "—" }} → 目标 {{ c.target }}
-              <template v-if="c.holder">（被 {{ c.holder }} 占用）</template>
-            </span>
-          </li>
-        </ul>
-      </template>
-    </section>
-
-    <template v-if="isVoucher && report">
-      <section class="rec-stats" aria-label="比对摘要">
-        <div v-for="s in stats" :key="s.label" class="rec-stat" :class="s.tone">
-          <span class="rec-stat-label">{{ s.label }}</span>
-          <strong class="rec-stat-value">{{ s.value }}</strong>
+            <span>{{ claiming ? "处理中…" : "先预演" }}</span>
+          </button>
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="claiming || !claimPreview"
+            data-claim-confirm
+            :title="claimPreview ? '' : '先预演，看清会改多少条再确认'"
+            @click="askClaim"
+          >
+            <span>确认认领</span>
+          </button>
+          <span
+            v-if="claimPreview && claimPreview.conflicts.length"
+            class="rec-claim-warn"
+            data-claim-warn
+          >
+            有 {{ claimPreview.conflicts.length }} 条冲突不会被覆盖，先看列表
+          </span>
+          <span v-else-if="!claimPreview" class="rec-claim-hint"
+            >没预演之前，「确认认领」不可点</span
+          >
         </div>
+
+        <template v-if="claimPreview || claimResult">
+          <p class="rec-claim-tag" data-claim-tag>
+            {{ claimResult ? "已确认认领（本次已写库）" : "预演结果（未写库）" }}
+          </p>
+          <div class="rec-claim-stats">
+            <div class="rec-stat">
+              <span class="rec-stat-label">可写 / 已写</span>
+              <strong class="rec-stat-value" data-claim-claimed>
+                {{ (claimResult ?? claimPreview)?.claimed ?? 0 }}
+              </strong>
+            </div>
+            <div class="rec-stat">
+              <span class="rec-stat-label">已有同号跳过</span>
+              <strong class="rec-stat-value" data-claim-skipped>
+                {{ (claimResult ?? claimPreview)?.skippedExisting ?? 0 }}
+              </strong>
+            </div>
+            <div class="rec-stat">
+              <span class="rec-stat-label">无可用索引</span>
+              <strong class="rec-stat-value" data-claim-noindex>
+                {{ (claimResult ?? claimPreview)?.noIndex ?? 0 }}
+              </strong>
+            </div>
+          </div>
+          <ul
+            v-if="(claimResult ?? claimPreview)?.conflicts.length"
+            class="rec-conflicts"
+            data-claim-conflicts
+          >
+            <li
+              v-for="c in (claimResult ?? claimPreview)?.conflicts"
+              :key="c.id"
+              class="rec-conflict"
+            >
+              <span class="rec-mono">{{ c.id }}</span>
+              <span>{{ c.reason }}</span>
+              <span class="rec-conflict-noise">
+                现有 {{ c.current || "—" }} → 目标 {{ c.target }}
+                <template v-if="c.holder">（被 {{ c.holder }} 占用）</template>
+              </span>
+            </li>
+          </ul>
+        </template>
       </section>
 
-      <section class="data-panel">
-        <div class="data-toolbar">
-          <div class="data-chips">
-            <span class="chip is-active">差异 {{ report.issues.length }}</span>
-            <span class="chip">容差 {{ (report.toleranceCents / 100).toFixed(2) }} 元</span>
-            <span class="chip">{{ report.checkedAt.replace("T", " ").slice(0, 16) }}</span>
+      <template v-if="isVoucher && report">
+        <section class="rec-stats" aria-label="比对摘要">
+          <div v-for="s in stats" :key="s.label" class="rec-stat" :class="s.tone">
+            <span class="rec-stat-label">{{ s.label }}</span>
+            <strong class="rec-stat-value">{{ s.value }}</strong>
           </div>
-          <div class="data-actions">
-            <button class="btn" type="button" :disabled="exporting" @click="exportDiff">
-              <FluentIcon name="download" :size="14" />
-              <span>{{ exporting ? "导出中…" : "导出差异" }}</span>
-            </button>
+        </section>
+
+        <section class="data-panel">
+          <div class="data-toolbar">
+            <div class="data-chips">
+              <span class="chip is-active">差异 {{ report.issues.length }}</span>
+              <span class="chip">容差 {{ (report.toleranceCents / 100).toFixed(2) }} 元</span>
+              <span class="chip">{{ report.checkedAt.replace("T", " ").slice(0, 16) }}</span>
+            </div>
+            <div class="data-actions">
+              <button class="btn" type="button" :disabled="exporting" @click="exportDiff">
+                <FluentIcon name="download" :size="14" />
+                <span>{{ exporting ? "导出中…" : "导出差异" }}</span>
+              </button>
+            </div>
           </div>
-        </div>
-        <div v-if="report.issues.length" class="rec-table-wrap">
-          <table class="data-table rec-table">
-            <thead>
-              <tr>
-                <th scope="col">差异类型</th>
-                <th scope="col">台账编号</th>
-                <th scope="col">凭证号</th>
-                <th scope="col">台账日期</th>
-                <th scope="col">凭证日期</th>
-                <th scope="col" class="data-amount">台账金额</th>
-                <th scope="col" class="data-amount">凭证金额</th>
-                <th scope="col">说明</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(i, idx) in report.issues" :key="idx" class="data-row">
-                <td>
-                  <span
-                    class="data-status"
-                    :data-status="i.kind === 'orphan_voucher' ? 'archived' : 'draft'"
-                  >
-                    {{ KIND_LABEL[i.kind] ?? i.kind }}
-                  </span>
-                </td>
-                <td class="rec-mono">{{ i.ledgerRef || "—" }}</td>
-                <td class="rec-mono">{{ i.voucherNo || "—" }}</td>
-                <td>{{ i.ledgerDate || "—" }}</td>
-                <td>{{ i.voucherDate || "—" }}</td>
-                <td class="data-amount">{{ fmtMoney(i.ledgerAmountCents) }}</td>
-                <td class="data-amount">{{ fmtMoney(i.voucherAmountCents) }}</td>
-                <td class="rec-message">{{ i.message }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-else class="wb-empty rec-empty">
-          两边完全对得上：{{ report.rows }} 行台账记录都有对应条目，金额、日期、对方一致。
+          <div v-if="report.issues.length" class="rec-table-wrap">
+            <table class="data-table rec-table">
+              <thead>
+                <tr>
+                  <th scope="col">差异类型</th>
+                  <th scope="col">台账编号</th>
+                  <th scope="col">凭证号</th>
+                  <th scope="col">台账日期</th>
+                  <th scope="col">凭证日期</th>
+                  <th scope="col" class="data-amount">台账金额</th>
+                  <th scope="col" class="data-amount">凭证金额</th>
+                  <th scope="col">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(i, idx) in report.issues" :key="idx" class="data-row">
+                  <td>
+                    <span
+                      class="data-status"
+                      :data-status="i.kind === 'orphan_voucher' ? 'archived' : 'draft'"
+                    >
+                      {{ KIND_LABEL[i.kind] ?? i.kind }}
+                    </span>
+                  </td>
+                  <td class="rec-mono">{{ i.ledgerRef || "—" }}</td>
+                  <td class="rec-mono">{{ i.voucherNo || "—" }}</td>
+                  <td>{{ i.ledgerDate || "—" }}</td>
+                  <td>{{ i.voucherDate || "—" }}</td>
+                  <td class="data-amount">{{ fmtMoney(i.ledgerAmountCents) }}</td>
+                  <td class="data-amount">{{ fmtMoney(i.voucherAmountCents) }}</td>
+                  <td class="rec-message">{{ i.message }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="wb-empty rec-empty">
+            两边完全对得上：{{ report.rows }} 行台账记录都有对应条目，金额、日期、对方一致。
+          </p>
+        </section>
+      </template>
+
+      <template v-else-if="isRecon && recon">
+        <!-- 本次范围：后端原话，一字不改。这段决定用户怎么读「红」 -->
+        <p v-if="recon.scopeNote" class="rec-scope" data-recon-scope>{{ recon.scopeNote }}</p>
+
+        <section class="rec-colors" aria-label="四色计数">
+          <button
+            v-for="c in colorCards"
+            :key="c.key"
+            class="rec-color"
+            :class="[`is-${c.key}`, { 'is-active': c.active }]"
+            type="button"
+            :data-color="c.key"
+            :aria-pressed="c.active"
+            @click="toggleColor(c.key)"
+          >
+            <span class="rec-color-label">{{ c.label }}</span>
+            <strong class="rec-color-value">{{ c.count }}</strong>
+          </button>
+        </section>
+        <p class="rec-gray-note">灰：缺编号或编号重复，无法比对。</p>
+
+        <section class="data-panel">
+          <div class="data-toolbar">
+            <div class="data-chips">
+              <span class="chip is-active"
+                >台账 {{ recon.rows }} 行 · 明细 {{ reconRows.length }}</span
+              >
+              <span class="chip">容差 {{ (recon.toleranceCents / 100).toFixed(2) }} 元</span>
+              <span class="chip">{{ recon.checkedAt.replace("T", " ").slice(0, 16) }}</span>
+              <button
+                v-if="colorFilter"
+                class="chip"
+                type="button"
+                data-color-clear
+                @click="colorFilter = ''"
+              >
+                显示全部
+              </button>
+            </div>
+          </div>
+          <div v-if="reconRows.length" class="rec-table-wrap">
+            <table class="data-table rec-table" data-recon-table>
+              <thead>
+                <tr>
+                  <th scope="col">颜色</th>
+                  <th scope="col">台账编号</th>
+                  <th scope="col">台账日期</th>
+                  <th scope="col" class="data-amount">台账金额</th>
+                  <th scope="col">软件单据号</th>
+                  <th scope="col" class="data-amount">软件金额</th>
+                  <th scope="col" class="data-amount">未结差</th>
+                  <th scope="col">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(i, idx) in reconRows"
+                  :key="`${i.reason}-${i.ledgerRef ?? idx}`"
+                  class="data-row"
+                  :data-row-color="i.color"
+                >
+                  <td>
+                    <span class="rec-dot" :class="`is-${i.color}`" :data-color="i.color">
+                      {{ COLOR_SHORT[i.color] ?? i.color }}
+                    </span>
+                  </td>
+                  <td class="rec-mono">{{ i.ledgerRef || "—" }}</td>
+                  <td>{{ i.ledgerDate || "—" }}</td>
+                  <td class="data-amount">{{ fmtMoney(i.ledgerAmountCents) }}</td>
+                  <td class="rec-mono">{{ i.docNo || "—" }}</td>
+                  <td class="data-amount">{{ fmtMoney(i.docAmountCents) }}</td>
+                  <td class="data-amount">{{ fmtMoney(i.unsettledGapCents) }}</td>
+                  <td class="rec-message">
+                    {{ i.message }}
+                    <button
+                      v-if="i.color === 'red' && i.voucherNo"
+                      class="rec-link"
+                      type="button"
+                      :data-voucher="i.voucherNo"
+                      @click="openVoucher(i.voucherNo)"
+                    >
+                      看凭证 {{ i.voucherNo }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="wb-empty rec-empty">这一色下没有行。点「显示全部」看完整明细。</p>
+        </section>
+      </template>
+
+      <section v-else class="wb-card">
+        <p class="wb-empty">
+          {{
+            checking
+              ? "正在比对…"
+              : isRecon
+                ? "还没有比对。先选择一份该域的台账 CSV（3 单据 / 4 资金流水），再点「重新比对」。"
+                : "还没有比对。先选择一份台账 CSV，再点「重新比对」。"
+          }}
         </p>
       </section>
-    </template>
-
-    <template v-else-if="isRecon && recon">
-      <!-- 本次范围：后端原话，一字不改。这段决定用户怎么读「红」 -->
-      <p v-if="recon.scopeNote" class="rec-scope" data-recon-scope>{{ recon.scopeNote }}</p>
-
-      <section class="rec-colors" aria-label="四色计数">
-        <button
-          v-for="c in colorCards"
-          :key="c.key"
-          class="rec-color"
-          :class="[`is-${c.key}`, { 'is-active': c.active }]"
-          type="button"
-          :data-color="c.key"
-          :aria-pressed="c.active"
-          @click="toggleColor(c.key)"
-        >
-          <span class="rec-color-label">{{ c.label }}</span>
-          <strong class="rec-color-value">{{ c.count }}</strong>
-        </button>
-      </section>
-      <p class="rec-gray-note">灰：缺编号或编号重复，无法比对。</p>
-
-      <section class="data-panel">
-        <div class="data-toolbar">
-          <div class="data-chips">
-            <span class="chip is-active"
-              >台账 {{ recon.rows }} 行 · 明细 {{ reconRows.length }}</span
-            >
-            <span class="chip">容差 {{ (recon.toleranceCents / 100).toFixed(2) }} 元</span>
-            <span class="chip">{{ recon.checkedAt.replace("T", " ").slice(0, 16) }}</span>
-            <button
-              v-if="colorFilter"
-              class="chip"
-              type="button"
-              data-color-clear
-              @click="colorFilter = ''"
-            >
-              显示全部
-            </button>
-          </div>
-        </div>
-        <div v-if="reconRows.length" class="rec-table-wrap">
-          <table class="data-table rec-table" data-recon-table>
-            <thead>
-              <tr>
-                <th scope="col">颜色</th>
-                <th scope="col">台账编号</th>
-                <th scope="col">台账日期</th>
-                <th scope="col" class="data-amount">台账金额</th>
-                <th scope="col">软件单据号</th>
-                <th scope="col" class="data-amount">软件金额</th>
-                <th scope="col" class="data-amount">未结差</th>
-                <th scope="col">说明</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(i, idx) in reconRows"
-                :key="`${i.reason}-${i.ledgerRef ?? idx}`"
-                class="data-row"
-                :data-row-color="i.color"
-              >
-                <td>
-                  <span class="rec-dot" :class="`is-${i.color}`" :data-color="i.color">
-                    {{ COLOR_SHORT[i.color] ?? i.color }}
-                  </span>
-                </td>
-                <td class="rec-mono">{{ i.ledgerRef || "—" }}</td>
-                <td>{{ i.ledgerDate || "—" }}</td>
-                <td class="data-amount">{{ fmtMoney(i.ledgerAmountCents) }}</td>
-                <td class="rec-mono">{{ i.docNo || "—" }}</td>
-                <td class="data-amount">{{ fmtMoney(i.docAmountCents) }}</td>
-                <td class="data-amount">{{ fmtMoney(i.unsettledGapCents) }}</td>
-                <td class="rec-message">
-                  {{ i.message }}
-                  <button
-                    v-if="i.color === 'red' && i.voucherNo"
-                    class="rec-link"
-                    type="button"
-                    :data-voucher="i.voucherNo"
-                    @click="openVoucher(i.voucherNo)"
-                  >
-                    看凭证 {{ i.voucherNo }}
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-else class="wb-empty rec-empty">这一色下没有行。点「显示全部」看完整明细。</p>
-      </section>
-    </template>
-
-    <section v-else class="wb-card">
-      <p class="wb-empty">
-        {{
-          checking
-            ? "正在比对…"
-            : isRecon
-              ? "还没有比对。先选择一份该域的台账 CSV（3 单据 / 4 资金流水），再点「重新比对」。"
-              : "还没有比对。先选择一份台账 CSV，再点「重新比对」。"
-        }}
-      </p>
-    </section>
+    </div>
 
     <ConfirmDialog
       :visible="confirmOpen"
