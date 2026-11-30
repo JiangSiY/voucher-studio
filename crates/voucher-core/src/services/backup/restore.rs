@@ -26,25 +26,68 @@ pub struct RestoreSummary {
 
 /// 逐文件校验 zip 内 sha256（v2 备份）。返回 (文件数, 是否全部通过)。
 /// v1 备份（无 checksums）返回 (0, false)。
+/// 解压上限（M10）：防 zip 炸弹。生产库/附件包远小于这些值；超限整份拒绝。
+const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+
+/// 读取一个 zip entry，声明大小与真实解压大小都不得超过 `cap`。
+fn read_entry_limited<R: Read>(
+    entry: &mut R,
+    declared: u64,
+    cap: u64,
+    name: &str,
+) -> Result<Vec<u8>> {
+    if declared > cap {
+        return Err(CoreError::Invalid(format!(
+            "备份条目 {name} 解压后 {declared} 字节，超过上限 {cap} 字节，已拒绝恢复"
+        )));
+    }
+    let mut buf = Vec::with_capacity(declared.min(1024 * 1024) as usize);
+    let read = entry.take(cap.saturating_add(1)).read_to_end(&mut buf)? as u64;
+    if read > cap {
+        return Err(CoreError::Invalid(format!(
+            "备份条目 {name} 实际解压超过上限 {cap} 字节，已拒绝恢复"
+        )));
+    }
+    Ok(buf)
+}
+
 fn verify_checksums(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<(usize, bool)> {
     let manifest = {
         let mut entry = zip.by_name(MANIFEST_FILE)?;
-        let mut buf = String::new();
-        entry.read_to_string(&mut buf)?;
-        serde_json::from_str::<Manifest>(&buf)?
+        let declared = entry.size();
+        let buf = read_entry_limited(&mut entry, declared, MAX_MANIFEST_BYTES, MANIFEST_FILE)?;
+        let text = String::from_utf8(buf)
+            .map_err(|_| CoreError::Invalid("manifest.json 不是 UTF-8".into()))?;
+        serde_json::from_str::<Manifest>(&text)?
     };
     if manifest.checksums.is_empty() {
         return Ok((0, false));
     }
+    if manifest.checksums.len() > MAX_ENTRIES {
+        return Err(CoreError::Invalid(format!(
+            "备份条目数 {} 超过上限 {MAX_ENTRIES}，已拒绝恢复",
+            manifest.checksums.len()
+        )));
+    }
     let mut ok = true;
     let mut count = 0usize;
+    let mut total: u64 = 0;
     for (name, expect) in &manifest.checksums {
         let Ok(mut entry) = zip.by_name(name) else {
             ok = false;
             continue;
         };
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
+        let declared = entry.size();
+        total = total.saturating_add(declared);
+        if total > MAX_TOTAL_BYTES {
+            return Err(CoreError::Invalid(format!(
+                "备份解压总量超过上限 {MAX_TOTAL_BYTES} 字节，已拒绝恢复"
+            )));
+        }
+        let buf = read_entry_limited(&mut entry, declared, MAX_ENTRY_BYTES, name)?;
         count += 1;
         if sha256_hex(&buf) != *expect {
             ok = false;
@@ -67,9 +110,11 @@ pub(super) fn inspect_backup_impl(zip_path: &Path) -> Result<RestoreSummary> {
         let mut entry = zip.by_name(MANIFEST_FILE).map_err(|_| {
             CoreError::Invalid("不是有效的 Voucher Studio 备份（缺 manifest.json）".into())
         })?;
-        let mut buf = String::new();
-        entry.read_to_string(&mut buf)?;
-        let m: Manifest = serde_json::from_str(&buf)?;
+        let declared = entry.size();
+        let buf = read_entry_limited(&mut entry, declared, MAX_MANIFEST_BYTES, MANIFEST_FILE)?;
+        let text = String::from_utf8(buf)
+            .map_err(|_| CoreError::Invalid("manifest.json 不是 UTF-8".into()))?;
+        let m: Manifest = serde_json::from_str(&text)?;
         if m.format != BACKUP_FORMAT {
             return Err(CoreError::Invalid(
                 "备份格式不识别（可能来自其他软件）".into(),
@@ -188,6 +233,12 @@ pub(super) fn restore_backup_impl(zip_path: &Path, target_dir: &Path) -> Result<
 
     let file = std::fs::File::open(zip_path)?;
     let mut zip = zip::ZipArchive::new(file)?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(CoreError::Invalid(format!(
+            "备份条目数 {} 超过上限 {MAX_ENTRIES}，已拒绝恢复",
+            zip.len()
+        )));
+    }
     let checksums = read_manifest(zip_path)
         .map(|m| m.checksums)
         .unwrap_or_default();
@@ -211,6 +262,7 @@ pub(super) fn restore_backup_impl(zip_path: &Path, target_dir: &Path) -> Result<
 
     // 附件（v2 起）：释放为 attachments/ 树
     let mut attachments_extracted: u32 = 0;
+    let mut extracted_total: u64 = 0;
     for i in 0..zip.len() {
         let name = {
             let entry = zip.by_index(i)?;
@@ -222,6 +274,13 @@ pub(super) fn restore_backup_impl(zip_path: &Path, target_dir: &Path) -> Result<
             // 或含 `..` 路径段的条目一律拒绝恢复，而不是静默跳过。
             let rel = name.strip_prefix(ATTACHMENTS_PREFIX).unwrap_or("");
             let rel = ensure_safe_rel_entry(&name, rel)?;
+            let declared = zip.by_name(&name)?.size();
+            extracted_total = extracted_total.saturating_add(declared);
+            if extracted_total > MAX_TOTAL_BYTES {
+                return Err(CoreError::Invalid(format!(
+                    "备份解压总量超过上限 {MAX_TOTAL_BYTES} 字节，已拒绝恢复"
+                )));
+            }
             let target = target_dir.join("attachments").join(&rel);
             extract_verified(&mut zip, &name, &target, &checksums)?;
             attachments_extracted += 1;
@@ -246,8 +305,8 @@ fn extract_verified<R: Read + std::io::Seek>(
     checksums: &HashMap<String, String>,
 ) -> Result<()> {
     let mut entry = zip.by_name(name)?;
-    let mut buf = Vec::new();
-    entry.read_to_end(&mut buf)?;
+    let declared = entry.size();
+    let buf = read_entry_limited(&mut entry, declared, MAX_ENTRY_BYTES, name)?;
 
     if let Some(expect) = checksums.get(name) {
         if sha256_hex(&buf) != *expect {
@@ -300,6 +359,17 @@ fn ensure_safe_rel_entry(full_name: &str, rel: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_limit_rejects_declared_and_actual_oversize() {
+        let mut c = std::io::Cursor::new(vec![0u8; 11]);
+        assert!(read_entry_limited(&mut c, 11, 10, "x").is_err());
+        // 中央目录声明 1 字节、实际 11 字节：也要按实际读出的字节拒绝
+        let mut c = std::io::Cursor::new(vec![0u8; 11]);
+        assert!(read_entry_limited(&mut c, 1, 10, "x").is_err());
+        let mut c = std::io::Cursor::new(vec![0u8; 10]);
+        assert_eq!(read_entry_limited(&mut c, 10, 10, "x").unwrap().len(), 10);
+    }
 
     #[test]
     fn safe_rel_allows_normal_relative_paths() {

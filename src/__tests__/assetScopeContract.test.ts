@@ -35,6 +35,10 @@ describe("资源服务边界 ↔ 附件目录形态（纯 Web）", () => {
     // 守的具体实现：越界判定函数必须存在，且 /api/asset 走它
     expect(filesSrc).toContain("pub fn resolve_in_data_dir");
     expect(filesSrc).toMatch(/fn resolve_in_data_dir\([\s\S]*?starts_with/);
+    // M5：数据目录内还要再收一层白名单，config/db 不得被资源接口读走
+    expect(filesSrc).toContain("pub enum DataScope");
+    expect(filesSrc).toMatch(/DataScope::Asset[\s\S]*attachments[\s\S]*exports/);
+    expect(filesSrc).toMatch(/DataScope::Download[\s\S]*backups[\s\S]*temp/);
     // 两条路径型接口在路由表里都必须存在（否则「走守卫」这件事无从谈起）
     expect(httpSrc).toContain('"/api/asset"');
     expect(httpSrc).toContain('"/api/download"');

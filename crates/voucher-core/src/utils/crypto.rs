@@ -53,6 +53,14 @@ impl SecretStore {
         }
     }
 
+    /// 当前后端的人类可读标签（启动日志/设置页展示；不含密钥）。
+    pub fn backend_label(&self) -> String {
+        match &self.file {
+            Some(p) => format!("文件 {}", p.display()),
+            None => "系统钥匙串".into(),
+        }
+    }
+
     fn entry(&self, account: &str) -> Result<Entry> {
         Entry::new(&self.service, account).map_err(CoreError::Keyring)
     }

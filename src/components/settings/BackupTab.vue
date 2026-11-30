@@ -135,6 +135,11 @@ async function testWebdavConnection() {
           <span class="slider"></span>
         </label>
       </div>
+      <div v-if="!draftCfg.backup.encrypted" class="callout warning" role="status">
+        <div class="ct">
+          备份当前为明文：数据库、配置与附件会以可读 zip 落盘/上传。建议在「密钥管理」设置备份密码后开启加密。
+        </div>
+      </div>
       <div class="field">
         <label>分层保留（日 / 周 / 月）</label>
         <div class="settings-inline">
@@ -198,7 +203,7 @@ async function testWebdavConnection() {
           <label>密码</label>
           <div class="settings-inline">
             <input
-              :value="draftCfg.backup.webdav.passwordSet ? '••••••••（已保存在系统凭据库）' : ''"
+              :value="draftCfg.backup.webdav.passwordSet ? '••••••••（已保存在当前凭据后端）' : ''"
               class="input settings-grow"
               disabled
             />
@@ -206,7 +211,19 @@ async function testWebdavConnection() {
               {{ draftCfg.backup.webdav.passwordSet ? "修改" : "设置" }}密码
             </button>
           </div>
-          <div class="desc">密码只存系统凭据库：在「密钥管理」页输入 WebDAV 密码后点这里落库。</div>
+          <div class="desc">
+            密码只存当前凭据后端（服务端为 `config/secrets.json` 0600）：在「密钥管理」页输入
+            WebDAV 密码后点这里落库。
+          </div>
+          <div
+            v-if="draftCfg.backup.webdav.enabled && !draftCfg.backup.webdav.passwordSet"
+            class="callout warning"
+            role="status"
+          >
+            <div class="ct">
+              当前凭据后端没有 WebDAV 密码：云端备份会失败。请先到「密钥管理」重新录入密码。
+            </div>
+          </div>
         </div>
         <div class="field">
           <label>远端保留份数</label>
