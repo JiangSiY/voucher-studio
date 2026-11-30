@@ -31,6 +31,12 @@ use crate::{CoreError, Result};
 pub const RECEIVABLE_CODE: &str = "1122";
 /// 应付账款科目
 pub const PAYABLE_CODE: &str = "2202";
+
+/// 库存科目（原材料）。库存单（#117）按子类型与它互转：
+/// 采购入库 借 1403 / 贷 2202；领用出库、盘亏 借 成本分类 / 贷 1403；盘盈反向；
+/// 退货入库 = 采购入库的反向。科目带**项目**辅助核算（见 [`aux_uses_project`]）。
+pub const INVENTORY_CODE: &str = "1403";
+pub const INVENTORY_NAME: &str = "原材料";
 /// 未分类：不编科目。命中它的单据在投影时记 issue、整批不出凭证，
 /// 导出抄单纸时整批拒导（用户 2026-11-29 拍板：不替业务编科目）。
 pub const UNCLASSIFIED_BIZ_TYPE: &str = "未分类";
@@ -471,24 +477,14 @@ pub fn build_period(conn: &Connection, period: &str) -> Result<PeriodPlan> {
     if document_count(conn, &start, &end)? > 0 {
         plan.source = "单据".into();
         plan.excluded_vouchers = uncovered_voucher_count(conn, period)?;
-        // 库存单（stock）的核算未建模：不能静默丢掉，否则月结少记存货。
-        let stock: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM documents
-              WHERE direction = 'stock' AND doc_date >= ?1 AND doc_date < ?2",
-            params![start, end],
-            |r| r.get(0),
-        )?;
-        if stock > 0 {
-            plan.issues.push(format!(
-                "本月有 {stock} 张库存单据：库存核算尚未纳入抄单纸，请先确认如何处理"
-            ));
-        }
         let receipts = load_payment_rows(conn, "in", &start, &end)?;
         let payments = load_payment_rows(conn, "out", &start, &end)?;
         let accruals = load_document_rows(conn, &start, &end)?;
+        let stock = load_stock_rows(conn, &start, &end)?;
         build_document_receipts(conn, &mut plan, &receipts)?;
         build_document_payments(conn, &mut plan, &payments)?;
         build_document_accruals(conn, &mut plan, &accruals)?;
+        build_stock_accruals(conn, &mut plan, &stock)?;
     } else {
         plan.source = "凭证".into();
         let receipts = load_cash_rows(conn, period, DOC_TYPE_CASH_IN)?;
@@ -535,8 +531,12 @@ struct DocumentRow {
     doc_id: String,
     direction: String,
     biz_type: String,
+    /// 库存单的 5 个子类型（领用出库/采购入库/退货入库/盘亏/盘盈）；非库存单为空
+    sub_type: String,
     date: String,
     amount_cents: i64,
+    /// #117（2026-11-30 用户拍板「计提含调整额」）：计提净额 = amount_cents − adj_cents
+    adj_cents: i64,
     party_name: String,
     project_name: String,
 }
@@ -574,9 +574,10 @@ fn load_payment_rows(
 }
 
 fn load_document_rows(conn: &Connection, start: &str, end: &str) -> Result<Vec<DocumentRow>> {
-    // 只取应收/应付；库存单（stock）的核算未建模，P9 不入总账。
+    // 应收/应付进计提；库存单由 `build_stock_accruals` 按子类型单独编分录（#117）。
     let mut stmt = conn.prepare(
-        "SELECT d.id, d.direction, d.biz_type, d.doc_date, d.amount_cents,
+        "SELECT d.id, d.direction, d.biz_type, COALESCE(d.sub_type, ''), d.doc_date,
+                d.amount_cents, d.adj_cents,
                 COALESCE(pt.name, ''), COALESCE(pr.name, '')
            FROM documents d
            LEFT JOIN parties pt ON pt.code = d.party_code
@@ -590,10 +591,44 @@ fn load_document_rows(conn: &Connection, start: &str, end: &str) -> Result<Vec<D
             doc_id: r.get(0)?,
             direction: r.get(1)?,
             biz_type: r.get(2)?,
-            date: r.get(3)?,
-            amount_cents: r.get(4)?,
-            party_name: r.get(5)?,
-            project_name: r.get(6)?,
+            sub_type: r.get(3)?,
+            date: r.get(4)?,
+            amount_cents: r.get(5)?,
+            adj_cents: r.get(6)?,
+            party_name: r.get(7)?,
+            project_name: r.get(8)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn load_stock_rows(conn: &Connection, start: &str, end: &str) -> Result<Vec<DocumentRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.direction, d.biz_type, COALESCE(d.sub_type, ''), d.doc_date,
+                d.amount_cents, d.adj_cents,
+                COALESCE(pt.name, ''), COALESCE(pr.name, '')
+           FROM documents d
+           LEFT JOIN parties pt ON pt.code = d.party_code
+           LEFT JOIN projects pr ON pr.code = d.project_code
+          WHERE d.direction = 'stock'
+            AND d.doc_date >= ?1 AND d.doc_date < ?2
+          ORDER BY d.doc_date, d.id",
+    )?;
+    let rows = stmt.query_map(params![start, end], |r| {
+        Ok(DocumentRow {
+            doc_id: r.get(0)?,
+            direction: r.get(1)?,
+            biz_type: r.get(2)?,
+            sub_type: r.get(3)?,
+            date: r.get(4)?,
+            amount_cents: r.get(5)?,
+            adj_cents: r.get(6)?,
+            party_name: r.get(7)?,
+            project_name: r.get(8)?,
         })
     })?;
     let mut out = Vec::new();
@@ -908,8 +943,9 @@ fn build_document_accruals(
             .push(r);
     }
     for ((month, direction, biz_type), items) in groups {
-        let total: i64 = items.iter().map(|r| r.amount_cents).sum();
-        if total <= 0 {
+        // #117（2026-11-30 用户拍板）：计提按净额（amount − adj），与未结口径同向。
+        let total: i64 = items.iter().map(|r| r.amount_cents - r.adj_cents).sum();
+        if total == 0 {
             continue;
         }
         if biz_type == UNCLASSIFIED_BIZ_TYPE {
@@ -933,7 +969,7 @@ fn build_document_accruals(
             document_brief(&items)
         );
         let (accrual_code, accrual_name) = if receivable {
-            (String::new(), String::new())
+            (RECEIVABLE_CODE.to_string(), "应收账款".to_string())
         } else {
             accrual_credit(conn, &biz_type)?
         };
@@ -956,14 +992,22 @@ fn build_document_accruals(
             } else {
                 String::new()
             };
-            if receivable {
+            let net = d.amount_cents - d.adj_cents;
+            if net == 0 {
+                continue;
+            }
+            let cents = net.abs();
+            // 正常：应收＝借 1122 / 贷 分类；应付＝借 分类 / 贷 应付科目。
+            // 净额为负（红字冲回/折让超原额）：借贷互换，金额取绝对值。
+            let party_side_is_debit = receivable != (net < 0);
+            if party_side_is_debit {
                 add_amount(
                     &mut debit_map,
-                    RECEIVABLE_CODE,
-                    "应收账款",
+                    &accrual_code,
+                    &accrual_name,
                     &party,
                     "",
-                    d.amount_cents,
+                    cents,
                 );
                 add_amount(
                     &mut credit_map,
@@ -971,29 +1015,171 @@ fn build_document_accruals(
                     &cat_name,
                     &cat_aux,
                     project,
-                    d.amount_cents,
+                    cents,
                 );
             } else {
-                add_amount(
-                    &mut debit_map,
-                    &cat_code,
-                    &cat_name,
-                    &cat_aux,
-                    project,
-                    d.amount_cents,
-                );
                 add_amount(
                     &mut credit_map,
                     &accrual_code,
                     &accrual_name,
                     &party,
                     "",
-                    d.amount_cents,
+                    cents,
+                );
+                add_amount(
+                    &mut debit_map,
+                    &cat_code,
+                    &cat_name,
+                    &cat_aux,
+                    project,
+                    cents,
                 );
             }
         }
         let mut lines = lines_from_map(debit_map, &date, &summary, true, &refs);
         lines.extend(lines_from_map(credit_map, &date, &summary, false, &refs));
+        let debit_total: i64 = lines.iter().map(|l| l.debit_cents).sum();
+        let credit_total: i64 = lines.iter().map(|l| l.credit_cents).sum();
+        plan.accruals.push(EntryVoucher {
+            kind: "计提".into(),
+            entry_date: date,
+            summary,
+            lines,
+            debit_cents: debit_total,
+            credit_cents: credit_total,
+        });
+    }
+    Ok(())
+}
+
+/// 库存单（`direction = 'stock'`）的分录模型（#117，2026-11-30 用户拍板「建模」）。
+///
+/// 口径（写进模块注释与开发日志，改之前先看这里）：
+/// - 净额 = `amount − adj`；净额为负按红字处理（借贷互换、取绝对值）；
+/// - **采购入库**：借 `1403 原材料`（项目辅助）/ 贷 `2202 应付账款`（对方辅助）；
+/// - **退货入库**：采购入库的反向（借 2202 / 贷 1403）；
+/// - **领用出库 / 盘亏**：借 业务类型对应成本科目（项目辅助）/ 贷 1403；
+/// - **盘盈**：领用出库的反向（借 1403 / 贷 成本科目）；
+/// - 分录按（月份, 子类型）汇总成一张凭证；缺子类型、分类为「未分类」、
+///   分类无科目映射、成本科目需要项目却没有项目 → 记 issue 并跳过该行，不静默丢。
+fn build_stock_accruals(
+    conn: &Connection,
+    plan: &mut PeriodPlan,
+    rows: &[DocumentRow],
+) -> Result<()> {
+    let mut groups: BTreeMap<(String, String), Vec<&DocumentRow>> = BTreeMap::new();
+    for r in rows {
+        groups
+            .entry((month_of(&r.date), r.sub_type.trim().to_string()))
+            .or_default()
+            .push(r);
+    }
+    for ((month, sub_type), items) in groups {
+        if sub_type.is_empty() {
+            plan.issues.push(format!(
+                "{month} 有 {} 张库存单据缺少子类型（领用出库/采购入库/退货入库/盘亏/盘盈），无法编分录",
+                items.len()
+            ));
+            continue;
+        }
+        if !matches!(
+            sub_type.as_str(),
+            "采购入库" | "退货入库" | "领用出库" | "盘亏" | "盘盈"
+        ) {
+            plan.issues
+                .push(format!("库存子类型「{sub_type}」未建模，无法编分录"));
+            continue;
+        }
+        let total: i64 = items.iter().map(|d| d.amount_cents - d.adj_cents).sum();
+        if total == 0 {
+            continue;
+        }
+        let inbound = matches!(sub_type.as_str(), "采购入库" | "退货入库");
+        let mut debit_map: BTreeMap<(String, String), (String, i64, String)> = BTreeMap::new();
+        let mut credit_map: BTreeMap<(String, String), (String, i64, String)> = BTreeMap::new();
+        for d in &items {
+            let net = d.amount_cents - d.adj_cents;
+            if net == 0 {
+                continue;
+            }
+            let cents = net.abs();
+            let party = party_or_unknown(&d.party_name);
+            let project = d.project_name.trim();
+            // 入库类只动 1403/2202，不需要分类科目；出库类（领用/盘亏/盘盈）才按
+            // 业务类型映射成本科目（项目辅助），故分类与项目校验只对出库类生效。
+            let (cat_code, cat_name, cat_aux) = if inbound {
+                (String::new(), String::new(), String::new())
+            } else {
+                let biz_type = d.biz_type.trim();
+                if biz_type == UNCLASSIFIED_BIZ_TYPE {
+                    plan.issues.push(format!(
+                        "库存单据 {} 的分类是「{UNCLASSIFIED_BIZ_TYPE}」：未分类不编科目，请先指定业务类型",
+                        d.doc_id
+                    ));
+                    continue;
+                }
+                let Some((cat_code, cat_name)) = category_map(conn, biz_type)? else {
+                    plan.issues.push(format!(
+                        "库存单据 {} 的分类「{biz_type}」没有科目映射（设置 → 科目映射）",
+                        d.doc_id
+                    ));
+                    continue;
+                };
+                let cat_aux = if aux_uses_project(&cat_code) {
+                    project.to_string()
+                } else if aux_uses_party(&cat_code) {
+                    party.clone()
+                } else {
+                    String::new()
+                };
+                if aux_uses_project(&cat_code) && project.is_empty() {
+                    plan.issues.push(format!(
+                        "库存单据 {} 的分类「{biz_type}」对应科目 {cat_code} 需要项目辅助核算，但单据没有项目",
+                        d.doc_id
+                    ));
+                }
+                (cat_code, cat_name, cat_aux)
+            };
+            // 正常方向：采购入库 借 1403 / 贷 2202；领用出库、盘亏 借 成本 / 贷 1403。
+            // 退货入库、盘盈 为上述正常方向的反向；净额为负再整体互换。
+            let inventory_is_debit = match sub_type.as_str() {
+                "采购入库" => true,
+                "退货入库" => false,
+                "领用出库" | "盘亏" => false,
+                "盘盈" => true,
+                _ => unreachable!("子类型已在上方白名单内"),
+            } != (net < 0);
+            let (inv_map, other_map) = if inventory_is_debit {
+                (&mut debit_map, &mut credit_map)
+            } else {
+                (&mut credit_map, &mut debit_map)
+            };
+            add_amount(
+                inv_map,
+                INVENTORY_CODE,
+                INVENTORY_NAME,
+                project,
+                project,
+                cents,
+            );
+            if inbound {
+                add_amount(other_map, PAYABLE_CODE, "应付账款", &party, "", cents);
+            } else {
+                add_amount(other_map, &cat_code, &cat_name, &cat_aux, project, cents);
+            }
+        }
+        let date = items[0].date.clone();
+        let refs = document_refs(&items, 4);
+        let summary = format!(
+            "库存 {sub_type} {month}（{}张）：{} {refs}",
+            items.len(),
+            document_brief(&items)
+        );
+        let mut lines = lines_from_map(debit_map, &date, &summary, true, &refs);
+        lines.extend(lines_from_map(credit_map, &date, &summary, false, &refs));
+        if lines.is_empty() {
+            continue;
+        }
         let debit_total: i64 = lines.iter().map(|l| l.debit_cents).sum();
         let credit_total: i64 = lines.iter().map(|l| l.credit_cents).sum();
         plan.accruals.push(EntryVoucher {
@@ -2726,20 +2912,153 @@ mod tests {
         assert!(export_copy_sheet(&c, "2026-11").is_err());
     }
 
+    /// #117（2026-11-30 用户拍板「建模」）：库存单不再整月拒导，按子类型编分录——
+    /// 采购入库 借 1403 / 贷 2202；领用出库 借 540101（项目辅助）/ 贷 1403；
+    /// 整月抄单纸可正常导出。
     #[test]
-    fn documents_stock_is_reported_not_silently_dropped() {
+    fn stock_purchase_and_issue_are_modeled_with_inventory_account() {
         let (_dir, c) = ctx();
-        add_document(&c, "stock", "材料", "2026-11-08", 5_000, "03-001", "");
+        seed_party(&c, "供应商甲", "10-001");
+        // 采购入库（无项目也允许：借存货/贷应付）
+        add_document(&c, "stock", "材料", "2026-11-08", 5_000, "供应商甲", "");
+        // 领用出库（材料 → 540101 材料成本，项目辅助）
+        c.db.with_conn(|conn| {
+            crate::services::documents::create(
+                conn,
+                &crate::services::documents::DocumentInput {
+                    direction: "stock".into(),
+                    biz_type: "材料".into(),
+                    sub_type: Some("领用出库".into()),
+                    doc_date: "2026-11-09".into(),
+                    amount_cents: 3_000,
+                    party_code: String::new(),
+                    project_code: "GY-2026-001".into(),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
         let plan =
             c.db.with_conn(|conn| build_period(conn, "2026-11"))
                 .unwrap();
         assert_eq!(plan.source, "单据");
-        assert!(
-            plan.issues.iter().any(|i| i.contains("库存单据")),
-            "{:?}",
-            plan.issues
-        );
-        assert!(export_copy_sheet(&c, "2026-11").is_err());
+        assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+
+        let buy = plan
+            .accruals
+            .iter()
+            .find(|v| v.summary.contains("采购入库"))
+            .expect("采购入库分录");
+        assert!(buy
+            .lines
+            .iter()
+            .any(|l| l.account_code == INVENTORY_CODE && l.debit_cents == 5_000));
+        assert!(buy
+            .lines
+            .iter()
+            .any(|l| l.account_code == PAYABLE_CODE && l.credit_cents == 5_000));
+
+        let issue = plan
+            .accruals
+            .iter()
+            .find(|v| v.summary.contains("领用出库"))
+            .expect("领用出库分录");
+        assert!(issue.lines.iter().any(|l| l.account_code == "540101"
+            && l.debit_cents == 3_000
+            && !l.project_key.is_empty()));
+        assert!(issue
+            .lines
+            .iter()
+            .any(|l| l.account_code == INVENTORY_CODE && l.credit_cents == 3_000));
+
+        // 库存单不再是整批拒导的理由
+        let path = export_copy_sheet(&c, "2026-11").unwrap();
+        assert!(path.exists());
+    }
+
+    /// #117（用户拍板「计提含调整额」）：计提净额 = amount − adj，借贷两边同额。
+    #[test]
+    fn accrual_uses_adj_net_amount() {
+        let (_dir, c) = ctx();
+        seed_party(&c, "客户乙", "10-002");
+        c.db.with_conn(|conn| {
+            crate::services::documents::create(
+                conn,
+                &crate::services::documents::DocumentInput {
+                    direction: "receivable".into(),
+                    biz_type: "工商业安装款".into(),
+                    doc_date: "2026-11-03".into(),
+                    amount_cents: 100_000,
+                    adj_cents: 2_000,
+                    adj_reason: "折让".into(),
+                    party_code: "客户乙".into(),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        let v = plan
+            .accruals
+            .iter()
+            .find(|v| v.summary.contains("工商业安装款"))
+            .expect("计提分录");
+        assert_eq!(v.debit_cents, 98_000);
+        assert_eq!(v.credit_cents, 98_000);
+        assert!(v
+            .lines
+            .iter()
+            .any(|l| l.account_code == RECEIVABLE_CODE && l.debit_cents == 98_000));
+    }
+
+    /// #117：净额为负（折让超过原额）按红字处理——借贷互换、金额取绝对值。
+    #[test]
+    fn negative_net_accrual_swaps_sides() {
+        let (_dir, c) = ctx();
+        seed_party(&c, "客户丙", "10-003");
+        c.db.with_conn(|conn| {
+            crate::services::documents::create(
+                conn,
+                &crate::services::documents::DocumentInput {
+                    direction: "receivable".into(),
+                    biz_type: "工商业安装款".into(),
+                    doc_date: "2026-11-04".into(),
+                    amount_cents: 1_000,
+                    adj_cents: 3_000,
+                    adj_reason: "全额折让".into(),
+                    party_code: "客户丙".into(),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
+        let plan =
+            c.db.with_conn(|conn| build_period(conn, "2026-11"))
+                .unwrap();
+        let v = plan
+            .accruals
+            .iter()
+            .find(|v| v.summary.contains("工商业安装款"))
+            .expect("红字计提");
+        // 应收净额 -2000 → 贷 1122 / 借 500101，两边各 2000
+        assert!(v
+            .lines
+            .iter()
+            .any(|l| l.account_code == RECEIVABLE_CODE && l.credit_cents == 2_000));
+        assert!(v
+            .lines
+            .iter()
+            .any(|l| l.account_code == "500101" && l.debit_cents == 2_000));
+        assert_eq!(v.debit_cents, 2_000);
+        assert_eq!(v.credit_cents, 2_000);
     }
 
     #[test]
