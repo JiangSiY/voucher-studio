@@ -46,7 +46,7 @@ bash scripts/guards.sh --selftest && bash scripts/guards.sh layering && bash scr
 
 ## 文档纪律（四条）
 
-1. **改动代码后**：`README.md` 与 `docs/开发方案.md` 中与之相关的数字/描述必须同步（尤其用例数、依赖版本、文件路径、功能开关）。规范类文档**以代码实况为准**直接改写；涉及历史决策处保留「（原 X，自 vY 起改为 Z）」形式，不抹演进痕迹。
+1. **改动代码后**：`README.md` 与 `docs/开发方案-Web版.md` 中与之相关的数字/描述必须同步（尤其用例数、依赖版本、文件路径、功能开关）。规范类文档**以代码实况为准**直接改写；涉及历史决策处保留「（原 X，自 vY 起改为 Z）」形式，不抹演进痕迹。
 2. **`docs/voucher-studio-*` 报告是时点快照**（`-health-check-*`、`-project-analysis-*`、`-fix-status-*`、`-status-audit-*`、`-audit-*` 五族）：**正文永不修改**。需要更新时只在文件头部追加「校正注记」，并在其中指向当前真源。审计报告统一命名 `docs/voucher-studio-audit-YYYY-MM-DD.md`（日期粒度，模板见 `docs/审计指南.md`）；自动核对：`bash scripts/audit.sh` 第 7.4 节按 glob 检查全部快照是否带头部注记。
 3. **排版由 Prettier 统一**（挂账 #6，2026-10-18）：格式一律不手调，提交前跑 `npm run format`；门禁里 `npm run format:check` 与 typecheck/lint 并列。ESLint 只管正确性（已接 `eslint-config-prettier/flat` 关掉冲突规则），Prettier 只管排版。`.prettierignore` 排除 `docs/`、`*.md`、`package-lock.json`、`.github/` 与 shell 脚本——文档是中文散文+表格，格式化只会制造无意义 diff。
 4. **用例数只有一个口径**：Rust 用 `#[test]` 静态计数（单元 = `crates/voucher-core/src`，集成 = `crates/voucher-core/tests`）。它同时出现在 `README.md` 测试命令段、`docs/验收基线/清单1-非GUI测试映射.md` 修订注记、`docs/开发日志.md` 即时条目——三处必须一致。**前端 vitest 一律写「实测」**（`npm run test` 报的「文件数 + 用例数」；2026-10-18 起不再写 `it(` 静态计数：有动态生成用例，静态数会长期差 1）。自动核对：`bash scripts/audit.sh`（见 `docs/审计指南.md`）。

@@ -5,18 +5,11 @@
 
 约定：
 - 文件名 = 纯版本号，如 `0.22.3.md`（不带 `v`）；
-- 内容面向用户：本版做了什么、修了什么、安装与校验方法（参考历史 Release 正文）；
-- **必须含「安装」一节**：未公证说明 + 首次打开方法（右键→打开 / `xattr -dr com.apple.quarantine`）+ 自包含自检命令
-  （`otool -L` 不应出现本机绝对路径）——见 README「安装（分发给别人时）」；
+- 内容面向用户：本版做了什么、修了什么、装/用方法（参考历史 Release 正文）；
+- **必须含「安装」一节，按纯 Web 口径写**：远端只需要 `center-server` 二进制与 `dist/`，用
+  `bash deploy/install-macos.sh` 装成 `launchd` 常驻服务（`--no-build` 用已构建产物、`--uninstall` 卸载保留数据）；
+  装完自检 = `curl -sS http://127.0.0.1:8787/api/health` 返回 JSON（`{"ok":true,...}`）+
+  `launchctl list | grep com.center.server` 第二列为 `0`；
+- **不要再写** dmg、代码签名与公证、`xattr -dr com.apple.quarantine`、`otool -L` 自检——桌面壳与打包链已于
+  2026-11-25 批一退役，仓库里没有 `.app` 可装（见 `AGENTS.md`「关键命令」与 README「构建」）；
 - 发布后**不要删**，它们是各版本的正式说明存档。
-
-## 自动更新资产（2026-10-18 起）
-
-`scripts/release.sh` 除 dmg 与 `sha256sums.txt` 外，还会上传：
-
-- `Voucher.Studio_<版本>_arm64.app.tar.gz` + `.sig`：更新包与 minisign 签名（在 `package-macos.sh`
-  修复 dylib **之后**重打，不能用 bundler 预生成的）；
-- `latest.json`：更新源索引（`version` / `notes` / `pub_date` / `platforms.darwin-aarch64.{signature,url}`）。
-
-这些资产同样**发布后不删**——客户端会按版本号回看历史 `latest.json` 的 URL 布局；
-删掉某个版本的 `app.tar.gz` 会让还停在旧版的用户更新 404。

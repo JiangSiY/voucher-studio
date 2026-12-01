@@ -149,9 +149,11 @@
 
 ## 文档
 
-- **开发方案**：[`docs/开发方案.md`](docs/开发方案.md)（阶段计划 / 评审门 / 风险登记）
-- **UI 设计正本**：[`docs/UI-设计规范-Loon.md`](docs/UI-设计规范-Loon.md)（2026-11-04 起：渐变画布 / 玻璃内容卡 / 令牌 / 无障碍回退）；历史正本 [`docs/UI-设计规范-macOS27.md`](docs/UI-设计规范-macOS27.md)
-- **开发日志（唯一过程证据源）**：[`docs/开发日志.md`](docs/开发日志.md)（批次七字段记录 + 文末**挂账表**）
+> **文档入口**：[`docs/README.md`](docs/README.md)（权威顺序 / 分类 / 当前状态 / 已知漂移）。
+
+- **现行方案（纯 Web）**：[`docs/开发方案-Web版.md`](docs/开发方案-Web版.md)（版本记在该文件头部）；桌面版方案 [`docs/开发方案.md`](docs/开发方案.md)**已作废**，仅存演进记录
+- **UI 设计正本**：[`docs/UI-设计规范-工作台.md`](docs/UI-设计规范-工作台.md)（v0.27 起，令牌以 `src/styles/tokens.css` 为准）；历史规范 [`docs/UI-设计规范-Loon.md`](docs/UI-设计规范-Loon.md) / [`docs/UI-设计规范-macOS27.md`](docs/UI-设计规范-macOS27.md) 保留为演进记录
+- **开发日志（唯一过程证据源）**：[`docs/开发日志.md`](docs/开发日志.md)（第 2 版，自第二百二十九笔起；批次七字段记录 + 文末**挂账表**）；第 1–228 笔见 [`docs/归档/`](docs/归档/)
 - **术语表（非程序员版）**：[`docs/术语表.md`](docs/术语表.md)（当字典查，每次问到新词就补一条）· 配套 [`docs/学习路线-非程序员版.md`](docs/学习路线-非程序员版.md)
 - **方案（v0.22 打印日报与凭证关联）**：[`docs/方案-v2-打印日报与凭证关联（定稿）.md`](docs/方案-v2-打印日报与凭证关联（定稿）.md)（执行契约）· 分析底稿 [`docs/方案-打印日报改进-分析底稿.md`](docs/方案-打印日报改进-分析底稿.md)· 关联详版 [`docs/方案-凭证关联与佐证.md`](docs/方案-凭证关联与佐证.md)· 外部实践 [`docs/调研-凭证关系-外部实践.md`](docs/调研-凭证关系-外部实践.md)
 - **真机走查**：[`docs/走查清单.md`](docs/走查清单.md) + [`docs/验收基线/`](docs/验收基线/)（清单1 非 GUI 测试映射 / `清单2-真机验证45项.md` **实际 50 项**（文件名沿旧，2026-09-27 增补 #46–50）/ `清单3-GUI场景32个.md` **实际 36 项**（文件名沿旧，+33 与 U 节 34–36））
@@ -160,13 +162,14 @@
 
 | 层 | 技术 |
 |---|---|
-| 业务核心 | Rust（`crates/voucher-core`，不依赖 Tauri，可独立测试） |
-| 命令层 | `crates/voucher-api`（原桌面壳 `src-tauri` 的调用面，2026-11-25 批一起直接由 HTTP 路由驱动） |
+| 业务核心 | Rust（`crates/voucher-core`，纯库，不依赖服务端与前端，可独立测试） |
+| 命令层 | `crates/voucher-api`：解包 / 校验 / 错误码映射，**零业务计算**（2026-11-25 起由 `center-server` 的 HTTP 路由直接驱动，原桌面壳 `src-tauri` 已退役） |
 | 网页服务 | `crates/center-server`：hyper 1 + tokio，认证 / RPC / 上传 / 附件 / SPA 托管（单用户密码会话，PBKDF2-SHA256） |
+| CLI | `crates/voucher-cli`：台账导入、备份恢复等批处理入口 |
 | 本地 OCR | ort 2.0 RC（`=2.0.0-rc.13`；上游暂无 2.x 正式版，故精确 pin，见 `crates/voucher-core/Cargo.toml` 注释）+ RapidOCR PP-OCRv5 模型 |
 | 数据库 | SQLite（rusqlite，显式事务 UoW 模式） |
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router |
-| UI | **v0.27 起工作台重构（B1–B5 已落地；开发中，尚未发版——当前发布版本 0.25.0）**：网页端为唯一设计基准，顶部 52px Header + 四个固定页签「工作台 / 数据 / 对账 / 会计投影」，打印导出、设置、备份、重复核查、帮助全部改为弹层；桌面端改用系统原生标题栏，不再为窗口按钮预留内边距；暖色语义令牌（Claude 系强调色 + 中文衬线显示字），正文 15px、输入 16px、字号三档可调；旧侧栏 / 页头 / 底部 tab 已退役。数据页已接真实数据与行内编辑、新建条目强制凭证（B2a/B2b，2026-11-18）；工作台 KPI/图表/待办、对账与五弹层已落地（B3/B4），旧页清场、PWA 壳层与视觉基线已完成（B5）。**自 v0.17.0 起仅支持 macOS**，v0.26 起同一内核也以网页服务形态运行（手机/平板走浏览器）。设计口径见 [`docs/开发方案.md`](docs/开发方案.md) §5.9（B5 落正本；当前取值以 `src/styles/tokens.css` 为准） |
+| UI | **纯 Web 为唯一形态（桌面壳 2026-11-25 批一退役）**，v0.27 工作台重构 B1–B5 已落地（开发中，尚未发版——当前发布版本 0.25.0）：顶部 52px Header + 四个固定页签「工作台 / 数据 / 对账 / 会计投影」，打印导出、设置、备份、重复核查、帮助全部为弹层；暖色语义令牌（Claude 系强调色 + 中文衬线显示字），正文 15px、输入 16px、字号三档可调；旧侧栏 / 页头 / 底部 tab 已退役。数据页接真实数据与行内编辑（B2a/B2b），工作台 KPI/图表/待办、对账与五弹层（B3/B4），PWA 壳层与视觉基线（B5）均已落地。**自 v0.17.0 起仅支持 macOS**，手机/平板走浏览器。设计口径见 [`docs/UI-设计规范-工作台.md`](docs/UI-设计规范-工作台.md)，当前取值以 `src/styles/tokens.css` 为准 |
 
 ## 环境要求
 
@@ -274,14 +277,17 @@ bash scripts/release.sh 0.22.3 --apply    # 真正发版
 ## 目录结构
 
 ```
-├── crates/voucher-core/   # 业务核心（models / db / services / utils）
-├── crates/voucher-api/    # 命令层：96 条命令的唯一实现（桌面与网页共用）
-├── crates/center-server/  # 网页服务端（认证 / RPC / 上传 / 附件 / SPA）
-├── src-tauri/             # Tauri 壳（commands / platform）
-├── src/                   # Vue 3 前端（pages / components / stores）
-├── assets/ocr-models/     # 本地 OCR 模型（PP-OCRv5）
-├── spikes/ocr-poc/        # G1 Spike B 验证工程（24 张合成凭证，报告见 report.json）
-└── docs/开发方案.md        # 开发方案（阶段计划 / 评审门 / 风险登记）
+├── crates/voucher-core/   # 业务核心（models / db / services / utils），金额与汇总只在这里算
+├── crates/voucher-api/    # 命令层：解包 / 校验 / 错误码映射，零计算
+├── crates/center-server/  # 网页服务端（认证 / RPC / 上传 / 附件 / SPA 托管）
+├── crates/voucher-cli/    # CLI（台账导入、恢复、批量命令）
+├── src/                   # Vue 3 前端（pages / components / stores / styles）
+├── public/                # PWA 清单、图标与 service worker
+├── deploy/                # launchd + tailscale 安装与冷备演练脚本
+├── scripts/               # 门禁、审计、视觉回归、发版脚本
+├── spikes/                # 一次性验证工程（OCR / 打印样张，非产品代码）
+├── docs/                  # 方案 / 日志 / 术语 / 验收基线（入口 docs/README.md）
+└── v5/                    # V5 重构执行目录（greenfield；切换前旧工作树不动）
 ```
 
 ## 数据存储
