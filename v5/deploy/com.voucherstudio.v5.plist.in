@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.voucherstudio.v5</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BIN__</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CENTER_DATA_DIR</key>
+    <string>__DATA_DIR__</string>
+    <key>CENTER_ADDR</key>
+    <string>127.0.0.1:8788</string>
+    <key>CENTER_WEB_DIR</key>
+    <string>__DATA_DIR__/web</string>
+    <key>CENTER_AUTH</key>
+    <string>on</string>
+    <key>CENTER_COOKIE_SECURE</key>
+    <string>1</string>
+    <key>CENTER_SEED_DEMO</key>
+    <string>0</string>
+    <key>CENTER_SEED_MASTER</key>
+    <string>1</string>
+    <key>CENTER_LOG</key>
+    <string>info</string>
+    <key>CENTER_BACKUP_INTERVAL_HOURS</key>
+    <string>24</string>
+    <key>CENTER_BACKUP_EXTERNAL_DIR</key>
+    <string>__BACKUP_EXTERNAL__</string>
+    <key>CENTER_BACKUP_KEEP_DAYS</key>
+    <string>3650</string>
+    <key>CENTER_BACKUP_DIR_KEEP_DAYS</key>
+    <string>7</string>
+    <key>CENTER_WEBDAV_URL</key>
+    <string>__WEBDAV_URL__</string>
+    <key>CENTER_WEBDAV_USER</key>
+    <string>__WEBDAV_USER__</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>__DATA_DIR__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>StandardOutPath</key>
+  <string>__DATA_DIR__/logs/v5.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__DATA_DIR__/logs/v5.err.log</string>
+</dict>
+</plist>

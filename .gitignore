@@ -1,11 +1,13 @@
 node_modules/
 dist/
 target/
+/target-v5/
 
 # 本机 cargo 离线构建用（registry 镜像，不入库）
 .cargo-home/
 src-tauri/gen/schemas/
 src-tauri/target/
+/target-v5/
 *.log
 .DS_Store
 

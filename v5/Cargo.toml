@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/voucher-core", "crates/voucher-api", "crates/center-server"]
+
+[workspace.package]
+version = "5.0.0-p1"
+edition = "2021"
+authors = ["Voucher Studio"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

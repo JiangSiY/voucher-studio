@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target-v5/
+v5-data/
+*.md
+docs/
+target/
+package-lock.json

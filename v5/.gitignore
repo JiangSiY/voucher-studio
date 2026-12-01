@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target-v5/
+v5-data/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+.e2e-data/
+test-results/
+playwright-report/

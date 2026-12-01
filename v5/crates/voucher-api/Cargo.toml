@@ -1,0 +1,13 @@
+[package]
+name = "voucher-api"
+description = "V5 DTO + command layer (zero business calculation)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+voucher-core = { path = "../voucher-core" }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true

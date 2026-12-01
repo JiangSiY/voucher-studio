@@ -7,6 +7,9 @@ src-tauri/target/
 
 # 历史 Spike 与评测数据（不参与格式化）
 spikes/
+
+# V5 独立工作区有自己的 Prettier 配置与门禁
+v5/
 voucher-ocr-eval/
 
 # 文档与说明（中文散文、表格，格式化只会制造无意义 diff）

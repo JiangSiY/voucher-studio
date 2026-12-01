@@ -56,6 +56,83 @@ jobs:
       - name: Build
         run: npm run build
 
+  v5:
+    name: V5 (fmt + clippy + test + web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v5/package-lock.json
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: v5
+
+      - name: Format check
+        working-directory: v5
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        working-directory: v5
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        working-directory: v5
+        run: cargo test --workspace --locked
+
+      - name: Build server
+        working-directory: v5
+        run: cargo build -p center-server --locked
+
+      - name: Smoke
+        working-directory: v5
+        run: ./scripts/smoke.sh
+
+      - name: Install web dependencies
+        working-directory: v5
+        run: npm ci
+
+      - name: Type check
+        working-directory: v5
+        run: npm run typecheck
+
+      - name: Lint
+        working-directory: v5
+        run: npm run lint
+
+      - name: Format check (web)
+        working-directory: v5
+        run: npm run format:check
+
+      - name: Unit tests
+        working-directory: v5
+        run: npm run test
+
+      - name: Build
+        working-directory: v5
+        run: npm run build
+
+      - name: Install Playwright browser
+        working-directory: v5
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end
+        working-directory: v5
+        run: npx playwright test
+
   # 独立排版门禁：与 frontend job 里的 format:check 同一条命令。
   # 保留两处调用是为了让 `toolingContract` 的「单一真源不漂移」断言继续成立
   # （原第二处在 macOS 桌面 job；桌面链退役后由这个轻量 job 承接，

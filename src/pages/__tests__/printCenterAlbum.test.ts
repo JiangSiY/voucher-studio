@@ -228,7 +228,7 @@ describe("打印导出页：按月中册", () => {
     expect(mockApi.albumBuild).toHaveBeenCalledTimes(1);
 
     // 换个月份（参数一改）→ 上一份「算一下」作废，提示跟着消失，不留残影
-    await wrapper.find("[data-album-month]").setValue("2026-12");
+    await wrapper.find("[data-album-month]").setValue("2026-11");
     await flushPromises();
     expect(wrapper.find("[data-album-empty-month]").exists()).toBe(false);
   });
