@@ -11,9 +11,9 @@ V5 是 greenfield 重建：旧 v4 仓库/数据不读取、不兼容。本目录
 | P3 单据 | ✅ | 新建/行内编辑/复核/归档/作废、附件上传/下载/删除、期间锁 |
 | P4 核销 | ✅ | 流水/核销台/未核销池、部分核销、超额校验、反核销 |
 | P5 会计 | ✅ | 科目、期间、凭证创建/记账/作废、期初导入、试算平衡、关账/反关账 |
-| P6 运维 | ✅ | JSON 导入批次、CSV 导出、备份/恢复暂存 |
+| P6 运维 | ✅ | JSON 导入批次、PDF/Excel/CSV 导出、三层备份/归档恢复 |
 | P7 前端 | ✅ | 8 页接真实 API、path 路由、桌面交互；下拉与日期统一为可搜索自绘控件（2026-12-01，见 `docs/P7-控件统一.md`）；390px 移动端只读 + 复核/归档/作废；Playwright E2E 4 例 |
-| P8 切换 | ✅/⏳ | 切换与回滚演练已通过（`scripts/switch-rehearsal.sh`）；真实生产切换仍需单独确认窗口 |
+| P8 切换 | ✅ | 2026-12-01 已停 v4、导入 368 单据/366 附件、Tailscale 8788 上线；回滚归档在仓库外 |
 
 ## 启动
 
@@ -46,13 +46,17 @@ CENTER_COOKIE_SECURE=1     # Tailscale/HTTPS 生产固定开；本地 HTTP 开�
 CENTER_CHROME=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome  # PDF 渲染
 CENTER_BACKUP_INTERVAL_HOURS=24      # 0 关闭定时备份
 CENTER_BACKUP_EXTERNAL_DIR=/Volumes/V5Backup  # 外接盘根目录
-CENTER_BACKUP_KEEP_DAYS=3650         # .tar.gz 保留 10 年
+CENTER_BACKUP_KEEP_DAYS=3650         # 每个月的归档保留 10 年
+CENTER_BACKUP_DAILY_DAYS=30          # 本地/外接盘每日全量窗口
+CENTER_WEBDAV_DAILY_DAYS=7           # WebDAV 每日全量窗口
 CENTER_BACKUP_DIR_KEEP_DAYS=7        # 本地未压缩备份目录保留 7 天
 CENTER_WEBDAV_URL=https://dav.jianguoyun.com/dav
 CENTER_WEBDAV_USER=you@example.com
 CENTER_WEBDAV_PASSWORD=...            # 也可存 Keychain（account: webdav_password）
 CENTER_SECRETS_FILE=/path/secrets.json  # 测试/无 Keychain 环境的 0600 文件后端
 ```
+
+备份保留策略：最近 30 天保留每日全量，之后每月保留最新一份至 10 年；WebDAV 只保留最近 7 天每日，之后每月一份。按当前约 130 MB/份计算，WebDAV 10 年约 16 GB。
 
 重置演示数据：停止服务，删除 `v5-data/`，重启。
 
@@ -125,7 +129,7 @@ v5/
 - **PDF/Excel 导出**：月度/单张单据/单张凭证 PDF（本机 Chrome headless）+ `documents.xlsx` / `monthly.xlsx`；另保留 CSV。
 - **移动端**：390px 下隐藏侧栏、显示底部导航；单据只读，保留复核/归档/作废，不提供新建/行内编辑。
 - **Playwright E2E**：`e2e/desktop.spec.ts` + `e2e/mobile.spec.ts`，覆盖 8 页无控制台错误、单据复核/归档/作废、390px 移动端只读与设置页。
-- **P8 切换**：演练脚本只读复制 v4 库并验证 v4 启动、v5 首启、备份/归档恢复、回滚；真实生产切换未执行。
+- **P8 切换**：2026-12-01 已执行真实切换：v4 停机并归档，`scripts/import-v4.py` 导入 368 单据/366 附件，Tailscale 根路径切到 8788；回滚只需重启 v4 并切回 8787。
 - **多行凭证编辑器**：当前 UI 是两行快速凭证；多行编辑在 P7+。
 
 ## 门禁
@@ -134,7 +138,7 @@ v5/
 cd v5
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace          # 57 tests
+cargo test --workspace          # 60 tests
 
 npm run typecheck
 npm run lint
@@ -142,6 +146,7 @@ npm run format:check
 npm run test                    # 40 tests
 npm run build
 ./scripts/smoke.sh
+python3 scripts/import-v4.py --v5-data <临时目录> --apply  # v4 只读导入演练
 npx playwright test             # 4 E2E（本机默认用 Chrome）
 bash scripts/switch-rehearsal.sh # v4 -> v5 -> 回滚演练
 ```

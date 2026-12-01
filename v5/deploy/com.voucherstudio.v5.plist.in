@@ -36,6 +36,10 @@
     <string>3650</string>
     <key>CENTER_BACKUP_DIR_KEEP_DAYS</key>
     <string>7</string>
+    <key>CENTER_BACKUP_DAILY_DAYS</key>
+    <string>30</string>
+    <key>CENTER_WEBDAV_DAILY_DAYS</key>
+    <string>7</string>
     <key>CENTER_WEBDAV_URL</key>
     <string>__WEBDAV_URL__</string>
     <key>CENTER_WEBDAV_USER</key>

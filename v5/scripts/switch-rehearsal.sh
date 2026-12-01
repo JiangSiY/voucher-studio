@@ -49,7 +49,12 @@ json_field() {
 
 say "1/6 snapshot v4 (read-only) -> $WORK/v4"
 mkdir -p "$WORK/v4"
-sqlite3 "file:$V4_DATA/voucher.db?mode=ro" ".backup '$WORK/v4/voucher.db'"
+# A cleanly stopped WAL DB has no -shm; a read-only URI cannot open it. Copy it instead.
+if [[ -f "$V4_DATA/voucher.db-wal" ]]; then
+  sqlite3 "file:$V4_DATA/voucher.db?mode=ro" ".backup '$WORK/v4/voucher.db'"
+else
+  cp -p "$V4_DATA/voucher.db" "$WORK/v4/voucher.db"
+fi
 [[ "$(sqlite3 "$WORK/v4/voucher.db" 'PRAGMA integrity_check;')" == "ok" ]] || fail "v4 snapshot integrity"
 BEFORE="$(shasum -a 256 "$WORK/v4/voucher.db" | awk '{print $1}')"
 say "v4 snapshot sha256 $BEFORE"

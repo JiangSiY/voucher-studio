@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -392,11 +393,19 @@ fn sync_external(_data_dir: &Path, archive: &Path) -> Value {
     }
     let target = target_dir.join(archive.file_name().unwrap_or_default());
     match std::fs::copy(archive, &target) {
-        Ok(bytes) => json!({
-            "state": "ok",
-            "path": target.to_string_lossy(),
-            "bytes": bytes,
-        }),
+        Ok(bytes) => {
+            let pruned = prune_archive_dir(
+                &target_dir,
+                env_u64("CENTER_BACKUP_DAILY_DAYS", 30),
+                env_u64("CENTER_BACKUP_KEEP_DAYS", 3650),
+            );
+            json!({
+                "state": "ok",
+                "path": target.to_string_lossy(),
+                "bytes": bytes,
+                "pruned": pruned,
+            })
+        }
         Err(error) => json!({"state": "error", "message": error.to_string()}),
     }
 }
@@ -414,8 +423,9 @@ fn sync_webdav(archive: &Path, stamp: &str, config: Option<WebdavConfig>) -> Val
             .map(|name| name.to_string_lossy())
             .unwrap_or_default()
     );
+    // 130 MB attachments on a slow uplink need more than two minutes.
     let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_secs(600))
         .build()
     {
         Ok(client) => client,
@@ -455,7 +465,17 @@ fn sync_webdav(archive: &Path, stamp: &str, config: Option<WebdavConfig>) -> Val
             .send()
         {
             Ok(response) if response.status().is_success() => {
-                return json!({"state": "ok", "path": remote, "bytes": bytes.len(), "attempt": attempt + 1});
+                let mut value = json!({
+                    "state": "ok",
+                    "path": remote,
+                    "bytes": bytes.len(),
+                    "attempt": attempt + 1,
+                });
+                match prune_webdav(&client, base, &config, stamp, year, month) {
+                    Ok(pruned) => value["pruned"] = json!(pruned),
+                    Err(error) => value["pruneError"] = json!(error),
+                }
+                return value;
             }
             Ok(response) if attempt == 2 => {
                 return json!({"state": "error", "message": format!("PUT: {}", response.status())});
@@ -557,18 +577,64 @@ pub fn stage_restore_archive(data_dir: &Path, archive: &str) -> Result<Value> {
     staged
 }
 
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Keep a daily window, then one archive per month up to the retention limit.
+fn prune_archive_dir(dir: &Path, daily_days: u64, keep_days: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = chrono::Local::now().naive_local();
+    let daily_cutoff = now - chrono::Duration::days(daily_days as i64);
+    let keep_cutoff = now - chrono::Duration::days(keep_days as i64);
+    let mut files: Vec<(chrono::NaiveDateTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(stamp) = name.strip_suffix(".tar.gz") else {
+            continue;
+        };
+        let Ok(when) = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S") else {
+            continue;
+        };
+        files.push((when, stamp.to_string(), path));
+    }
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut months = HashSet::new();
+    let mut removed = 0;
+    for (when, stamp, path) in files {
+        if keep_days > 0 && when < keep_cutoff {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        if daily_days > 0 && when >= daily_cutoff {
+            continue;
+        }
+        let month = &stamp[..6];
+        if months.insert(month.to_string()) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn prune_archives(data_dir: &Path) {
-    let keep_days: u64 = std::env::var("CENTER_BACKUP_KEEP_DAYS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(3650);
-    let keep_dirs: u64 = std::env::var("CENTER_BACKUP_DIR_KEEP_DAYS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(7);
+    let keep_days = env_u64("CENTER_BACKUP_KEEP_DAYS", 3650);
+    let keep_dirs = env_u64("CENTER_BACKUP_DIR_KEEP_DAYS", 7);
+    let daily_days = env_u64("CENTER_BACKUP_DAILY_DAYS", 30);
     let now = std::time::SystemTime::now();
-    let cutoff = now - std::time::Duration::from_secs(keep_days * 24 * 3600);
     let dir_cutoff = now - std::time::Duration::from_secs(keep_dirs * 24 * 3600);
+    let _ = prune_archive_dir(&data_dir.join("backups"), daily_days, keep_days);
     let Ok(entries) = std::fs::read_dir(data_dir.join("backups")) else {
         return;
     };
@@ -580,25 +646,119 @@ fn prune_archives(data_dir: &Path) {
         let Ok(modified) = metadata.modified() else {
             continue;
         };
-        if path.extension().and_then(|value| value.to_str()) == Some("gz") {
-            if keep_days > 0 && modified < cutoff {
-                let _ = std::fs::remove_file(path);
-            }
+        if !metadata.is_dir() {
             continue;
         }
-        if metadata.is_dir() {
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("");
-            if name.starts_with("pre-restore-") {
-                continue;
-            }
-            if keep_dirs > 0 && modified < dir_cutoff {
-                let _ = std::fs::remove_dir_all(path);
-            }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        if name.starts_with("pre-restore-") || name.starts_with("pre-import-") {
+            continue;
+        }
+        if keep_dirs > 0 && modified < dir_cutoff {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
+}
+
+fn extract_archive_names(xml: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find("href>") {
+        let after = &rest[pos + 5..];
+        let Some(end) = after.find("</") else {
+            break;
+        };
+        let href = after[..end].trim();
+        let name = href.rsplit('/').next().unwrap_or("").to_string();
+        if name.ends_with(".tar.gz")
+            && name
+                .trim_end_matches(".tar.gz")
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-')
+        {
+            names.push(name);
+        }
+        rest = &after[end..];
+    }
+    names
+}
+
+fn list_webdav_folder(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    config: &WebdavConfig,
+    folder: &str,
+) -> std::result::Result<Vec<String>, String> {
+    let response = client
+        .request(
+            reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+            format!("{base}/{folder}/"),
+        )
+        .header("Depth", "1")
+        .basic_auth(&config.user, Some(&config.password))
+        .send()
+        .map_err(|error| error.to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(vec![]);
+    }
+    if !response.status().is_success() && response.status() != reqwest::StatusCode::MULTI_STATUS {
+        return Err(format!("PROPFIND {folder}: {}", response.status()));
+    }
+    let text = response.text().map_err(|error| error.to_string())?;
+    let mut names = extract_archive_names(&text);
+    names.sort();
+    names.reverse();
+    Ok(names)
+}
+
+fn prune_webdav(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    config: &WebdavConfig,
+    stamp: &str,
+    year: &str,
+    month: &str,
+) -> std::result::Result<usize, String> {
+    let daily = env_u64("CENTER_WEBDAV_DAILY_DAYS", 7).max(1) as usize;
+    let mut removed = 0;
+    let current = format!("V5/{year}/{month}");
+    let names = list_webdav_folder(client, base, config, &current)?;
+    for name in names.iter().skip(daily) {
+        let response = client
+            .delete(format!("{base}/{current}/{name}"))
+            .basic_auth(&config.user, Some(&config.password))
+            .send()
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
+            return Err(format!("DELETE {current}/{name}: {}", response.status()));
+        }
+        removed += 1;
+    }
+
+    let year_num: i32 = year.parse().map_err(|_| "invalid year".to_string())?;
+    let month_num: u32 = month.parse().map_err(|_| "invalid month".to_string())?;
+    let (prev_year, prev_month) = if month_num == 1 {
+        (year_num - 1, 12)
+    } else {
+        (year_num, month_num - 1)
+    };
+    let previous = format!("V5/{prev_year}/{prev_month:02}");
+    let names = list_webdav_folder(client, base, config, &previous)?;
+    for name in names.iter().skip(1) {
+        let response = client
+            .delete(format!("{base}/{previous}/{name}"))
+            .basic_auth(&config.user, Some(&config.password))
+            .send()
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
+            return Err(format!("DELETE {previous}/{name}: {}", response.status()));
+        }
+        removed += 1;
+    }
+    let _ = stamp;
+    Ok(removed)
 }
 
 pub fn due(data_dir: &Path, interval_hours: u64) -> bool {
@@ -614,4 +774,48 @@ pub fn due(data_dir: &Path, interval_hours: u64) -> bool {
     };
     let elapsed = chrono::Local::now().naive_local() - last;
     elapsed.num_seconds() >= (interval_hours * 3600) as i64
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_daily_window_and_monthly_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Local::now().naive_local();
+        let stamps = [
+            now,
+            now - chrono::Duration::days(5),
+            chrono::NaiveDateTime::parse_from_str("20250101-000000", "%Y%m%d-%H%M%S").unwrap(),
+            chrono::NaiveDateTime::parse_from_str("20250102-000000", "%Y%m%d-%H%M%S").unwrap(),
+            chrono::NaiveDateTime::parse_from_str("20100101-000000", "%Y%m%d-%H%M%S").unwrap(),
+            chrono::NaiveDateTime::parse_from_str("20100102-000000", "%Y%m%d-%H%M%S").unwrap(),
+        ];
+        for when in stamps {
+            let name = format!("{}.tar.gz", when.format("%Y%m%d-%H%M%S"));
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let removed = prune_archive_dir(dir.path(), 30, 3650);
+        assert_eq!(removed, 3);
+        let mut left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left.len(), 3);
+        assert!(left.iter().any(|name| name.starts_with("20250102")));
+        assert!(!left.iter().any(|name| name.starts_with("20250101")));
+        assert!(!left.iter().any(|name| name.starts_with("2010")));
+    }
+
+    #[test]
+    fn extracts_archive_names_from_propfind_xml() {
+        let xml = r#"<d:multistatus><d:response><d:href>/dav/V5/2026/12/20261201-010101.tar.gz</d:href></d:response><d:response><d:href>/dav/V5/2026/12/notes.txt</d:href></d:response></d:multistatus>"#;
+        assert_eq!(
+            extract_archive_names(xml),
+            vec!["20261201-010101.tar.gz".to_string()]
+        );
+    }
 }

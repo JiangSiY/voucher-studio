@@ -402,6 +402,8 @@ POST  /api/settings/webdav/test
 
 - 备份：`VACUUM INTO` DB + 复制 attachments + manifest + `.tar.gz`；不含 cache.db。
 - `POST /api/backup` 先在 DB 锁内做快照，释放锁后再 tar / 外接盘 / WebDAV，避免阻塞页面。
+- 保留策略：本地/外接盘最近 `CENTER_BACKUP_DAILY_DAYS`（默认 30）天每日全量，之后每月保留最新一份至 `CENTER_BACKUP_KEEP_DAYS`（默认 3650）；WebDAV 最近 `CENTER_WEBDAV_DAILY_DAYS`（默认 7）天每日，之后每月一份；上传后自动清理远端旧份。
+- 真实附件约 130 MB/份时，WebDAV 10 年约 16 GB；每日 10 年不可行。
 - 外接盘：`CENTER_BACKUP_EXTERNAL_DIR`；WebDAV：设置页配置或 `CENTER_WEBDAV_URL/USER`，密码取环境变量或 Keychain `webdav_password`，结果写入 `backup-status.json`。
 - `GET /api/backup/archives` 列出 `.tar.gz`；`POST /api/restore/archive` 会先校验 tar 条目、`PRAGMA integrity_check` 和 schema，再暂存。
 - `POST /api/settings/webdav/test` 用 PROPFIND 探测；密码不回显。
