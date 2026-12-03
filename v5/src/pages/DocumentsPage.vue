@@ -218,10 +218,20 @@ function syncViewport(): void {
   isNarrow.value = window.matchMedia("(max-width: 760px)").matches;
 }
 /* 移动端只读：不允许新建、行内编辑或抽屉内改字段，只保留复核/归档/作废。 */
-const formLocked = computed(() => draft.status === "voided" || isNarrow.value);
+/* 已归档/已作废单据后端拒绝任何修改，界面同步锁定，避免保存后才失败。 */
+const formLocked = computed(
+  () => draft.status === "archived" || draft.status === "voided" || isNarrow.value,
+);
+const formLockHint = computed(() => {
+  if (draft.status === "archived") return "已归档单据只读";
+  if (draft.status === "voided") return "已作废单据只读";
+  if (isNarrow.value) return "移动端只读，请在桌面端编辑";
+  return "";
+});
 
 /* 页脚主按钮的副作用提示：草稿保存时会顺带复核 */
 const approveHint = computed(() => {
+  if (draft.status === "archived") return "已归档单据只读";
   if (draft.status === "voided") return "已作废单据只读";
   if (isNarrow.value) return "移动端只读，请在桌面端编辑";
   return draft.status === "draft" ? "草稿保存后自动复核" : "保存后跳到下一条";
@@ -301,9 +311,18 @@ function isEditable(col: ColumnDef): boolean {
   return !["readonly", "status", "settlement", "gl", "attachment"].includes(col.kind);
 }
 
+/** 后端对已归档/已作废单据统一返回 409，前端提前拦住，避免行内编辑先改再报错。 */
+function isLockedDoc(doc: DocumentRow): boolean {
+  return doc.status === "archived" || doc.status === "voided";
+}
+
 function onCellClick(doc: DocumentRow, col: ColumnDef): void {
   if (isNarrow.value || !isEditable(col)) {
     openDetail(doc);
+    return;
+  }
+  if (isLockedDoc(doc)) {
+    showToast(`${docStatusMeta(doc.status).label}单据只读，不能编辑`);
     return;
   }
   if (editing.value && (editing.value.id !== doc.id || editing.value.key !== col.key)) {
@@ -342,6 +361,8 @@ function commitEdit(): void {
   const doc = documents.find((item) => item.id === id);
   const value = editValue.value;
   if (doc) {
+    /* 保存失败时回滚到改前的值，避免界面停留在未落库的状态。 */
+    const before = { ...doc };
     switch (key) {
       case "docDate":
         doc.docDate = value;
@@ -399,9 +420,15 @@ function commitEdit(): void {
     }
     recomputeDocument(doc);
     if (doc.docNo === draft.docNo) Object.assign(draft, doc);
-    void saveDocument(doc).catch((error) => {
-      showToast(`保存失败：${error instanceof Error ? error.message : String(error)}`);
-    });
+    void saveDocument(doc)
+      .then(() => {
+        if (doc.docNo === draft.docNo) Object.assign(draft, doc);
+      })
+      .catch((error) => {
+        Object.assign(doc, before);
+        if (doc.docNo === draft.docNo) Object.assign(draft, before);
+        showToast(`保存失败：${error instanceof Error ? error.message : String(error)}`);
+      });
   }
   editing.value = null;
 }
@@ -1643,7 +1670,7 @@ onBeforeUnmount(() => {
           class="p-btn"
           type="button"
           :disabled="formLocked"
-          :title="formLocked ? '已作废单据只读' : ''"
+          :title="formLockHint"
           @click="saveDraft"
         >
           保存
@@ -1652,7 +1679,7 @@ onBeforeUnmount(() => {
           class="p-btn primary"
           type="button"
           :disabled="formLocked"
-          :title="formLocked ? '已作废单据只读' : ''"
+          :title="formLockHint"
           @click="approveNext"
         >
           {{ draft.status === "draft" ? "复核并下一条" : "保存并下一条" }}

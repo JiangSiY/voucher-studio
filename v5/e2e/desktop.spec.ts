@@ -67,6 +67,64 @@ test("document can be reviewed, archived and voided", async ({ page }) => {
   await expect(drawer.getByRole("button", { name: "复核" })).toBeDisabled();
 });
 
+test("archived document rejects inline editing in the table", async ({ page }) => {
+  const docNo = await createDraft(page);
+  await page.goto(`/documents?detail=${docNo}`);
+  const drawer = page.locator(".p-drawer");
+  await expect(drawer).toBeVisible();
+
+  await drawer.getByRole("button", { name: "复核", exact: true }).click();
+  await expect(drawer.locator(".p-status").first()).toHaveText("已复核");
+  await drawer.getByRole("button", { name: "归档", exact: true }).click();
+  await expect(drawer.locator(".p-status").first()).toHaveText("已归档");
+  await expect(drawer.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+
+  let patched = false;
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && request.url().includes("/api/documents/")) patched = true;
+  });
+
+  await page.getByLabel("全局搜索").fill(docNo);
+  const row = page.locator(".p-table tbody tr").filter({ hasText: docNo });
+  await expect(row).toBeVisible();
+  await row.locator("td").filter({ hasText: "e2e draft" }).first().click();
+
+  await expect(page.locator(".p-toast")).toContainText("已归档单据只读");
+  await expect(page.locator(".p-cell-input")).toHaveCount(0);
+  expect(patched).toBe(false);
+});
+
+test("inline edit failure rolls the cell back", async ({ page }) => {
+  const docNo = await createDraft(page);
+  await page.goto("/documents");
+  await page.getByLabel("全局搜索").fill(docNo);
+  const row = page.locator(".p-table tbody tr").filter({ hasText: docNo });
+  await expect(row).toBeVisible();
+
+  await page.route("**/api/documents/*", (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        code: "conflict",
+        message: `document ${docNo} is archived and cannot be edited`,
+      }),
+    });
+  });
+
+  const cell = row.locator("td").filter({ hasText: "e2e draft" }).first();
+  await cell.click();
+  const input = row.locator(".p-cell-input");
+  await input.fill("改过的摘要");
+  await input.press("Enter");
+
+  await expect(page.locator(".p-toast")).toContainText("保存失败");
+  await expect(row).toContainText("e2e draft");
+  await expect(row).not.toContainText("改过的摘要");
+});
+
 test("settings exposes password, WebDAV and archive restore", async ({ page }) => {
   await page.goto("/settings");
   await page.getByText("认证与会话").click();
